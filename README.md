@@ -13,25 +13,11 @@ versions side by side, or turn a page of notes into a checklist.
 
 ### Supported providers
 
-Voxpane requires at least one audio-capable chat model with text output and
-tool calling. Models with native audio receive your recording directly.
-You can also choose a text-based chat model with tool calling, such as Claude.
-Update both the desktop app and plugin for this option.
+Voxpane supports all models with native audio input. For Codex, use the
+legacy login. The standard login doesn't support audio input.
 
-For a model without audio input, open **Listening** at the bottom of the model
-picker in Settings or in a conversation. Choose an audio model and reasoning
-level. This choice applies to the connection, including existing conversations.
-Voxpane defaults to **GPT-6.3 Astra Fast · Low** when available. If your saved
-selection becomes unavailable, choose a replacement before recording.
-
-The chat model calls `listen` with a recording ID and optional recognition
-hints from the conversation. The selected listening provider receives the
-recording and hints, and the chat model receives the transcript. Both calls
-can count toward provider usage. The original recording stays attached to
-the OpenCode message. After switching models, the chat model can also request
-earlier recordings from the same conversation using the current listening
-provider. This works for recordings made with the updated plugin that are
-still in context. Temporary listening sessions are removed after the call.
+You can also use a text-only chat model. Under **Listening**, choose a
+model with native audio input to transcribe your recordings.
 
 ### Quick start (Windows or Linux)
 
