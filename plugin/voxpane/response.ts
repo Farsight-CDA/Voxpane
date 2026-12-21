@@ -1,6 +1,6 @@
 import { validPath } from "./artifacts.ts"
 
-// Only an artifact view needs server-side work. Validate the entire prefix before publishing.
+// Only a file view requires an HTML entry point.
 export function artifactSource(answer: string): string | undefined {
   let text = answer.trim()
   let renamed = false

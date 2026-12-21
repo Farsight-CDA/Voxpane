@@ -24,7 +24,7 @@ HTML — Inline fragment.
 <view src="index.html"/>
 
 width: Optional on either view tag, 1–80%.
-src: Relative to the working directory. All files there are published together. Use relative resources and simple ASCII filenames.
+Files: Each answer publishes the working directory. Use relative paths and simple ASCII filenames for src and resources, including in inline HTML.
 HTML: ${htmlSupport}`
 
 const scratch = join(process.env.XDG_DATA_HOME || join(homedir(), ".local/share"), "opencode/scratch")
@@ -66,14 +66,18 @@ export async function registerVoice(ctx: Plugin.Context) {
   await ctx.session.hook("experimental.idle", async ({ sessionID }) => {
     if (!await voice(sessionID)) return
     const messages = await ctx.session.context({ sessionID })
-    // Compaction can remove the prompt. The file view itself requests publication in a Voxpane session.
     const last = messages.findLast(message => message.type === "assistant" || message.type === "user" || message.type === "idle")
     if (last?.type !== "assistant") return
     const text = last.content.filter(part => part.type === "text").map(part => part.text).join("\n").trim()
-    if (Buffer.byteLength(text) > maxCardBytes || text.includes("\0")) return
+    if (!text || Buffer.byteLength(text) > maxCardBytes || text.includes("\0")) return
     const source = artifactSource(text)
-    if (source) {
+    // Explicit file views also work after compaction removes the original voice prompt.
+    if (!source && messages.findLast(message => message.type === "user")?.metadata?.voxpane !== true) return
+    try {
       await createSnapshot({ sessionId: sessionID, messageId: last.id }, ctx.location.directory, source)
+    } catch (error) {
+      if (source) throw error
+      console.warn("Voxpane could not snapshot inline resources", error)
     }
   })
 

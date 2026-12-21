@@ -79,10 +79,16 @@ async fn resource(app: AppHandle, label: String, path: String) -> Result<Respons
             .context("Wrong document")?;
         let kind = mime(file).context("Unsupported resource")?;
         let page = card.pages.get(doc.index).context("Missing answer")?;
-        ensure!(
-            page.files.iter().any(|name| name == file),
-            "Unknown resource"
-        );
+        // Inline pages have no manifest. Resolve resources on demand against
+        // this message's immutable snapshot, including when browsing history.
+        if page.source.is_some() {
+            ensure!(
+                page.files.iter().any(|name| name == file),
+                "Unknown resource"
+            );
+        } else {
+            ensure!(crate::response::path(file), "Invalid resource path");
+        }
         (
             card.session.clone().context("No session")?,
             page.message.clone(),

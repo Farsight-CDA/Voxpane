@@ -32,16 +32,17 @@ function git(args: string[], input?: Buffer | string) {
   })
 }
 
-async function publish(snapshot: Snapshot, workspace: string, entry: string) {
+async function publish(snapshot: Snapshot, workspace: string, entry?: string) {
   const ref = reference(snapshot)
-  validate(entry)
+  if (entry) validate(entry)
+  else if (!(await readdir(workspace)).length) return
   await mkdir(repo, { recursive: true, mode: 0o700 })
   await git(["init", "-q", "--bare", "--object-format=sha256", "--ref-format=reftable"])
   if ((await git(["for-each-ref", "--format=%(refname)", ref])).length) return
 
   let count = 0
   let bytes = 0
-  let found = false
+  let found = !entry
   async function tree(prefix: string): Promise<string> {
     const directory = join(workspace, prefix)
     if (!(await lstat(directory)).isDirectory()) throw Error("Expected artifact directory")
@@ -75,7 +76,7 @@ async function publish(snapshot: Snapshot, workspace: string, entry: string) {
   await git(["update-ref", ref, id, "0".repeat(64)])
 }
 
-export function createSnapshot(snapshot: Snapshot, workspace: string, entry: string) {
+export function createSnapshot(snapshot: Snapshot, workspace: string, entry?: string) {
   const write = (host.voxpaneWrites ?? Promise.resolve()).then(() => publish(snapshot, workspace, entry))
   host.voxpaneWrites = write.catch(() => {})
   return write
