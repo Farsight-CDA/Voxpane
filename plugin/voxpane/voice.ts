@@ -25,6 +25,7 @@ HTML — Inline fragment.
 
 size: Optional on either view tag. small (default) for compact answers, large for tables or diagrams, full for the entire work area.
 Files: Each answer publishes the working directory. Use relative paths and simple ASCII filenames for src and resources, including in inline HTML.
+Prefer files for complex or iterative views; patch existing files when updating.
 HTML: ${htmlSupport}`
 
 const scratch = join(process.env.XDG_DATA_HOME || join(homedir(), ".local/share"), "opencode/scratch")
