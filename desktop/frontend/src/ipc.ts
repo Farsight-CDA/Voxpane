@@ -10,6 +10,7 @@ export interface Preferences {
 }
 
 export interface Model {
+  audio: boolean
   id: string
   name: string
   variants: string[]
@@ -24,6 +25,7 @@ interface Snapshot {
   status: string
   connected: boolean
   models: Model[]
+  listeningModel: string
 }
 
 export interface Settings extends Snapshot {
@@ -89,6 +91,7 @@ type Actions = {
   link: [url: string]
   resize: [direction: string]
   model: [selection: string]
+  listeningModel: [selection: string]
   drag: []
   pin: [pinned: boolean]
   close: []

@@ -33,7 +33,10 @@ const rpc = Rpc.define({
     },
     artifact_manifest: { input: object(snapshot), output: object({ files: { type: "array", items: object({ path: text, oid: text }) } }) },
     artifact_file: { input: object({ ...snapshot, path: text }), output: object({ data: { type: "string" } }) },
-    list_models: { input: object({}), output: object({ models: { type: "array", items: modelInfo } }) },
+    list_models: { input: object({}), output: object({
+      models: { type: "array", items: modelInfo },
+      externalModels: { type: "array", items: modelInfo },
+    }) },
     history: { input: object({}), output: object({ sessions: { type: "array", items: object({ id: text, title: text, updated: text }) } }) },
     create_session: {
       input: object({ location: object({ directory: text }), model: { ...text, maxLength: 512 } }),
@@ -94,7 +97,7 @@ export default Plugin.define({
         return resource(input as Snapshot & { path: string })
       },
       async list_models(_, { signal }) {
-        return { models: await listModels(ctx, signal) }
+        return listModels(ctx, signal)
       },
       async history(_, { signal }) {
         return voiceHistory(ctx, signal)

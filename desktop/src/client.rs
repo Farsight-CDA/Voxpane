@@ -17,6 +17,8 @@ pub struct Model {
     pub id: String,
     pub name: String,
     pub variants: Vec<String>,
+    #[serde(skip_deserializing)]
+    pub audio: bool,
 }
 impl Model {
     pub fn supports(&self, choice: &str) -> bool {
@@ -152,12 +154,22 @@ impl Client {
         Ok(())
     }
     pub async fn models(&self) -> Result<Vec<Model>> {
-        let mut models: Vec<Model> =
-            serde_json::from_value(self.rpc("list_models", json!({})).await?["models"].take())?;
-        models.sort_by(|a, b| {
-            (a.id.split('/').next(), &a.name).cmp(&(b.id.split('/').next(), &b.name))
-        });
+        let mut result = self.rpc("list_models", json!({})).await?;
+        let mut models: Vec<Model> = serde_json::from_value(result["models"].take())?;
         ensure!(!models.is_empty(), "No audio models available");
+        for model in &mut models {
+            model.audio = true;
+        }
+        if let Some(external) = result.get_mut("externalModels") {
+            models.extend(serde_json::from_value::<Vec<Model>>(external.take())?);
+        }
+        models.sort_by(|a, b| {
+            (!a.audio, a.id.split('/').next(), &a.name).cmp(&(
+                !b.audio,
+                b.id.split('/').next(),
+                &b.name,
+            ))
+        });
         Ok(models)
     }
     pub async fn create(&self, model: &str) -> Result<String> {
@@ -197,8 +209,16 @@ impl Client {
             .error_for_status()?;
         Ok(())
     }
-    pub async fn send(&self, session: &str, wav: Vec<u8>) -> Result<String> {
-        let data = json!({"text":"[Voxpane]","delivery":"steer","files":[{"name":"question.wav","uri":format!("data:audio/wav;base64,{}",STANDARD.encode(wav))}]});
+    pub async fn send(
+        &self,
+        session: &str,
+        wav: Vec<u8>,
+        listener: Option<&str>,
+    ) -> Result<String> {
+        let mut data = json!({"text":"[Voxpane]","delivery":"steer","files":[{"name":"question.wav","uri":format!("data:audio/wav;base64,{}",STANDARD.encode(wav))}]});
+        if let Some(model) = listener {
+            data["metadata"] = json!({"voxpaneListener":model});
+        }
         // A missing response does not imply the prompt was rejected. Never replay it.
         let result = self
             .post(&format!("/api/session/{session}/prompt"))

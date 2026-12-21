@@ -38,7 +38,7 @@ let picking = false,
 const defaults = modelPicker($("defaultPicker"), $("defaultModel"), (model) => {
   prefs.model = model
   save()
-})
+}, selectListener)
 const tabs = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="tab"]'))
 function showTab(tab: HTMLButtonElement) {
   if (picking) picked()
@@ -236,7 +236,7 @@ function configure(s: Settings, opened = false) {
     ? "Choose the default for new conversations."
     : "Connect to OpenCode to see available voice models."
   $("defaultPicker").hidden = $("defaultPreview").hidden = !s.models.length
-  defaults.render(s.models, prefs.model || s.models[0]?.id || "", s.connectionId)
+  defaults.render(s.models, prefs.model || s.models[0]?.id || "", s.listeningModel, s.connectionId)
   if (!initialized) {
     isWindows = s.windows
     for (let i = 13; i <= 24; i++)
@@ -306,13 +306,17 @@ function installResizeEdges() {
 const panel = $("sessionPicker")
 const trigger = $("sessionModel")
 let pendingModel = 0
-const conversation = modelPicker(panel, trigger, (model) => {
+function selectListener(model: string) {
+  selectModel("listeningModel", model)
+}
+const conversation = modelPicker(panel, trigger, model => selectModel("model", model), selectListener)
+function selectModel(op: "model" | "listeningModel", model: string) {
   // The backend accepts one model change at a time.
   pendingModel++
   saving = saving.then(async () => {
     let failure: unknown
     try {
-      await action("model", model)
+      await action(op, model)
     } catch (e) {
       failure = e
     }
@@ -320,9 +324,10 @@ const conversation = modelPicker(panel, trigger, (model) => {
     if (!pendingModel) await refresh().catch(error)
     if (failure) error(failure)
   })
-})
+}
 function togglePicker(open: boolean) {
   if (panel.hidden === !open) return
+  if (!open) conversation.back()
   panel.hidden = !open
   trigger.setAttribute("aria-expanded", String(open))
   if (open) {
@@ -412,6 +417,7 @@ function keys(e: KeyboardEvent) {
   if (!panel.hidden) {
     if (e.key === "Escape") {
       e.preventDefault()
+      if (e.repeat || conversation.back()) return
       togglePicker(false)
       trigger.focus()
     }
@@ -420,6 +426,7 @@ function keys(e: KeyboardEvent) {
   if (e.key === "Escape") {
     e.preventDefault()
     if (!e.repeat) {
+      if (initialized && !$("modelPanel").hidden && defaults.back()) return
       if (initialized) closeWindow()
       else action("escape").catch(error)
     }
@@ -472,7 +479,7 @@ async function refresh(index: number | null = null, opened = false): Promise<voi
     trigger.disabled = s.busy || !s.session || !s.models.length
     if (trigger.disabled) togglePicker(false)
     trigger.title = `Session: ${s.model}\nAnswer: ${s.page?.model || s.model}`
-    conversation.render(s.models, s.model, s.session ?? "")
+    conversation.render(s.models, s.model, s.listeningModel, s.session ?? "")
   }
   if (index === null && count === s.count && count && current !== s.index) return refresh(current)
   current = s.index

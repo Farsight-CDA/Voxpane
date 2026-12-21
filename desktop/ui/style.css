@@ -267,6 +267,31 @@ aside {
   background: #222935;
   font-size: 13px;
 }
+.modelPicker.external { grid-template-rows: minmax(0, 1fr) auto }
+.modelPicker.listening { grid-template-rows: auto minmax(0, 1fr) }
+.modelPicker .listeningNav {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 13px;
+  border: 0;
+  border-top: 1px solid #465269;
+  border-radius: 0;
+  background: #293344;
+  color: #e3efff;
+  font: inherit;
+  min-width: 0;
+}
+.modelPicker.listening .listeningNav {
+  order: -1;
+  border-top: 0;
+  border-bottom: 1px solid #465269;
+}
+.modelPicker .listeningNav:hover { background: #314665 }
+.listeningNav .navLabel { margin-right: auto; color: #abb9ce }
+.listeningNav .providerName { margin-left: auto }
+.listeningNav .effort { flex: none; color: #a8cafe; max-width: 34% }
 .modelPicker [role="radiogroup"] {
   position: relative;
   overflow: auto;
@@ -311,13 +336,27 @@ aside {
   height: 1px;
   padding: 0;
 }
-.modelPicker label:has(.providerName):before {
+.modelPicker [data-provider]:before {
   content: "";
   width: 18px;
   height: 18px;
-  background: currentColor;
+  background: url("providers/generic.svg") center / contain no-repeat;
   flex: none;
-  clip-path: polygon(50% 0, 60% 32%, 68% 40%, 100% 50%, 68% 60%, 60% 68%, 50% 100%, 40% 68%, 32% 60%, 0 50%, 32% 40%, 40% 32%);
+}
+.modelPicker [data-provider="openai"]:before {
+  background-image: url("providers/openai.svg");
+  width: 36px;
+  height: 36px;
+  margin: 0 -9px;
+}
+.modelPicker :is([data-provider="claude-agent"], [data-provider="anthropic"]):before {
+  background-image: url("providers/claude.svg");
+}
+.modelPicker [data-provider="antigravity-acp"]:before {
+  background-image: url("providers/antigravity.png");
+  width: 26px;
+  height: 26px;
+  margin: 0 -4px;
 }
 .modelPicker label:hover { background: #ffffff0b }
 .modelPicker label:has(:checked) { background: #314665; color: #e3efff }
@@ -556,7 +595,7 @@ input[type="checkbox"] {
 }
 @media (max-width: 410px) {
   #sessionModel .levelName { display: none }
-  #sessionPicker label:before { display: none }
+  #sessionPicker [data-provider]:before { transform: scale(.85) }
   #sessionPicker { font-size: 12px; grid-template-columns: 56% 44% }
   #sessionPicker [role="radiogroup"] { padding-inline: 4px }
   #sessionPicker label { padding-inline: 6px }

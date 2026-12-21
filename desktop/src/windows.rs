@@ -499,7 +499,7 @@ pub fn snapshot(
     if window.label() == "settings" {
         return Ok(
             json!({"settings":s.prefs,"windows":cfg!(windows),"status":s.shortcut_error.as_ref().or(s.notice.as_ref()).unwrap_or(&s.status),"models":s.models,"connected":s.client.is_some(),
-                "profiles":s.profiles,"connectionId":s.connection.id,
+                "profiles":s.profiles,"connectionId":s.connection.id,"listeningModel":s.listening_choice(),
                 "local":s.connection.local,"sessionOnly":s.connection.session_only,
                 "server":s.connection.server,"saved":s.connection.saved,"active":s.connection.active}),
         );
@@ -510,7 +510,7 @@ pub fn snapshot(
         .min(card.pages.len().saturating_sub(1));
     Ok(
         json!({"title":card.title,"status":card.status,"busy":card.busy,"model":card.model,
-        "pinned":card.view.pinned,
+        "pinned":card.view.pinned,"listeningModel":s.listening_choice(),
         "elapsed":card.started.map(|t|t.elapsed().as_millis()),"stopping":card.stopping,
         "session":card.session,"connected":s.client.is_some(),"models":s.models,"count":card.pages.len(),"index":index,"scroll":card.view.scroll,"page":card.pages.get(index)}),
     )
@@ -609,7 +609,7 @@ fn save(app: &AppHandle, prefs: Preferences) -> Result<()> {
         let _ = bind(app, Some(&prefs), &old);
         return Err(e.into());
     }
-    crate::connection::save_model(app, &prefs.model)?;
+    crate::connection::save_model(app, &prefs.model, false)?;
     let mut s = state(app);
     s.prefs = prefs;
     s.shortcut_error = None;
@@ -654,6 +654,19 @@ async fn run(window: &Popup, op: &str, value: Value) -> Result<Value> {
         if !hide_running(app, label) {
             window.destroy()?;
         }
+        return Ok(Value::Null);
+    }
+    if op == "listeningModel" {
+        crate::connection::save_model(
+            app,
+            value.as_str().context("Missing listening model")?,
+            true,
+        )?;
+        let labels = state(app).cards.keys().cloned().collect::<Vec<_>>();
+        for id in labels {
+            notify(app, &id);
+        }
+        notify(app, "settings");
         return Ok(Value::Null);
     }
     if label == "settings" {

@@ -65,6 +65,11 @@ impl Default for Preferences {
     }
 }
 
+struct Recording {
+    wav: Vec<u8>,
+    listener: Option<String>,
+}
+
 #[derive(Default)]
 struct Card {
     content: content::Content,
@@ -75,7 +80,7 @@ struct Card {
     status: String,
     busy: bool,
     started: Option<std::time::Instant>,
-    pending: Option<tokio::sync::mpsc::Sender<Vec<u8>>>,
+    pending: Option<tokio::sync::mpsc::Sender<Recording>>,
     stop: Option<tokio::sync::mpsc::Sender<()>>,
     stopping: bool,
     refresh: Option<tokio::sync::mpsc::Sender<()>>,
@@ -99,6 +104,7 @@ struct State {
     listener: Option<tauri::async_runtime::JoinHandle<()>>,
     client: Option<Client>,
     models: Vec<Model>,
+    listening_model: String,
     prefs: Preferences,
     status: String,
     cards: HashMap<String, Card>,
@@ -241,7 +247,37 @@ impl Card {
     }
 }
 
-async fn upload(app: &AppHandle, label: &str, wav: Vec<u8>) -> Result<()> {
+impl State {
+    fn listening_choice(&self) -> &str {
+        const FAST: &str = "openai/gpt-6.3-astra-fast#low";
+        if self.listening_model.is_empty()
+            && self.models.iter().any(|m| m.audio && m.supports(FAST))
+        {
+            FAST
+        } else {
+            &self.listening_model
+        }
+    }
+
+    fn listener_for(&self, choice: &str) -> Result<Option<String>> {
+        let model = self
+            .models
+            .iter()
+            .find(|m| m.supports(choice))
+            .context("Select an available model")?;
+        if model.audio {
+            return Ok(None);
+        }
+        let listener = self.listening_choice();
+        ensure!(
+            self.models.iter().any(|m| m.audio && m.supports(listener)),
+            "Choose an available listening model in the model picker"
+        );
+        Ok(Some(listener.to_owned()))
+    }
+}
+
+async fn upload(app: &AppHandle, label: &str, recording: Recording) -> Result<()> {
     let api = connected(app)?;
     let (session, model) = {
         let s = state(app);
@@ -261,7 +297,8 @@ async fn upload(app: &AppHandle, label: &str, wav: Vec<u8>) -> Result<()> {
             id
         }
     };
-    api.send(&session, wav).await?;
+    api.send(&session, recording.wav, recording.listener.as_deref())
+        .await?;
     Ok(())
 }
 
@@ -456,7 +493,7 @@ fn submit(app: &AppHandle, target: Option<String>, model: String, wav: Vec<u8>) 
         let s = state(app);
         ensure!(
             s.models.iter().any(|m| m.supports(&model)),
-            "Choose an available audio model in Settings"
+            "Choose an available model in Settings"
         );
         drop(s);
         open(
@@ -471,12 +508,13 @@ fn submit(app: &AppHandle, target: Option<String>, model: String, wav: Vec<u8>) 
     };
     {
         let mut s = state(app);
+        let listener = s.listener_for(&s.cards.get(&label).context("Card closed")?.model)?;
         let card = s.cards.get_mut(&label).context("Card closed")?;
         ensure!(!card.stopping, "Stopping");
         card.pending
             .as_ref()
             .context("No conversation")?
-            .try_send(wav)
+            .try_send(Recording { wav, listener })
             .map_err(|_| anyhow::anyhow!("Follow-up queue full"))?;
         card.activity(true);
         card.status.clear();
@@ -507,23 +545,16 @@ fn record(app: &AppHandle, rx: &mpsc::Receiver<Input>, target: Option<String>) -
                 !c.stopping && (!c.busy || c.started.is_some()),
                 "Finishing the current answer"
             );
-            ensure!(
-                s.models
-                    .iter()
-                    .any(|m| m.id == c.model.split('#').next().unwrap()),
-                "Select an available model in the card"
-            );
-        } else {
-            ensure!(
-                s.prefs.model.is_empty() || s.models.iter().any(|m| m.supports(&s.prefs.model)),
-                "Select an available audio model in Settings"
-            );
+            s.listener_for(&c.model)?;
         }
         let model = if s.prefs.model.is_empty() {
             s.models.first().context("No audio models")?.id.clone()
         } else {
             s.prefs.model.clone()
         };
+        if target.is_none() {
+            s.listener_for(&model)?;
+        }
         (target, s.prefs.clone(), model)
     };
     let indicator = feedback::Indicator::new(app);

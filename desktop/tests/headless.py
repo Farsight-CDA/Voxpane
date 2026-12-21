@@ -93,7 +93,7 @@ class API(BaseHTTPRequestHandler):
                 {"id": model, "name": "Test", "variants": ["high"]},
                 {"id": "test/other", "name": "Very long model display name", "variants": ["extended-reasoning"]},
                 {"id": "voice/demo", "name": "Demo", "variants": []},
-            ]})
+            ], "externalModels": [{"id": "test/text", "name": "Text agent", "variants": []}]})
         elif op == "model":
             assert self.path == f"/api/session/{session}/model"
             model_choices.put(data["model"])
@@ -113,6 +113,10 @@ class API(BaseHTTPRequestHandler):
                 assert (audio.getframerate(), audio.getnchannels(), audio.getsampwidth()) == (16000, 1, 2)
                 assert audio.getnframes() > 960
             n = len(turns)
+            if n in (1, 2):
+                assert data["metadata"]["voxpaneListener"] == "test/audio#high"
+            else:
+                assert "metadata" not in data
             result = ('<rename title="Demo"/><view size="large"><h1>Voxpane</h1>'
                       '<div style="background:#17b890;height:70px">Audio received</div></view>'
                       if not n else '<view>Superseded</view>' if n == 1 else
@@ -297,6 +301,7 @@ try:
         (-80, 150, {"providerID": "voice", "id": "demo"}),
         (-80, 58, {**audio, "variant": "high"}),
         (90, 52, audio),
+        (-80, 196, {"providerID": "test", "id": "text"}),
     ]:
         activate(center + dx, top + dy)
         try:
@@ -304,6 +309,12 @@ try:
         except queue.Empty:
             raise AssertionError(f"No model update for {expected}") from None
         assert selected == expected, (selected, expected)
+    # Configure the listener independently. Neither click should change the chat model.
+    activate(center, top + 218)
+    activate(center - 80, top + 94)
+    activate(center + 90, top + 127)
+    run("xdotool", "key", "Escape")
+    time.sleep(.35)
     assert model_choices.empty(), "Unexpected extra model update"
     run("xdotool", "key", "Escape")
     time.sleep(.5)

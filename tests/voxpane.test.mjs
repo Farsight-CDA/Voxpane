@@ -243,7 +243,7 @@ test("voice turns deny approvals and interactive questions without changing manu
     const prompt = { text: "[Voxpane]", files: [{ name: "question.wav" }] }
     const event = { prompt, sessionID: "original", metadata: { existing: 1 } }
     await hooks.prompt(event)
-    expect(event.metadata).toEqual({ existing: 1, voxpane: true })
+    expect(event.metadata).toEqual({ existing: 1, voxpane: true, voxpaneInput: expect.any(String) })
     messages.push({ type: "user", metadata: event.metadata }, { type: "assistant" })
     expect(await check("allow")).toBe("allow")
     expect(context).not.toHaveBeenCalled()
@@ -290,7 +290,7 @@ test("history only exposes completed Voxpane sessions and checks every page", as
   }
 })
 
-test("session creation requires an explicit model with the advertised audio capabilities", async () => {
+test("native and external models are separate for older desktops and validated at session creation", async () => {
   const workspace = await scratch()
   const session = {
     create: mock(async ({ id }) => ({ id })),
@@ -308,15 +308,75 @@ test("session creation requires an explicit model with the advertised audio capa
   try {
     expect(await handlers.list_models({}, context)).toEqual({ models: [
       { id: "test/fast", name: "Fast", variants: ["low"] }, { id: "test/new", name: "Fast", variants: [] },
-    ] })
+    ], externalModels: [{ id: "test/default", name: "Fast", variants: ["low"] }] })
     expect(list).toHaveBeenCalledWith({ location: expect.objectContaining({ directory: "/workspace" }), types: ["chat"] }, context)
-    for (const model of [undefined, "", "bad", "test/fast#max", "test/default", "test/disabled", "test/image", "test/old", "test/no-tools", "test/no-text", "other/unknown"]) {
+    for (const model of [undefined, "", "bad", "test/fast#max", "test/default#max", "test/disabled", "test/image", "test/old", "test/no-tools", "test/no-text", "other/unknown"]) {
       await expect(handlers.create_session({ location: workspace, model }, context)).rejects.toThrow()
     }
     expect(session.create).not.toHaveBeenCalled()
     expect(await readdir(workspace.directory)).toEqual([])
     await handlers.create_session({ location: workspace, model: "test/fast#low" }, context)
     expect(session.create.mock.calls[0][0].model).toEqual({ providerID: "test", id: "fast", variant: "low" })
+    await handlers.create_session({ location: workspace, model: "test/default" }, context)
+    expect(session.create.mock.calls[1][0].model.id).toBe("default")
+  } finally {
+    dispose()
+  }
+})
+
+test("listen resolves the requested attachment, isolates generation and cleans up on failure", async () => {
+  const sessionID = "voice"
+  const history = []
+  const remove = mock(async () => {})
+  const create = mock(async () => ({ id: "temporary" }))
+  const generate = mock(async ({ sessionID, prompt, files }) => {
+    const event = { sessionID, messages: ["history", "audio"], system: ["instructions"], tools: { shell: {} } }
+    await hooks.generate(event)
+    expect(event).toEqual({ sessionID: "temporary", messages: ["audio"], system: [], tools: {} })
+    if (files[0].uri.endsWith("Yg==")) throw new Error("cancelled")
+    expect(prompt).toContain("Voxpane")
+    expect(files[0].uri).toBe("data:audio/wav;base64,YQ==")
+    return { text: "transcript" }
+  })
+  const { hooks, tools, dispose } = await location({}, { context: async () => history, create, generate, remove },
+    { list: async () => ({ data: [audio] }) })
+  const record = async (data, voxpaneListener) => {
+    const prompt = { text: "[Voxpane]", files: [{ name: "question.wav", mime: "audio/wav", data }] }
+    const event = { sessionID, prompt, metadata: { voxpaneListener } }
+    await hooks.prompt(event)
+    history.push({ type: "user", ...prompt, metadata: event.metadata })
+    return event.metadata.voxpaneInput
+  }
+  const request = async () => {
+    const event = { sessionID, tools: { ...tools }, messages: history.map(m => ({ role: "user", metadata: m.metadata, content: m.files })) }
+    await hooks.context(event)
+    return event
+  }
+  const listen = id => tools.listen.execute({ id, context: "Voxpane" }, { sessionID, ...context })
+  try {
+    await expect(record("YQ==", "test/fast#missing")).rejects.toThrow("Unavailable")
+    const first = await record("YQ==", undefined)
+    const second = await record("Yg==", "test/fast#low")
+    history.unshift({ type: "user", metadata: { voxpane: true }, files: [{ data: "legacy-wav" }] })
+    expect(first).not.toBe(second)
+    const event = await request()
+    expect(event.tools.listen).toBeDefined()
+    expect(event.messages[0].content[0].text).toContain("unavailable")
+    expect(event.messages[1].content[0].text).toContain(first)
+    expect(JSON.stringify(event.messages)).not.toContain("YQ==")
+    expect(await listen(first)).toEqual({ content: "transcript" })
+    expect(create.mock.calls[0][0].model).toEqual({ providerID: "test", id: "fast", variant: "low" })
+    await expect(listen(second)).rejects.toThrow("cancelled")
+    await expect(listen("missing")).rejects.toThrow("Unknown voice input")
+    expect(remove).toHaveBeenCalledTimes(2)
+    const unrelated = { sessionID: "temporary", tools: { shell: {} } }
+    await hooks.generate(unrelated)
+    expect(unrelated.tools.shell).toBeDefined()
+    await record("Yw==", undefined)
+    const native = await request()
+    expect(native.tools.listen).toBeUndefined()
+    expect(native.messages.at(-1).content[0].data).toBe("Yw==")
+    await expect(listen(first)).rejects.toThrow("listening model")
   } finally {
     dispose()
   }

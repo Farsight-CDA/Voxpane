@@ -36,6 +36,8 @@ pub struct Profile {
     pub name: String,
     pub local: bool,
     pub model: String,
+    #[serde(default)]
+    pub listening_model: String,
 }
 
 impl Profiles {
@@ -64,25 +66,39 @@ impl Connections {
     }
 }
 
-pub fn save_model(app: &AppHandle, model: &str) -> Result<()> {
+pub fn save_model(app: &AppHandle, model: &str, listening: bool) -> Result<()> {
     let config = app.state::<Connections>();
     let _guard = config
         .operation
         .try_lock()
         .context("Connection setup in progress")?;
     let mut s = state(app);
+    if listening {
+        ensure!(!s.recording, "Finish recording first");
+        ensure!(
+            s.models.iter().any(|m| m.audio && m.supports(model)),
+            "Select an available listening model"
+        );
+    }
     let mut profiles = s.profiles.clone();
-    let Some(p) = profiles
+    if let Some(p) = profiles
         .entries
         .iter_mut()
         .find(|p| p.id == s.connection.id)
-    else {
-        return Ok(());
-    };
-    if p.model != model {
-        p.model = model.to_owned();
-        profiles.store(&config)?;
-        s.profiles = profiles;
+    {
+        let field = if listening {
+            &mut p.listening_model
+        } else {
+            &mut p.model
+        };
+        if field != model {
+            *field = model.to_owned();
+            profiles.store(&config)?;
+            s.profiles = profiles;
+        }
+    }
+    if listening {
+        s.listening_model = model.to_owned();
     }
     Ok(())
 }
@@ -215,6 +231,7 @@ pub fn setup(app: &AppHandle, client: String) -> Result<bool> {
             name: if local { "Local" } else { "Remote" }.into(),
             local,
             model: state(app).prefs.model.clone(),
+            listening_model: String::new(),
         });
         profiles.selected = "primary".into();
     }
@@ -375,6 +392,7 @@ pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<()> {
                 name: label,
                 local: false,
                 model: s.prefs.model.clone(),
+                listening_model: s.listening_model.clone(),
             });
             profiles.selected = id;
             if let Err(e) = profiles.store(&config) {
@@ -402,6 +420,7 @@ pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<()> {
                 name: name(value, "Local")?,
                 local: true,
                 model: String::new(),
+                listening_model: String::new(),
             };
             profiles.entries.push(p.clone());
             Some(p)
@@ -488,6 +507,10 @@ pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<()> {
         s.client = None;
         s.models.clear();
         s.notice = None;
+        s.listening_model = target
+            .as_ref()
+            .map(|p| p.listening_model.clone())
+            .unwrap_or_default();
         s.prefs.model = target.map(|p| p.model).unwrap_or_default();
         s.connection = session;
         s.profiles = profiles;
@@ -552,13 +575,25 @@ mod tests {
                 id,
                 name: name.into(),
                 model: model.into(),
+                listening_model: String::new(),
                 local: false,
             });
         }
+        profiles.entries[0].listening_model = "test/audio#low".into();
         profiles.selected = profiles.entries[1].id.clone();
         let data = serde_json::to_vec(&profiles).unwrap();
         let loaded: Profiles = serde_json::from_slice(&data).unwrap();
         assert_eq!(loaded.get(&loaded.selected).unwrap().model, "two/voice");
+        assert_eq!(loaded.entries[0].listening_model, "test/audio#low");
+        assert!(loaded
+            .get(&loaded.selected)
+            .unwrap()
+            .listening_model
+            .is_empty());
+        let legacy: Profile =
+            serde_json::from_str(r#"{"id":"old","name":"Old","local":true,"model":"one/audio"}"#)
+                .unwrap();
+        assert!(legacy.listening_model.is_empty());
         assert_ne!(
             config.slot(&loaded.selected).unwrap(),
             config.slot(&loaded.entries[0].id).unwrap()
