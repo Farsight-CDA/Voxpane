@@ -102,7 +102,7 @@ test("idle publishes immutable voice artifacts and confines reads to the request
   const snapshot = { sessionId, messageId: "msg_a" }
   const user = { type: "user", metadata: { voxpane: false } }
   const assistant = { type: "assistant", id: snapshot.messageId, content: [
-    { type: "text", text: `<resume sessionId="ses_other" />\n<rename title="Test"/><view width="60%" src="index.html" />` },
+    { type: "text", text: `<resume sessionId="ses_other" />\n<rename title="Test"/><view size="large" src="index.html" />` },
   ] }
   let messages = [user, assistant]
   const { hooks, handlers, dispose } = await location({}, { context: async () => messages }, {}, workspace)

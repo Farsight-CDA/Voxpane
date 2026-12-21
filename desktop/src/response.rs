@@ -3,13 +3,22 @@ use regex::Regex;
 use serde::Serialize;
 use std::{collections::HashMap, sync::LazyLock};
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ViewSize {
+    #[default]
+    Small,
+    Large,
+    Full,
+}
+
 #[derive(Default, Debug, Serialize)]
 pub struct Answer {
     pub rename: Option<String>,
     pub resume: Vec<String>,
     pub html: Option<String>,
     pub src: Option<String>,
-    pub width: Option<u8>,
+    pub size: Option<ViewSize>,
 }
 
 pub fn id(value: &str, prefix: &str) -> bool {
@@ -71,17 +80,12 @@ pub fn parse(input: &str) -> Result<Answer> {
                 }
             }
             "view" => {
-                if let Some(width) = attrs.remove("width") {
-                    let percent = width
-                        .strip_suffix('%')
-                        .context("Expected percent")?
-                        .parse::<u8>()?;
-                    ensure!(
-                        (1..=80).contains(&percent) && format!("{percent}%") == width,
-                        "Invalid width"
-                    );
-                    answer.width = Some(percent);
-                }
+                answer.size = match (attrs.remove("size"), attrs.remove("width")) {
+                    (None, None) => None,
+                    (Some("small"), _) => Some(ViewSize::Small),
+                    (Some("full"), _) => Some(ViewSize::Full),
+                    _ => Some(ViewSize::Large),
+                };
                 if empty {
                     let src = attrs.remove("src").context("Missing artifact")?;
                     ensure!(

@@ -29,9 +29,10 @@ export function artifactSource(answer: string): string | undefined {
       renamed = true
     } else {
       const src = attrs.get("src")
-      const width = attrs.get("width")
-      if (width !== undefined && !/^(?:[1-9]|[1-7][0-9]|80)%$/.test(width)) return
-      if (text || attrs.size !== (width ? 2 : 1) || !src?.endsWith(".html") || !validPath(src)) return
+      // Only the client interprets presentation hints.
+      attrs.delete("size")
+      attrs.delete("width")
+      if (text || attrs.size !== 1 || !src?.endsWith(".html") || !validPath(src)) return
       return src
     }
   }

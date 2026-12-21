@@ -52,7 +52,7 @@ interface Card extends Snapshot {
   count: number
   index: number
   scroll: Record<string, number>
-  page: (Page & { model: string; seconds: number; width: number | null }) | null
+  page: (Page & { model: string; seconds: number }) | null
 }
 
 export type ContentEvent =

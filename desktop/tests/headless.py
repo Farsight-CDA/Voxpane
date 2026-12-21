@@ -107,7 +107,7 @@ class API(BaseHTTPRequestHandler):
                 assert (audio.getframerate(), audio.getnchannels(), audio.getsampwidth()) == (16000, 1, 2)
                 assert audio.getnframes() > 960
             n = len(turns)
-            result = ('<rename title="Demo"/><view width="45%"><h1>Voxpane</h1>'
+            result = ('<rename title="Demo"/><view size="large"><h1>Voxpane</h1>'
                       '<div style="background:#17b890;height:70px">Audio received</div></view>'
                       if not n else '<view>Superseded</view>' if n == 1 else
                       '<view src="index.html"/>' if n == 2 else '<resume sessionId="ses_previous"/>')

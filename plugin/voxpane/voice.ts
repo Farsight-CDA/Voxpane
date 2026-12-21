@@ -20,10 +20,10 @@ Actions:
 
 View:
 HTML — Inline fragment.
-<view width="45%">HTML</view>
+<view size="large">HTML</view>
 <view src="index.html"/>
 
-width: Optional on either view tag, 1–80%.
+size: Optional on either view tag. small (default) for compact answers, large for tables or diagrams, full for the entire work area.
 Files: Each answer publishes the working directory. Use relative paths and simple ASCII filenames for src and resources, including in inline HTML.
 HTML: ${htmlSupport}`
 

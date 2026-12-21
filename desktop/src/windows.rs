@@ -1,4 +1,4 @@
-use crate::{audio, connected, native, state, Card, Input, Preferences};
+use crate::{audio, connected, native, response::ViewSize, state, Card, Input, Preferences};
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
@@ -36,13 +36,24 @@ fn hide_running(app: &AppHandle, label: &str) -> bool {
     true
 }
 
-fn suggested_width(scale: f64, available: u32, hint: Option<u8>) -> u32 {
-    hint.map_or_else(
-        || ((520. * scale) as u32).min(available * 4 / 5),
-        |p| available * u32::from(p) / 100,
-    )
+fn suggested_width(scale: f64, available: u32, size: ViewSize) -> u32 {
+    match size {
+        ViewSize::Small => (520. * scale).round() as u32,
+        ViewSize::Large => available * 7 / 10,
+        ViewSize::Full => available,
+    }
     .max((320. * scale) as u32)
     .min(available)
+}
+
+#[test]
+fn view_widths_follow_monitor_scale_and_work_area() {
+    assert_eq!(suggested_width(1., 1920, ViewSize::default()), 520);
+    assert_eq!(suggested_width(1.5, 1920, ViewSize::Small), 780);
+    assert_eq!(suggested_width(1.5, 1920, ViewSize::Large), 1344);
+    assert_eq!(suggested_width(1.5, 1920, ViewSize::Full), 1920);
+    assert_eq!(suggested_width(1., 400, ViewSize::Small), 400);
+    assert_eq!(suggested_width(1., 400, ViewSize::Large), 320);
 }
 
 impl Card {
@@ -83,12 +94,9 @@ fn layout(w: &Popup, v: &Value) -> Result<()> {
             return Ok(());
         }
         card.restoring = false;
+        let size = card.pages.get(index).map(|p| p.size).unwrap_or_default();
         let width = if !card.manual_width && (v["page"] == true || card.last_width.is_none()) {
-            suggested_width(
-                scale,
-                available,
-                card.pages.get(index).and_then(|p| p.width),
-            )
+            suggested_width(scale, available, size)
         } else if old.width < 320 {
             return Ok(());
         } else {
@@ -96,6 +104,8 @@ fn layout(w: &Popup, v: &Value) -> Result<()> {
         };
         let height = if card.manual_height {
             old.height
+        } else if size == ViewSize::Full {
+            area.size.height.saturating_sub(frame_height).max(1)
         } else {
             ((v["height"].as_f64().context("Missing height")?.max(96.) * scale).ceil() as u32)
                 .min(area.size.height * 2 / 3)
@@ -330,12 +340,13 @@ pub fn reopen(
         .focusable(false);
     if let Some(m) = monitor {
         let area = m.work_area();
-        let width = suggested_width(
-            m.scale_factor(),
-            area.size.width,
-            card.pages.last().and_then(|p| p.width),
-        ) as f64;
-        let height = if card.busy { 96. } else { 158. } * m.scale_factor();
+        let size = card.pages.last().map(|p| p.size).unwrap_or_default();
+        let width = suggested_width(m.scale_factor(), area.size.width, size) as f64;
+        let height = if size == ViewSize::Full {
+            area.size.height as f64
+        } else {
+            (if card.busy { 96. } else { 158. }) * m.scale_factor()
+        };
         b = b
             .inner_size(width / m.scale_factor(), height / m.scale_factor())
             .position(

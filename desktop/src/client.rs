@@ -32,7 +32,8 @@ pub struct Page {
     pub seconds: f64,
     pub model: String,
     pub html: String,
-    pub width: Option<u8>,
+    #[serde(skip)]
+    pub size: response::ViewSize,
     pub source: Option<String>,
     #[serde(skip)]
     pub message: String,
@@ -276,7 +277,7 @@ impl Client {
     }
     pub async fn page(&self, session: &str, message: &str, answer: Answer) -> Result<Option<Page>> {
         let mut page = Page {
-            width: answer.width,
+            size: answer.size.unwrap_or_default(),
             message: message.into(),
             ..Default::default()
         };
