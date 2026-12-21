@@ -7,7 +7,7 @@ import { artifactSource } from "./response.ts"
 
 const marker = "[Voxpane]"
 export const maxCardBytes = 128 * 1024
-const htmlSupport = "Tailwind CSS v4, inline CSS, SVG and HTTP(S) links supported. No scripts."
+const htmlSupport = "Prefer Tailwind CSS v4 utilities for styling. Inline CSS, SVG and HTTP(S) links supported. No scripts."
 export const cardDesign = `${htmlSupport} Max ${maxCardBytes / 1024} KiB.`
 
 const instructions = `Reply normally unless the current user message is exactly ${marker} with audio.
