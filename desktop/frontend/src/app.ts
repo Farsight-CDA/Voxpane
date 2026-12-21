@@ -1,9 +1,9 @@
 import { action, asset, snapshot, type Model, type Page, type Preferences, type Settings } from "./ipc"
 import { utilities } from "./tailwind"
 
-function $(id: "delay" | "link" | "launch" | "newName" | "profileName"): HTMLInputElement
+function $(id: "delay" | "link" | "launch" | "alwaysOnTop" | "newName" | "profileName"): HTMLInputElement
 function $(id: "mic" | "model" | "sessionModel" | "effort" | "provider" | "activation" | "forward"): HTMLSelectElement
-function $(id: "stop" | "prev" | "next" | "pair" | "clear"): HTMLButtonElement
+function $(id: "stop" | "prev" | "next" | "pair" | "clear" | "pin"): HTMLButtonElement
 function $(id: string): HTMLElement
 function $(id: string) {
   const element = document.getElementById(id)
@@ -250,6 +250,7 @@ function configure(s: Settings, opened = false) {
   $("title").textContent = "Voxpane — Settings"
   $("status").textContent = ["Ready", "Connecting…", "Disconnected"].includes(s.status) ? "" : s.status
   if (!initialized) prefs = s.settings
+  $("alwaysOnTop").checked = prefs.always_on_top
   const [selected, variant] = prefs.model.split("#")
   catalog = s.models
   $("modelHint").textContent = catalog.length
@@ -422,6 +423,8 @@ async function refresh(index: number | null = null, opened = false): Promise<voi
   if (!document.querySelector(".resize-edge")) installResizeEdges()
   if (!count) for (const [i, y] of Object.entries(s.scroll)) scroll.set(i, y)
   $("title").textContent = s.title
+  $("pin").hidden = false
+  $("pin").setAttribute("aria-pressed", String(s.pinned))
   document.title = s.title
   const running = s.elapsed !== null
   document.body.classList.toggle("running", running)
@@ -472,6 +475,19 @@ async function closeWindow() {
   await action("close")
 }
 $("close").onclick = closeWindow
+$("pin").onclick = async () => {
+  const pin = $("pin")
+  const pinned = pin.getAttribute("aria-pressed") !== "true"
+  pin.disabled = true
+  try {
+    await action("pin", pinned)
+    pin.setAttribute("aria-pressed", String(pinned))
+  } catch (e) {
+    error(e)
+  } finally {
+    pin.disabled = false
+  }
+}
 $("launch").onchange = async () => {
   const input = $("launch")
   input.disabled = true
@@ -499,7 +515,7 @@ $("model").onchange = () => {
   save(true)
 }
 $("effort").onchange = () => save(true)
-for (const id of ["mic", "activation", "forward", "delay"]) $(id).onchange = () => save()
+for (const id of ["mic", "activation", "forward", "delay", "alwaysOnTop"]) $(id).onchange = () => save()
 function picked(value?: string) {
   picking = false
   if (value !== undefined) {
@@ -539,6 +555,7 @@ function save(changeModel = false) {
     tap,
     forward: tap ? Number($("forward").value) : 0,
     delay: Number($("delay").value),
+    always_on_top: $("alwaysOnTop").checked,
   }
   gestures()
   const next = { ...prefs }

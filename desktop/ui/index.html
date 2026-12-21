@@ -4,8 +4,13 @@
 <link rel="stylesheet" href="style.css" />
 <script defer src="dist/app.js"></script>
 <header>
-  <img src="icon.png" alt="" width="22" height="22" /><strong id="title">Voxpane</strong
-  ><button id="close" title="Close">×</button>
+  <img src="icon.png" alt="" width="22" height="22" /><strong id="title">Voxpane</strong>
+  <button id="pin" title="Always on top" aria-label="Always on top" aria-pressed="false" hidden>
+    <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round">
+      <path d="M6 3h12l-2 3v5l4 4H4l4-4V6zM12 15v7"/>
+    </svg>
+  </button>
+  <button id="close" title="Close">×</button>
 </header>
 <div id="status" role="status"></div>
 <main id="settings" hidden>
@@ -78,6 +83,7 @@
     </div>
     <p id="connectionMessage" role="status"></p>
     <label class="launch" hidden><input id="launch" type="checkbox" disabled /> Start at login</label>
+    <label class="launch"><input id="alwaysOnTop" type="checkbox" /> Always on top by default for new popups</label>
   </section>
   <section id="modelPanel" role="tabpanel" aria-labelledby="modelTab" hidden>
   <h2>Voice model</h2>

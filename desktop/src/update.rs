@@ -41,6 +41,8 @@ fn order(value: &str) -> Result<(semver::Version, u64)> {
 
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub struct View {
+    #[serde(default)]
+    pub pinned: bool,
     pub index: usize,
     pub scroll: std::collections::BTreeMap<usize, u32>,
 }
@@ -533,6 +535,7 @@ mod tests {
             ..Default::default()
         });
         card.view.scroll.insert(0, 456);
+        card.view.pinned = true;
         let bounds = Bounds {
             x: -1500,
             y: 50,
@@ -551,6 +554,7 @@ mod tests {
         assert!(result.settings && c.manual_width && c.manual_height);
         assert_eq!(position.x, -1500);
         assert_eq!(c.view.scroll[&0], 456);
+        assert!(c.view.pinned);
         assert!(matches!(&c.source,Source::Session(id) if id=="ses_test"));
         let json = serde_json::to_string(&snapshot).unwrap();
         for forbidden in ["msg_file", "demo.css", "<p>Text", "pages", "html"] {

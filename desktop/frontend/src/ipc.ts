@@ -6,6 +6,7 @@ export interface Preferences {
   forward: number
   delay: number
   sounds: boolean
+  always_on_top: boolean
 }
 
 export interface Model {
@@ -41,6 +42,7 @@ export interface Settings extends Snapshot {
 }
 
 interface Card extends Snapshot {
+  pinned: boolean
   title: string
   busy: boolean
   model: string
@@ -88,6 +90,7 @@ type Actions = {
   resize: [direction: string]
   model: [selection: string]
   drag: []
+  pin: [pinned: boolean]
   close: []
   escape: []
   stop: []

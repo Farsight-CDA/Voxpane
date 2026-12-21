@@ -101,6 +101,21 @@ nav button {
   font-size: 21px;
   line-height: 24px;
 }
+#pin {
+  color: var(--secondary);
+}
+#pin svg {
+  display: block;
+  transform: rotate(35deg);
+}
+#pin[aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--tint);
+}
+#pin[aria-pressed="true"] svg {
+  transform: none;
+  fill: currentColor;
+}
 #close {
   margin-right: -4px;
 }
