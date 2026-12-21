@@ -21,6 +21,7 @@ events = queue.Queue()
 calls = []
 turns = []
 background_done = threading.Event()
+first_read = threading.Event()
 history_ready = threading.Event()
 fail_restore = threading.Event()
 home = Path.home()
@@ -120,6 +121,10 @@ class API(BaseHTTPRequestHandler):
             else:
                 items = turns[:1] + turns[2:]
                 busy = len(turns) == 2 or not background_done.is_set()
+                # The first snapshot is busy. Drop the completion event entirely.
+                if len(turns) == 1 and not first_read.is_set():
+                    first_read.set()
+                    items = []
                 if background_done.is_set():
                     items.insert(1, "<view><div style='height:80px;background:#1278ab'>Background</div></view>")
             answers = [dict(id=f"msg_a{i}", text=text, model=model, seconds=1)
@@ -242,6 +247,9 @@ try:
     assert "fixture" not in profiles.read_text()
     before=run("xdotool","getwindowfocus")
     record()
+    assert first_read.is_set()
+    time.sleep(3)
+    assert calls.count("prompt") == 1
     image = screenshot("answer")
     x,y=color_region(image,(23,184,144))
     assert run("xdotool", "getwindowfocus") == before

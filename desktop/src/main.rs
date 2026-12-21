@@ -184,7 +184,8 @@ async fn listen(app: &AppHandle, api: &Client, client: &str) -> Result<()> {
                             for label in labels{notify(app,&label)}
                         }
                     }
-                    Some("session.status" | "session.idle" | "experimental.job.updated")=>{
+                    Some("session.status" | "session.idle" | "experimental.job.updated"
+                        | "session.execution.succeeded" | "session.execution.failed" | "session.execution.interrupted")=>{
                         if let Some(id)=data["sessionID"].as_str().or_else(||data["info"]["sessionID"].as_str()){
                             for c in state(app).cards.values(){
                                 if c.session.as_deref()==Some(id) || c.voice.owners.iter().any(|owner|owner==id){
@@ -379,6 +380,8 @@ fn observe(app: &AppHandle, label: &str) {
     tauri::async_runtime::spawn(async move {
         let mut retries = 0;
         loop {
+            // A completion event can be lost or arrive before the answer is readable.
+            let busy = state(&app).cards.get(&label).is_some_and(|c| c.busy);
             let result = tokio::select! {
                 biased;
                 stop = canceled.recv() => {
@@ -405,7 +408,13 @@ fn observe(app: &AppHandle, label: &str) {
                         Err(e) => Err(e),
                     }
                 }
-                wake = refresh.recv() => {
+                wake = async {
+                    if busy {
+                        timeout(Duration::from_secs(3), refresh.recv()).await.unwrap_or(Some(()))
+                    } else {
+                        refresh.recv().await
+                    }
+                } => {
                     if wake.is_none() { break }
                     let result = sync_voice(&app,&label,retries == 3).await;
                     if result.is_err() && retries < 3 && connected(&app).is_ok() {

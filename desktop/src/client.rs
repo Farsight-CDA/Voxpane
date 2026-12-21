@@ -129,7 +129,7 @@ impl Client {
         Ok(self
             .http
             .get(format!(
-                "{}/api/event?types=rpc.voxpane.card&types=rpc.voxpane.pulse&types=session.renamed&types=session.status&types=session.idle&types=experimental.job.updated",
+                "{}/api/event?types=rpc.voxpane.card&types=rpc.voxpane.pulse&types=session.renamed&types=session.status&types=session.idle&types=experimental.job.updated&types=session.execution.succeeded&types=session.execution.failed&types=session.execution.interrupted",
                 self.server
             ))
             .send()
