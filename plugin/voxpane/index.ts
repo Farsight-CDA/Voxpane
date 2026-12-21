@@ -3,7 +3,7 @@ import { Rpc } from "@opencode/plugin/rpc"
 import { manifest, resource, type Snapshot } from "./artifacts.ts"
 import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
-import { cardDesign, createSession, listModels, maxCardBytes, registerVoice, voiceHistory } from "./voice.ts"
+import { cardDesign, createSession, listModels, maxCardBytes, registerVoice, voiceHistory, voiceUpdate } from "./voice.ts"
 
 const path = fileURLToPath(new URL("./SKILL.md", import.meta.url))
 const helper = fileURLToPath(new URL("./show-card.mjs", import.meta.url))
@@ -18,11 +18,19 @@ const object = (properties: Record<string, object>) => ({
 })
 const success = object({ ok: { type: "boolean" } })
 const text = { type: "string", minLength: 1 } as const
+const string = { type: "string" } as const
 const snapshot = { sessionId: text, messageId: text }
 const modelInfo = object({ id: text, name: text, variants: { type: "array", items: text } })
 const rpc = Rpc.define({
   id: "voxpane",
   methods: {
+    voice_update: {
+      input: object({ sessionID: text, after: string }),
+      output: object({
+        after: string, busy: { type: "boolean" }, owners: { type: "array", items: text },
+        answers: { type: "array", items: object({ id: text, text: string, model: string, seconds: { type: "number" } }) },
+      }),
+    },
     artifact_manifest: { input: object(snapshot), output: object({ files: { type: "array", items: object({ path: text, oid: text }) } }) },
     artifact_file: { input: object({ ...snapshot, path: text }), output: object({ data: { type: "string" } }) },
     list_models: { input: object({}), output: object({ models: { type: "array", items: modelInfo } }) },
@@ -75,6 +83,10 @@ export default Plugin.define({
       })
     })
     const registration = await ctx.rpc.register(rpc, {
+      async voice_update(input, { signal }) {
+        const { sessionID, after } = input as { sessionID: string, after: string }
+        return voiceUpdate(sessionID, after, signal)
+      },
       async artifact_manifest(input) {
         return { files: await manifest(input as Snapshot) }
       },

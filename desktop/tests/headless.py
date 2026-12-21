@@ -20,7 +20,7 @@ from PIL import Image
 events = queue.Queue()
 calls = []
 turns = []
-steered = threading.Event()
+background_done = threading.Event()
 history_ready = threading.Event()
 fail_restore = threading.Event()
 home = Path.home()
@@ -62,10 +62,6 @@ class API(BaseHTTPRequestHandler):
             self.reply(data={"title": "Yesterday", "projectID": "scratch-test",
                              "metadata": {"voxpane": {"voiceSessionID": "ses_previous"}},
                              "model": {"providerID": "test", "id": "audio"}})
-        elif path == "/api/session/ses_previous/message":
-            self.reply(data=[{"type": "user", "metadata": {"voxpane": True}},
-                             {"type": "assistant", "id": "msg_prior", "content": [{"type":"text","text":"<view><div style='height:80px;background:#ae4099'>Yesterday</div></view>"}]},
-                             {"type": "idle", "outcome": "succeeded"}])
         elif path == f"/api/session/{session}":
             calls.append("restore_session")
             if fail_restore.is_set():
@@ -75,10 +71,6 @@ class API(BaseHTTPRequestHandler):
             self.reply(data={"title": "Demo", "projectID": "scratch-test","parentID":None,"fork":None,
                              "metadata": {"voxpane": {"voiceSessionID": session}},
                              "model": {"providerID": "test", "id": "audio"}})
-        elif path == f"/api/session/{session}/message" and "order=asc" in self.path:
-            self.reply(data=turns[:3]+turns[6:])
-        elif path == f"/api/session/{session}/message":
-            self.reply(data=turns[-3:][::-1])
         else:
             self.send_error(404)
 
@@ -113,21 +105,26 @@ class API(BaseHTTPRequestHandler):
             with wave.open(io.BytesIO(wav)) as audio:
                 assert (audio.getframerate(), audio.getnchannels(), audio.getsampwidth()) == (16000, 1, 2)
                 assert audio.getnframes() > 960
-            n = len(turns) // 3
+            n = len(turns)
             result = ('<rename title="Demo"/><view width="45%"><h1>Voxpane</h1>'
                       '<div style="background:#17b890;height:70px">Audio received</div></view>'
                       if not n else '<view>Superseded</view>' if n == 1 else
                       '<view src="index.html"/>' if n == 2 else '<resume sessionId="ses_previous"/>')
-            turns.extend([{"type": "user", "id": f"msg_u{n}", "metadata":{"voxpane":True}},
-                          {"type": "assistant", "id": f"msg_a{n}", "content": [{"type": "text", "text": result}]},
-                          {"type": "idle", "outcome": "succeeded"}])
+            turns.append(result)
             self.reply(data={"id": f"msg_u{n}"})
-            if n == 2:
-                steered.set()
-        elif op == "wait":
-            if len(turns) == 6:
-                assert steered.wait(10), "No follow-up during active request"
-            self.reply()
+        elif op == "voice_update":
+            request = data["input"]
+            if request["sessionID"] == "ses_previous":
+                items = ["<view><div style='height:80px;background:#ae4099'>Yesterday</div></view>"]
+                busy = False
+            else:
+                items = turns[:1] + turns[2:]
+                busy = len(turns) == 2 or not background_done.is_set()
+                if background_done.is_set():
+                    items.insert(1, "<view><div style='height:80px;background:#1278ab'>Background</div></view>")
+            answers = [dict(id=f"msg_a{i}", text=text, model=model, seconds=1)
+                       for i, text in enumerate(items) if i >= int(request["after"] or 0)]
+            self.reply(output=dict(after=str(len(items)), busy=busy, answers=answers, owners=[]))
         elif op == "acknowledge":
             assert data["input"]["accepted"]
             self.reply(output={"ok":True})
@@ -242,6 +239,13 @@ try:
     assert run("xdotool", "getwindowfocus") == before
     window=activate(x,y)
     assert run("xdotool", "getwindowfocus") != before, "Click did not activate the card"
+    background_done.set()
+    for _ in range(2):
+        events.put({"type":"session.idle","data":{"sessionID":session}})
+    time.sleep(1)
+    color_region(screenshot("background"), (18,120,171))
+    navigate(window,False)
+    color_region(screenshot("deduplicated"), (23,184,144))
     run("xdotool", "keydown", "ctrl+shift+k")
     time.sleep(1)
     indicator = ["xdotool", "search", "--onlyvisible", "--name", "^Recording follow-up"]
@@ -276,7 +280,10 @@ try:
     color_region(screenshot("return"), (33,133,239))
     assert calls.count("create_session") == 1 and calls.count("prompt") == 3, calls
     navigate(window,False)
+    color_region(screenshot("restored-background"), (18,120,171))
+    navigate(window,False)
     color_region(screenshot("back"), (23,184,144))
+    navigate(window,True)
     navigate(window,True)
     color_region(screenshot("forward"), (33,133,239))
     record()

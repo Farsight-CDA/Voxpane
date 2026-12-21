@@ -1,5 +1,5 @@
 use crate::response::{self, Answer};
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use reqwest::{header, RequestBuilder};
 use serde::{Deserialize, Serialize};
@@ -38,6 +38,22 @@ pub struct Page {
     pub message: String,
     #[serde(skip)]
     pub files: Vec<String>,
+}
+
+#[derive(Deserialize, Default)]
+pub struct VoiceUpdate {
+    pub after: String,
+    pub busy: bool,
+    pub owners: Vec<String>,
+    pub answers: Vec<Completed>,
+}
+
+#[derive(Deserialize)]
+pub struct Completed {
+    pub id: String,
+    pub text: String,
+    pub model: String,
+    pub seconds: f64,
 }
 
 fn field<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
@@ -113,7 +129,7 @@ impl Client {
         Ok(self
             .http
             .get(format!(
-                "{}/api/event?types=rpc.voxpane.card&types=rpc.voxpane.pulse&types=session.renamed",
+                "{}/api/event?types=rpc.voxpane.card&types=rpc.voxpane.pulse&types=session.renamed&types=session.status&types=session.idle&types=experimental.job.updated",
                 self.server
             ))
             .send()
@@ -196,89 +212,11 @@ impl Client {
         Ok(field(&result["data"], "id")?.into())
     }
 
-    pub async fn wait(&self, session: &str) -> Result<()> {
-        for attempt in 0..=5 {
-            let wait = self
-                .http
-                .post(format!(
-                    "{}/api/experimental/session/{session}/wait",
-                    self.server
-                ))
-                .send()
-                .await
-                .and_then(reqwest::Response::error_for_status);
-            match wait {
-                Ok(_) => break,
-                Err(e) if attempt == 5 || e.status().is_some_and(|s| s.is_client_error()) => {
-                    return Err(e.into())
-                }
-                Err(_) => tokio::time::sleep(Duration::from_secs(1 << attempt)).await,
-            }
-        }
-        Ok(())
-    }
-
-    pub async fn answer(&self, session: &str, prompt: &str) -> Result<(Answer, String, String)> {
-        let mut cursor = None;
-        let mut answer = None;
-        loop {
-            let page = self.messages(session, "desc", &mut cursor).await?;
-            for m in page {
-                match m["type"].as_str() {
-                    Some("idle") if m["outcome"] != "succeeded" => {
-                        bail!("OpenCode did not finish this turn")
-                    }
-                    Some("assistant") if answer.is_none() => {
-                        let text = read_text(&m);
-                        if !text.is_empty() {
-                            answer = Some((
-                                response::parse(&text)?,
-                                field(&m, "id")?.into(),
-                                model_name(&m),
-                            ))
-                        }
-                    }
-                    Some("user") => {
-                        ensure!(
-                            m["id"] == prompt,
-                            "Another prompt was submitted to this conversation"
-                        );
-                        return answer.context("No answer from OpenCode");
-                    }
-                    _ => {}
-                }
-            }
-            ensure!(
-                cursor.is_some(),
-                "Could not match the answer to this recording"
-            );
-        }
-    }
-    async fn messages(
-        &self,
-        session: &str,
-        order: &str,
-        cursor: &mut Option<String>,
-    ) -> Result<Vec<Value>> {
-        let query = cursor
-            .as_deref()
-            .map_or(("order", order), |c| ("cursor", c));
-        let mut page = self
-            .http
-            .get(format!("{}/api/session/{session}/message", self.server))
-            .query(&[query, ("limit", "3")])
-            .header("X-OpenCode-Capabilities", "experimental-media-uri")
-            .timeout(Duration::from_secs(30))
-            .send()
-            .await?
-            .error_for_status()?
-            .json::<Value>()
+    pub async fn voice_update(&self, session: &str, after: &str) -> Result<VoiceUpdate> {
+        let output = self
+            .rpc("voice_update", json!({"sessionID":session,"after":after}))
             .await?;
-        *cursor = page["cursor"]["next"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .map(String::from);
-        Ok(serde_json::from_value(page["data"].take())?)
+        Ok(serde_json::from_value(output)?)
     }
     pub async fn rename(&self, session: &str, title: &str) -> Result<()> {
         self.http
@@ -290,7 +228,10 @@ impl Client {
             .error_for_status()?;
         Ok(())
     }
-    pub async fn history(&self, session: &str) -> Result<Option<(String, String, Vec<Page>)>> {
+    pub async fn history(
+        &self,
+        session: &str,
+    ) -> Result<Option<(String, String, Vec<Page>, VoiceUpdate)>> {
         ensure!(response::id(session, "ses_"), "Invalid session ID");
         let info = self
             .http
@@ -305,10 +246,6 @@ impl Client {
         if !is_voice(&info, session) {
             return Ok(None);
         }
-        ensure!(
-            info["time"]["busy"].as_i64() <= info["time"]["idle"].as_i64(),
-            "Conversation is busy"
-        );
         let model = &info["model"];
         let mut selection = format!("{}/{}", field(model, "providerID")?, field(model, "id")?);
         if let Some(v) = model["variant"].as_str() {
@@ -316,57 +253,26 @@ impl Client {
             selection.push_str(v)
         }
         let mut pages = Vec::new();
-        let mut cursor = None;
-        let mut voice = false;
-        let mut started = None;
-        let mut last = None;
-        loop {
-            for m in self.messages(session, "asc", &mut cursor).await? {
-                match m["type"].as_str() {
-                    Some("user") => {
-                        voice = m["metadata"]["voxpane"] == true;
-                        if voice {
-                            started = started.or(m["time"]["created"].as_u64())
-                        } else {
-                            started = None
-                        }
-                        last = None
-                    }
-                    Some("assistant") if voice => {
-                        let text = read_text(&m);
-                        if !text.is_empty() {
-                            last = Some((text, field(&m, "id")?.to_owned(), model_name(&m)))
-                        }
-                    }
-                    Some("idle") => {
-                        voice = false;
-                        let seconds = started
-                            .take()
-                            .zip(m["time"]["created"].as_u64())
-                            .map_or(0., |(start, end)| end.saturating_sub(start) as f64 / 1000.);
-                        if let Some((text, message, model)) = last.take() {
-                            if m["outcome"] == "succeeded" {
-                                if let Ok(answer) = response::parse(&text) {
-                                    if let Some(mut p) =
-                                        self.page(session, &message, answer).await?
-                                    {
-                                        p.seconds = seconds;
-                                        p.model = model;
-                                        pages.push(p)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    _ => {}
+        let mut update = self.voice_update(session, "").await?;
+        for item in update.answers.drain(..) {
+            if let Ok(answer) = response::parse(&item.text) {
+                if let Some(mut p) = self.page(session, &item.id, answer).await? {
+                    p.seconds = item.seconds;
+                    p.model = item.model;
+                    pages.push(p)
                 }
             }
-            if cursor.is_none() {
-                break;
-            }
         }
-        ensure!(!pages.is_empty(), "No completed voice answers");
-        Ok(Some((field(&info, "title")?.into(), selection, pages)))
+        ensure!(
+            update.busy || !pages.is_empty(),
+            "No completed voice answers"
+        );
+        Ok(Some((
+            field(&info, "title")?.into(),
+            selection,
+            pages,
+            update,
+        )))
     }
     pub async fn page(&self, session: &str, message: &str, answer: Answer) -> Result<Option<Page>> {
         let mut page = Page {
@@ -409,31 +315,6 @@ impl Client {
             .await?;
         Ok(field(&result, "data")?.into())
     }
-}
-
-fn model_name(m: &Value) -> String {
-    let model = &m["model"];
-    let (Some(provider), Some(id)) = (model["providerID"].as_str(), model["id"].as_str()) else {
-        return String::new();
-    };
-    let variant = model["variant"]
-        .as_str()
-        .map(|v| format!("#{v}"))
-        .unwrap_or_default();
-    format!("{provider}/{id}{variant}")
-}
-
-fn read_text(m: &Value) -> String {
-    m["content"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|v| v["type"] == "text")
-        .filter_map(|v| v["text"].as_str())
-        .collect::<Vec<_>>()
-        .join("\n")
-        .trim()
-        .into()
 }
 
 fn is_voice(info: &Value, session: &str) -> bool {

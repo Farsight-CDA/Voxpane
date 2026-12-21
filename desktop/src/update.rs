@@ -108,7 +108,7 @@ impl Popup {
         };
         match self.source {
             Source::Session(id) => {
-                let Some((title, model, pages)) = connected(app)?.history(&id).await? else {
+                let Some((title, model, pages, voice)) = connected(app)?.history(&id).await? else {
                     return Ok(());
                 };
                 card.session = Some(id);
@@ -116,6 +116,7 @@ impl Popup {
                 card.model = model;
                 card.view.index = card.view.index.min(pages.len().saturating_sub(1));
                 card.pages = pages;
+                card.voice = voice;
             }
             Source::Standalone {
                 title,

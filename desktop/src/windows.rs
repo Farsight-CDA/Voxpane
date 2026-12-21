@@ -410,6 +410,7 @@ pub fn reopen(
         w.set_size(size)?;
         w.set_position(pos)?;
     }
+    crate::observe(app, &label);
     w.show()?;
     let refocus = bounds.as_ref().is_some_and(|b| b.focused && !b.minimized);
     if bounds.is_some_and(|b| b.minimized) {
@@ -438,7 +439,7 @@ pub async fn restore(app: &AppHandle, id: &str) -> Result<()> {
         w.set_focus()?;
         return Ok(());
     }
-    let Some((title, model, pages)) = connected(app)?.history(id).await? else {
+    let Some((title, model, pages, voice)) = connected(app)?.history(id).await? else {
         return Ok(());
     };
     open(
@@ -448,6 +449,7 @@ pub async fn restore(app: &AppHandle, id: &str) -> Result<()> {
             session: Some(id.into()),
             model,
             pages,
+            voice,
             ..Default::default()
         },
     )?;
@@ -478,7 +480,7 @@ pub fn snapshot(
         .min(card.pages.len().saturating_sub(1));
     Ok(
         json!({"title":card.title,"status":card.status,"busy":card.busy,"model":card.model,
-        "elapsed":card.started.map(|t|t.elapsed().as_millis()),"stopping":card.started.is_some()&&card.stop.is_none(),
+        "elapsed":card.started.map(|t|t.elapsed().as_millis()),"stopping":card.stopping,
         "session":card.session,"connected":s.client.is_some(),"models":s.models,"count":card.pages.len(),"index":index,"scroll":card.view.scroll,"page":card.pages.get(index)}),
     )
 }
@@ -665,8 +667,10 @@ async fn run(window: &Popup, op: &str, value: Value) -> Result<Value> {
     } else if op == "download" {
         download(window, &value).await?;
     } else if op == "stop" {
-        if let Some(stop) = state(app).cards.get_mut(label).and_then(|c| c.stop.take()) {
-            let _ = stop.send(());
+        if let Some(c) = state(app).cards.get_mut(label) {
+            if c.started.is_some() && c.stop.as_ref().is_some_and(|tx| tx.try_send(()).is_ok()) {
+                c.stopping = true;
+            }
         }
         notify(app, label);
     } else if op == "link" {

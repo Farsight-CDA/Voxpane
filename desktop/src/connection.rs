@@ -517,6 +517,12 @@ pub fn disconnected(app: &AppHandle) {
     {
         let mut s = state(app);
         s.client = None;
+        // A live subscription cannot clear the clock once the stream is gone.
+        // Reconnecting reloads the durable conversation and its activity.
+        for card in s.cards.values_mut().filter(|c| c.started.is_some()) {
+            card.activity(false);
+            card.status = "Disconnected".into();
+        }
         s.models.clear();
         s.connection.active = false;
         #[cfg(windows)]

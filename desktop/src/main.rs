@@ -73,7 +73,10 @@ struct Card {
     busy: bool,
     started: Option<std::time::Instant>,
     pending: Option<tokio::sync::mpsc::Sender<Vec<u8>>>,
-    stop: Option<tokio::sync::oneshot::Sender<()>>,
+    stop: Option<tokio::sync::mpsc::Sender<()>>,
+    stopping: bool,
+    refresh: Option<tokio::sync::mpsc::Sender<()>>,
+    voice: client::VoiceUpdate,
     hidden: bool,
     manual_width: bool,
     manual_height: bool,
@@ -171,8 +174,20 @@ async fn listen(app: &AppHandle, api: &Client, client: &str) -> Result<()> {
                             ready=true;
                             status(app,"Ready");
                             update::restore_sessions(app);
-                            let labels:Vec<_>=state(app).cards.keys().cloned().collect();
+                            let labels:Vec<_>=state(app).cards.iter().map(|(label,c)|{
+                                c.refresh();
+                                label.clone()
+                            }).collect();
                             for label in labels{notify(app,&label)}
+                        }
+                    }
+                    Some("session.status" | "session.idle" | "experimental.job.updated")=>{
+                        if let Some(id)=data["sessionID"].as_str().or_else(||data["info"]["sessionID"].as_str()){
+                            for c in state(app).cards.values(){
+                                if c.session.as_deref()==Some(id) || c.voice.owners.iter().any(|owner|owner==id){
+                                    c.refresh();
+                                }
+                            }
                         }
                     }
                     Some("session.renamed")=>{
@@ -204,12 +219,25 @@ async fn network(app: AppHandle, client: String, connection: Client) {
     }
 }
 
-async fn turn(
-    app: &AppHandle,
-    label: &str,
-    wav: Vec<u8>,
-    mut pending: tokio::sync::mpsc::Receiver<Vec<u8>>,
-) -> Result<()> {
+impl Card {
+    fn refresh(&self) {
+        if let Some(tx) = &self.refresh {
+            let _ = tx.try_send(());
+        }
+    }
+
+    fn activity(&mut self, busy: bool) {
+        self.busy = busy;
+        if busy {
+            self.started.get_or_insert_with(std::time::Instant::now);
+        } else {
+            self.started = None;
+            self.stopping = false;
+        }
+    }
+}
+
+async fn upload(app: &AppHandle, label: &str, wav: Vec<u8>) -> Result<()> {
     let api = connected(app)?;
     let (session, model) = {
         let s = state(app);
@@ -229,93 +257,188 @@ async fn turn(
             id
         }
     };
-    let mut prompt = api.send(&session, wav).await?;
-    // Keep one waiter and one clock per conversation. A steering upload must
-    // finish before matching an idle event to the latest accepted prompt.
-    loop {
-        let wait = api.wait(&session);
-        tokio::pin!(wait);
-        let mut changed = false;
-        loop {
-            tokio::select! {
-                biased;
-                Some(audio)=pending.recv()=>{
-                    match api.send(&session,audio).await {
-                        Ok(id)=>{prompt=id;changed=true;}
-                        Err(e)=>{notice(app,&format!("Follow-up failed: {e}"));}
-                    }
-                }
-                result=&mut wait=>{result?;break}
-            }
-        }
-        if changed {
+    api.send(&session, wav).await?;
+    Ok(())
+}
+
+async fn sync_voice(app: &AppHandle, label: &str, last_attempt: bool) -> Result<()> {
+    let api = connected(app)?;
+    let (session, after) = {
+        let s = state(app);
+        let c = s.cards.get(label).context("Card closed")?;
+        (
+            c.session.clone().context("Missing session")?,
+            c.voice.after.clone(),
+        )
+    };
+    let mut update = api.voice_update(&session, &after).await?;
+    let mut pages = Vec::new();
+    let mut errors = Vec::new();
+    let mut title = None;
+    let mut resume = Vec::new();
+    for item in update.answers.drain(..) {
+        if item.text.is_empty() {
+            errors.push("OpenCode did not finish this turn".to_string());
             continue;
         }
-        // Close admission atomically with the last queue check.
-        let queued = {
-            let mut s = state(app);
-            let c = s.cards.get_mut(label).context("Card closed")?;
-            if let Ok(audio) = pending.try_recv() {
-                Some(audio)
-            } else {
-                c.pending = None;
-                None
+        let mut answer = match response::parse(&item.text) {
+            Ok(answer) => answer,
+            Err(e) => {
+                errors.push(e.to_string());
+                continue;
             }
         };
-        if let Some(audio) = queued {
-            prompt = api.send(&session, audio).await?
-        } else {
-            break;
+        title = answer.rename.take().or(title);
+        resume.append(&mut answer.resume);
+        match api.page(&session, &item.id, answer).await {
+            Ok(Some(mut page)) => {
+                page.seconds = item.seconds;
+                page.model = item.model;
+                pages.push(page);
+            }
+            Ok(None) => {}
+            // A missing artifact must not block all subsequent updates.
+            Err(e) if last_attempt => errors.push(e.to_string()),
+            Err(e) => return Err(e),
         }
     }
-    let (answer, message, answer_model) = api.answer(&session, &prompt).await?;
-    let elapsed = state(app)
-        .cards
-        .get(label)
-        .and_then(|c| c.started)
-        .map_or(0., |t| t.elapsed().as_secs_f64());
-    if let Some(title) = &answer.rename {
-        let _ = api.rename(&session, title).await;
-        if let Some(c) = state(app).cards.get_mut(label) {
-            c.title = title.clone()
+    if connected(app).is_err() || !state(app).cards.contains_key(label) {
+        return Ok(());
+    }
+    if let Some(name) = &title {
+        let _ = api.rename(&session, name).await;
+    }
+    for id in resume {
+        if let Err(e) = windows::restore(app, &id).await {
+            errors.push(e.to_string());
         }
     }
-    let mut errors = Vec::new();
-    for id in &answer.resume {
-        if let Err(e) = windows::restore(app, id).await {
-            errors.push(e.to_string())
-        }
+    // Publish the fully loaded pages, checkpoint and clock in one snapshot.
+    let mut s = state(app);
+    if s.client.is_none() {
+        return Ok(());
     }
-    let page = api.page(&session, &message, answer).await?;
-    if let Some(c) = state(app).cards.get_mut(label) {
-        if let Some(mut p) = page {
-            p.seconds = elapsed;
-            p.model = if answer_model.is_empty() {
-                model
-            } else {
-                answer_model
-            };
-            c.pages.push(p)
+    if let Some(c) = s.cards.get_mut(label) {
+        if let Some(title) = title {
+            c.title = title
         }
-        c.view.index = c.pages.len().saturating_sub(1);
-        c.restoring = false;
-        c.status = errors.join("\n");
+        if !pages.is_empty() {
+            c.pages.extend(pages);
+            c.view.index = c.pages.len() - 1;
+            c.restoring = false;
+        }
+        if after != update.after || c.status == "Disconnected" {
+            c.status = errors.join("\n")
+        }
+        // A newly discovered descendant may have finished while loading files,
+        // before its events could be routed to this card.
+        if update
+            .owners
+            .iter()
+            .any(|id| id != &session && !c.voice.owners.contains(id))
+        {
+            c.refresh();
+        }
+        let queued = c
+            .pending
+            .as_ref()
+            .is_some_and(|tx| tx.capacity() < tx.max_capacity());
+        c.activity(update.busy || queued);
+        c.voice = update;
     }
     Ok(())
 }
 
+// A single consumer orders uploads, interrupts and refreshes for this popup.
+// One buffered wakeup covers any events arriving during a snapshot read.
+fn observe(app: &AppHandle, label: &str) {
+    let (tx, mut pending) = tokio::sync::mpsc::channel(4);
+    let (stop, mut canceled) = tokio::sync::mpsc::channel(1);
+    let (wake, mut refresh) = tokio::sync::mpsc::channel(1);
+    {
+        let mut s = state(app);
+        let Some(c) = s.cards.get_mut(label) else {
+            return;
+        };
+        if c.session.is_none() && !c.busy {
+            return;
+        }
+        c.pending = Some(tx);
+        c.stop = Some(stop);
+        c.refresh = Some(wake);
+        if c.session.is_some() {
+            c.activity(c.voice.busy);
+            c.refresh();
+        }
+    }
+    let app = app.clone();
+    let label = label.to_owned();
+    tauri::async_runtime::spawn(async move {
+        let mut retries = 0;
+        loop {
+            let result = tokio::select! {
+                biased;
+                stop = canceled.recv() => {
+                    if stop.is_none() { break }
+                    while pending.try_recv().is_ok() {}
+                    let session=state(&app).cards.get(&label).and_then(|c|c.session.clone());
+                    if let (Ok(api),Some(id))=(connected(&app),session){
+                        let _=timeout(Duration::from_secs(3),api.interrupt(&id)).await;
+                    }
+                    if let Some(c) = state(&app).cards.get_mut(&label) {
+                        c.stopping = false;
+                        if c.session.is_some() { c.refresh(); continue }
+                        c.activity(false);
+                    }
+                    Ok(())
+                }
+                audio = pending.recv() => {
+                    let Some(audio) = audio else { break };
+                    match upload(&app,&label,audio).await {
+                        Ok(()) => {
+                            if let Some(c) = state(&app).cards.get(&label) { c.refresh() }
+                            continue
+                        }
+                        Err(e) => Err(e),
+                    }
+                }
+                wake = refresh.recv() => {
+                    if wake.is_none() { break }
+                    let result = sync_voice(&app,&label,retries == 3).await;
+                    if result.is_err() && retries < 3 && connected(&app).is_ok() {
+                        retries += 1;
+                        tokio::time::sleep(Duration::from_millis(250 * retries)).await;
+                        if let Some(c) = state(&app).cards.get(&label) { c.refresh() }
+                        continue
+                    }
+                    retries = 0;
+                    result
+                }
+            };
+            let close = {
+                let mut s = state(&app);
+                let Some(c) = s.cards.get_mut(&label) else {
+                    break;
+                };
+                if let Err(e) = result {
+                    c.activity(!pending.is_empty());
+                    c.status = e.to_string();
+                }
+                !c.busy && (c.hidden || (c.pages.is_empty() && c.status.is_empty()))
+            };
+            if close {
+                if let Some(w) = windows::get(&app, &label) {
+                    let _ = w.destroy();
+                }
+                break;
+            }
+            notify(&app, &label);
+        }
+    });
+}
+
 fn submit(app: &AppHandle, target: Option<String>, model: String, wav: Vec<u8>) -> Result<()> {
     let label = if let Some(label) = target {
-        let mut s = state(app);
-        let card = s.cards.get_mut(&label).context("Card closed")?;
-        if let Some(tx) = &card.pending {
-            return tx
-                .try_send(wav)
-                .map_err(|_| anyhow::anyhow!("Follow-up queue full"));
-        }
-        ensure!(!card.busy, "Finishing the current answer");
-        card.busy = true;
-        card.status.clear();
         label
     } else {
         let s = state(app);
@@ -334,48 +457,19 @@ fn submit(app: &AppHandle, target: Option<String>, model: String, wav: Vec<u8>) 
             },
         )?
     };
-    let (tx, pending) = tokio::sync::mpsc::channel(4);
-    let (stop, canceled) = tokio::sync::oneshot::channel();
     {
         let mut s = state(app);
         let card = s.cards.get_mut(&label).context("Card closed")?;
-        card.started = Some(std::time::Instant::now());
-        card.pending = Some(tx);
-        card.stop = Some(stop);
+        ensure!(!card.stopping, "Stopping");
+        card.pending
+            .as_ref()
+            .context("No conversation")?
+            .try_send(wav)
+            .map_err(|_| anyhow::anyhow!("Follow-up queue full"))?;
+        card.activity(true);
+        card.status.clear();
     }
     notify(app, &label);
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let result = tokio::select! {
-            result=turn(&app,&label,wav,pending)=>result,
-            _=canceled=>{
-                let session=state(&app).cards.get(&label).and_then(|c|c.session.clone());
-                if let (Ok(api),Some(id))=(connected(&app),session){
-                    let _=timeout(Duration::from_secs(3),api.interrupt(&id)).await;
-                }
-                Ok(())
-            }
-        };
-        let close = if let Some(c) = state(&app).cards.get_mut(&label) {
-            c.busy = false;
-            c.pending = None;
-            c.started = None;
-            c.stop = None;
-            if let Err(e) = result {
-                c.status = e.to_string()
-            }
-            c.hidden || (c.pages.is_empty() && c.status.is_empty())
-        } else {
-            false
-        };
-        if close {
-            if let Some(w) = windows::get(&app, &label) {
-                let _ = w.destroy();
-            }
-        } else {
-            notify(&app, &label);
-        }
-    });
     Ok(())
 }
 
@@ -398,7 +492,7 @@ fn record(app: &AppHandle, rx: &mpsc::Receiver<Input>, target: Option<String>) -
         });
         if let Some(c) = target.as_ref().and_then(|id| s.cards.get(id)) {
             ensure!(
-                !c.busy || c.pending.is_some() && c.stop.is_some(),
+                !c.stopping && (!c.busy || c.started.is_some()),
                 "Finishing the current answer"
             );
             ensure!(

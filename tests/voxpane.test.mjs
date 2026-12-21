@@ -22,9 +22,73 @@ const original = process.env.XDG_DATA_HOME
 process.env.XDG_DATA_HOME = data
 const plugin = (await import("../plugin/voxpane/index.ts")).default
 const { artifactSource } = await import("../plugin/voxpane/response.ts")
+const { readUpdate } = await import("../plugin/voxpane/voice.ts")
 if (original === undefined) delete process.env.XDG_DATA_HOME
 else process.env.XDG_DATA_HOME = original
 const context = { signal: new AbortController().signal }
+
+test("voice updates pair completed pages with job activity across idle boundaries", async () => {
+  const sessionID = "ses_test"
+  const model = { providerID: "test", id: "audio", variant: "high" }
+  const messages = []
+  function add(type, fields = {}) {
+    messages.push({ type, id: `msg_${messages.length}`, time: { created: messages.length * 1000 }, ...fields })
+  }
+  const answer = text => add("assistant", { model, content: [{ type: "text", text }] })
+  const idle = () => add("idle", { outcome: "succeeded" })
+  let jobs = [{ kind: "subagent", sessionID }, { kind: "shell", sessionID: "ses_child" }]
+  let time = { busy: 1, idle: 2 }
+  let queued = []
+  const client = {
+    session: { get: async () => ({ ...voiceInfo(sessionID), time }), inbox: { list: async () => queued } },
+    message: { list: async ({ cursor }) => {
+      const start = Number(cursor ?? 0)
+      return { data: messages.toReversed().slice(start, start + 2),
+        cursor: { next: start + 2 < messages.length ? String(start + 2) : null } }
+    } },
+    experimental: { job: { list: async input => {
+      expect(input).toEqual({ sessionID, descendants: true, status: "running" })
+      return jobs
+    } } },
+  }
+  const update = (after = "") => readUpdate(client, sessionID, after, context.signal)
+  add("user", { metadata: { voxpane: true } })
+  answer("first")
+  idle()
+  const first = await update()
+  expect(first).toMatchObject({ busy: true, owners: [sessionID, "ses_child"], after: "msg_2",
+    answers: [{ id: "msg_1", text: "first", seconds: 2, model: "test/audio#high" }] })
+  expect((await update(first.after)).answers).toEqual([])
+  add("synthetic")
+  answer("second")
+  time = { busy: 3, idle: 2 }
+  jobs = [{ kind: "shell", persistent: true, sessionID }]
+  expect(await update(first.after)).toMatchObject({ busy: true, answers: [] })
+  // Finish during the read, after the last page but before sampling jobs.
+  const listJobs = client.experimental.job.list
+  client.experimental.job.list = input => {
+    idle()
+    time = { busy: 3, idle: 4 }
+    client.experimental.job.list = listJobs
+    return listJobs(input)
+  }
+  expect(await update(first.after)).toMatchObject({ busy: false, answers: [{ text: "second" }] })
+  add("synthetic")
+  answer("third")
+  idle()
+  const final = await update(first.after)
+  expect(final.busy).toBe(false)
+  expect(final.answers.map(a => a.text)).toEqual(["second", "third"])
+  expect((await update()).answers.map(a => a.text)).toEqual(["first", "second", "third"])
+  queued = [{ type: "user" }]
+  expect((await update(final.after)).busy).toBe(true)
+  queued = []
+  add("user")
+  answer("unrelated")
+  idle()
+  expect((await update(final.after)).answers).toEqual([])
+  await expect(update("missing")).rejects.toThrow("checkpoint")
+})
 
 test("only complete artifact responses select a snapshot", async () => {
   for (const { text, src } of await Bun.file(join(import.meta.dir, "responses.json")).json()) {

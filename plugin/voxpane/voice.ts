@@ -1,4 +1,5 @@
 import type { Plugin } from "@opencode/plugin"
+import type { OpenCodeClient, SessionMessageInfo } from "@opencode/client"
 import { lstat, readdir } from "node:fs/promises"
 import { homedir } from "node:os"
 import { basename, join } from "node:path"
@@ -10,7 +11,7 @@ export const maxCardBytes = 128 * 1024
 const htmlSupport = "Prefer Tailwind CSS v4 utilities for styling. Inline CSS, SVG and HTTP(S) links supported. No scripts."
 export const cardDesign = `${htmlSupport} Max ${maxCardBytes / 1024} KiB.`
 
-const instructions = `Reply normally unless the current user message is exactly ${marker} with audio.
+const instructions = `Use the following format for ${marker} with audio and for subsequent background results from that request. Reply normally to other user messages.
 Response = Actions* View? (nonempty, max ${maxCardBytes / 1024} KiB).
 
 Actions:
@@ -102,6 +103,87 @@ export async function voiceHistory(ctx: Plugin.Context, signal: AbortSignal) {
     cursor = page.cursor.next ?? undefined
   } while (cursor)
   return { sessions }
+}
+
+// The plugin context exposes compacted context only. Read durable messages and
+// the job tree from the same local service, including after a plugin reload.
+export async function voiceUpdate(sessionID: string, after: string, signal: AbortSignal) {
+  const { Service } = await import("@opencode/client/service")
+  const { OpenCode } = await import("@opencode/client")
+  const endpoint = await Service.discover()
+  if (!endpoint) throw new Error("OpenCode service unavailable.")
+  const client = OpenCode.make({ baseUrl: endpoint.url, headers: Service.headers(endpoint) })
+  return readUpdate(client, sessionID, after, signal)
+}
+
+export async function readUpdate(client: OpenCodeClient, sessionID: string, after: string, signal: AbortSignal) {
+  let info = await client.session.get({ sessionID }, { signal })
+  if (!isVoice(info)) throw new Error("Expected a Voxpane conversation.")
+  // An execution can finish during pagination. Never pair its old busy flag
+  // with the new answer, or the new idle flag with the previous page.
+  for (;;) {
+    signal.throwIfAborted()
+    const result = await completed(client, sessionID, after, signal)
+    const jobs = await client.experimental.job.list({ sessionID, descendants: true, status: "running" }, { signal })
+    const owners = [...new Set(jobs.filter(j => j.kind !== "shell" || !j.persistent).map(j => j.sessionID))]
+    const inbox = await client.session.inbox.list({ sessionID }, { signal })
+    const current = await client.session.get({ sessionID }, { signal })
+    if (info.time.idle === current.time.idle && info.time.busy === current.time.busy) {
+      const busy = (current.time.busy ?? 0) > (current.time.idle ?? 0) || owners.length > 0
+        || inbox.some(item => item.type === "user")
+      return { ...result, busy, owners }
+    }
+    info = current
+  }
+}
+
+async function completed(client: OpenCodeClient, sessionID: string, after: string, signal: AbortSignal) {
+  const messages: SessionMessageInfo[] = []
+  let cursor: string | undefined
+  let found = !after
+  let voice = false
+  // Look back to the last real user before the checkpoint. A synthetic
+  // background result can start another execution without a new recording.
+  scan: do {
+    const page = await client.message.list({ sessionID, limit: 12, ...(cursor ? { cursor } : { order: "desc" }) }, { signal })
+    for (const message of page.data) {
+      if (after && message.id === after) {
+        found = true
+        if (!messages.some(m => m.type === "idle")) break scan
+      }
+      if (after && found) {
+        if (message.type === "user") {
+          voice = message.metadata?.voxpane === true
+          break scan
+        }
+      } else messages.push(message)
+    }
+    cursor = page.cursor.next ?? undefined
+  } while (cursor)
+  if (!found) throw new Error("Conversation checkpoint missing.")
+
+  const answers = []
+  let last: { id: string, text: string, model: string } | undefined
+  let start: number | undefined
+  for (const m of messages.reverse()) {
+    start ??= m.time.created
+    if (m.type === "user") {
+      voice = m.metadata?.voxpane === true
+      last = undefined
+    } else if (voice && m.type === "assistant") {
+      const text = m.content.filter(p => p.type === "text").map(p => p.text).join("\n").trim()
+      const { providerID, id, variant } = m.model
+      if (text) last = { id: m.id, text, model: `${providerID}/${id}${variant ? "#" + variant : ""}` }
+    } else if (m.type === "idle") {
+      after = m.id
+      if (voice && m.outcome === "failed") answers.push({ id: m.id, text: "", model: "", seconds: 0 })
+      if (voice && last && m.outcome === "succeeded") {
+        answers.push({ ...last, seconds: Math.max(0, m.time.created - start) / 1000 })
+      }
+      start = last = undefined
+    }
+  }
+  return { after, answers }
 }
 
 const modelPattern = /^([^/#\s]+)\/([^#\s]+)(?:#([^#\s]+))?$/
