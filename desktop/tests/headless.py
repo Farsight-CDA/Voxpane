@@ -242,6 +242,17 @@ try:
     assert run("xdotool", "getwindowfocus") == before
     window=activate(x,y)
     assert run("xdotool", "getwindowfocus") != before, "Click did not activate the card"
+    run("xdotool", "keydown", "ctrl+shift+k")
+    time.sleep(1)
+    indicator = ["xdotool", "search", "--onlyvisible", "--name", "^Recording follow-up"]
+    assert run(*indicator)
+    run("xdotool", "key", "Escape")
+    time.sleep(0.5)
+    assert not subprocess.run(indicator, capture_output=True).stdout
+    run("xdotool", "keyup", "ctrl+shift+k")
+    time.sleep(1)
+    assert calls.count("prompt") == 1, calls
+    color_region(screenshot("canceled"), (23,184,144))
     record()
     assert calls.count("prompt")==2 and "artifact_manifest" not in calls, calls
     update = launch(2)

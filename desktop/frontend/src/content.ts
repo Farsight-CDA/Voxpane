@@ -23,6 +23,7 @@ document.addEventListener(
     )
       return
     e.preventDefault()
+    if (e.key === "Escape" && e.repeat) return
     send({ type: "key", key: e.key })
   },
   true,

@@ -89,6 +89,7 @@ type Actions = {
   model: [selection: string]
   drag: []
   close: []
+  escape: []
   stop: []
 }
 

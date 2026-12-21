@@ -13,7 +13,10 @@ Build numbers are simulated only in the integration-test binary.
    containing only that file. Check that the installed `current` directory
    has no `WebView2Loader.dll`. Start the EXE again and check for a single tray icon.
 2. Select a microphone and model. Hold Ctrl+Shift+K, then press Escape.
-   Verify that the indicator disappears and no answer arrives.
+   Verify that the indicator disappears and no answer arrives after release.
+   Repeat in an open card with focus on the title bar and then on the answer.
+   Hold Escape through key repeat. The card must stay open. Press Escape
+   again after releasing the shortcut to close it.
 3. Bind Mouse4 with **Click, then hold**. Try a single press, a long hold,
    and a tap followed by a hold. Check pass-through in the foreground app.
    Repeat with F13 forwarding and verify that releasing Mouse4 releases F13.

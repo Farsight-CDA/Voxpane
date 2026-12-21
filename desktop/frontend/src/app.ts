@@ -356,7 +356,7 @@ window.contentEvent = async (request, event) => {
       await action("view", { index, y: event.y })
       break
     case "key":
-      if (event.key === "Escape") await closeWindow()
+      if (event.key === "Escape") await action("escape")
       else if (event.key === "ArrowLeft") browse(-1)
       else if (event.key === "ArrowRight") browse(1)
       break
@@ -393,7 +393,10 @@ function mouse(e: MouseEvent) {
 function keys(e: KeyboardEvent) {
   if (e.key === "Escape") {
     e.preventDefault()
-    closeWindow()
+    if (!e.repeat) {
+      if (initialized) closeWindow()
+      else action("escape").catch(error)
+    }
     return
   }
   if (initialized || e.target instanceof HTMLSelectElement) return

@@ -612,7 +612,12 @@ async fn run(window: &Popup, op: &str, value: Value) -> Result<Value> {
         window.start_dragging()?;
         return Ok(Value::Null);
     }
-    if op == "close" {
+    if op == "escape" && state(app).recording {
+        app.state::<std::sync::mpsc::Sender<Input>>()
+            .send(Input::Cancel)?;
+        return Ok(Value::Null);
+    }
+    if matches!(op, "close" | "escape") {
         if !hide_running(app, label) {
             window.destroy()?;
         }

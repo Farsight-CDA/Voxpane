@@ -33,7 +33,7 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Manager,
 };
-use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, ShortcutState};
+use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Shortcut, ShortcutState};
 use tokio::time::{interval, timeout};
 use uuid::Uuid;
 use windows::{notify, open, settings};
@@ -427,8 +427,25 @@ fn record(app: &AppHandle, rx: &mpsc::Receiver<Input>, target: Option<String>) -
         s.recording = true;
         s.recording_target = target.clone();
     }
-    let escape = !native(&prefs.shortcut) && app.global_shortcut().register("Escape").is_ok();
-    indicator.started(target.is_some(), escape || native(&prefs.shortcut));
+    let mut escapes = Vec::new();
+    if !native(&prefs.shortcut) {
+        // Global shortcuts match modifiers exactly, including those still held to record.
+        let plain = Shortcut::new(None, Code::Escape);
+        let held = prefs
+            .shortcut
+            .parse::<Shortcut>()
+            .ok()
+            .map(|key| Shortcut::new(Some(key.mods), Code::Escape));
+        for key in [Some(plain), held].into_iter().flatten() {
+            if !escapes.contains(&key) && app.global_shortcut().register(key).is_ok() {
+                escapes.push(key);
+            }
+        }
+    }
+    indicator.started(
+        target.is_some(),
+        !escapes.is_empty() || native(&prefs.shortcut),
+    );
     if prefs.sounds {
         feedback::sound(true)
     }
@@ -452,8 +469,8 @@ fn record(app: &AppHandle, rx: &mpsc::Receiver<Input>, target: Option<String>) -
         drop(capture);
         Ok(None)
     };
-    if escape {
-        let _ = app.global_shortcut().unregister("Escape");
+    for key in escapes {
+        let _ = app.global_shortcut().unregister(key);
     }
     if let Some(tray) = app.tray_by_id("voxpane") {
         let _ = tray.set_icon(app.default_window_icon().cloned());
