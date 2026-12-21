@@ -528,7 +528,7 @@ mod tests {
         };
         card.pages.push(crate::Page {
             message: "msg_file".into(),
-            files: vec!["demo.css".into()],
+            source: Some("index.html".into()),
             ..Default::default()
         });
         card.pages.push(crate::Page {

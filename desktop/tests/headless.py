@@ -19,6 +19,7 @@ from PIL import Image
 
 events = queue.Queue()
 calls = []
+artifacts = []
 model_choices = []
 turns = []
 background_done = threading.Event()
@@ -131,17 +132,19 @@ class API(BaseHTTPRequestHandler):
                     first_read.set()
                     items = []
                 if background_done.is_set():
-                    items.insert(1, "<view><div style='height:80px;background:#1278ab'>Background</div></view>")
+                    items.insert(1, "<view><a href='sub/detail.html'><div style='height:80px;background:#1278ab'>Background</div></a>"
+                                    "<a download href='missing.json'><div style='height:40px;background:#aa8855'>Download</div></a></view>")
             answers = [dict(id=f"msg_a{i}", text=text, model=model, seconds=1)
                        for i, text in enumerate(items) if i >= int(request["after"] or 0)]
             self.reply(output=dict(after=str(len(items)), busy=busy, answers=answers, owners=[]))
         elif op == "acknowledge":
             assert data["input"]["accepted"]
             self.reply(output={"ok":True})
-        elif op == "artifact_manifest":
-            self.reply(output={"files": [{"path": p, "oid": p} for p in ["index.html", "demo.css", "sub/detail.html"]]})
         elif op == "artifact_file":
             path = data["input"]["path"]
+            artifacts.append((data["input"]["messageId"], path))
+            if path == "missing.json":
+                return self.send_error(404)
             html = (b'<link rel="stylesheet" href="demo.css"><h1>Follow-up</h1>'
                     b'<a href="sub/detail.html"><div>Artifact loaded</div></a>'
                     b'<script>document.body.replaceChildren()</script>')
@@ -339,7 +342,15 @@ try:
     color_region(screenshot("return"), (33,133,239))
     assert calls.count("create_session") == 1 and calls.count("prompt") == 3, calls
     navigate(window,False)
-    color_region(screenshot("restored-background"), (18,120,171))
+    assert not any(msg == "msg_a1" for msg, _ in artifacts), artifacts
+    activate(*color_region(screenshot("restored-background"), (170,136,85)))
+    assert ("msg_a1","missing.json") in artifacts, artifacts
+    x,y=color_region(screenshot("after-missing-download"), (18,120,171))
+    activate(x,y)
+    time.sleep(.6)
+    color_region(screenshot("inline-detail"), (255,113,52))
+    assert ("msg_a1","sub/detail.html") in artifacts and ("msg_a1","demo.css") in artifacts, artifacts
+    assert "artifact_manifest" not in calls, calls
     navigate(window,False)
     color_region(screenshot("back"), (23,184,144))
     navigate(window,True)

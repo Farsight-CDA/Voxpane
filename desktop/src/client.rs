@@ -37,8 +37,6 @@ pub struct Page {
     pub source: Option<String>,
     #[serde(skip)]
     pub message: String,
-    #[serde(skip)]
-    pub files: Vec<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -282,21 +280,6 @@ impl Client {
             ..Default::default()
         };
         if let Some(path) = answer.src {
-            let manifest = self
-                .rpc(
-                    "artifact_manifest",
-                    json!({"sessionId":session,"messageId":message}),
-                )
-                .await?;
-            page.files = manifest["files"]
-                .as_array()
-                .context("Missing manifest")?
-                .iter()
-                .filter_map(|f| f["path"].as_str())
-                .filter(|s| response::path(s))
-                .map(String::from)
-                .collect();
-            ensure!(page.files.contains(&path), "Missing artifact entry");
             let data = self.file(session, message, &path).await?;
             page.html = String::from_utf8(STANDARD.decode(data)?)?;
             page.source = Some(path);
@@ -308,12 +291,14 @@ impl Client {
         Ok(Some(page))
     }
     pub async fn file(&self, session: &str, message: &str, path: &str) -> Result<String> {
+        ensure!(response::path(path), "Invalid artifact path");
         let result = self
             .rpc(
                 "artifact_file",
                 json!({"sessionId":session,"messageId":message,"path":path}),
             )
-            .await?;
+            .await
+            .with_context(|| format!("Could not load {path}"))?;
         Ok(field(&result, "data")?.into())
     }
 }

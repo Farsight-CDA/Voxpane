@@ -1,5 +1,5 @@
 //! A single child view per card. Each navigation gets a fresh URL prefix,
-//! bound to that card and the selected answer's immutable file manifest.
+//! bound to that card and the selected answer's immutable snapshot.
 use crate::{connected, state};
 use anyhow::{ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -79,16 +79,6 @@ async fn resource(app: AppHandle, label: String, path: String) -> Result<Respons
             .context("Wrong document")?;
         let kind = mime(file).context("Unsupported resource")?;
         let page = card.pages.get(doc.index).context("Missing answer")?;
-        // Inline pages have no manifest. Resolve resources on demand against
-        // this message's immutable snapshot, including when browsing history.
-        if page.source.is_some() {
-            ensure!(
-                page.files.iter().any(|name| name == file),
-                "Unknown resource"
-            );
-        } else {
-            ensure!(crate::response::path(file), "Invalid resource path");
-        }
         (
             card.session.clone().context("No session")?,
             page.message.clone(),
@@ -167,20 +157,16 @@ pub fn display(window: &Window, value: &Value) -> Result<()> {
     let revision = value["revision"].as_u64().context("Missing revision")?;
     let id = Uuid::new_v4();
     let file = value["source"].as_str().unwrap_or("inline.html");
+    ensure!(
+        crate::response::path(file) && file.ends_with(".html"),
+        "Invalid page path"
+    );
     let url = Url::parse(&format!("{}/{id}/{file}", origin()))?;
     let label = window.label().to_owned();
     {
         let mut s = state(window.app_handle());
         let card = s.cards.get_mut(&label).context("Closed")?;
-        let page = card.pages.get(index).context("Missing answer")?;
-        if !value["source"].is_null() {
-            ensure!(
-                crate::response::path(file)
-                    && file.ends_with(".html")
-                    && page.files.iter().any(|f| f == file),
-                "Unknown page"
-            );
-        }
+        ensure!(index < card.pages.len(), "Missing answer");
         if card
             .content
             .document

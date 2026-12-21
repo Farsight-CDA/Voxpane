@@ -381,8 +381,7 @@ window.contentEvent = async (request, event) => {
       break
     case "follow": {
       if (/^https?:\/\//i.test(event.href)) return action("link", event.href)
-      if (!displayed.source) return
-      const url = new URL(event.href, "https://snapshot.invalid/" + displayed.source)
+      const url = new URL(event.href, "https://snapshot.invalid/" + (displayed.source ?? ""))
       if (url.origin !== "https://snapshot.invalid") return
       const path = url.pathname.slice(1)
       if (!event.download && path.endsWith(".html")) return openPage({ index, path, hash: url.hash })
@@ -434,7 +433,6 @@ function keys(e: KeyboardEvent) {
 }
 async function openPage({ index, path, hash }: { index: number; path: string; hash: string }) {
   const request = ++revision
-  // The backend checks the path against this answer's manifest.
   const bytes = await asset(index, path)
   if (request !== revision) return
   const text = new TextDecoder().decode(Uint8Array.from(atob(bytes), (c) => c.charCodeAt(0)))

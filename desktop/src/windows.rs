@@ -178,12 +178,16 @@ async fn download(w: &Popup, value: &Value) -> Result<()> {
         let s = state(w.app_handle());
         let c = s.cards.get(w.label()).context("Card closed")?;
         let p = c.pages.get(index).context("Unknown answer")?;
-        ensure!(p.files.contains(&path), "File not in this answer");
         (
             c.session.clone().context("Missing session")?,
             p.message.clone(),
         )
     };
+    let bytes = STANDARD.decode(
+        connected(w.app_handle())?
+            .file(&session, &message, &path)
+            .await?,
+    )?;
     let name = path.rsplit('/').next().unwrap().to_owned();
     let parent = w.clone();
     let destination = tauri::async_runtime::spawn_blocking(move || {
@@ -194,11 +198,6 @@ async fn download(w: &Popup, value: &Value) -> Result<()> {
     })
     .await?;
     if let Some(file) = destination {
-        let bytes = STANDARD.decode(
-            connected(w.app_handle())?
-                .file(&session, &message, &path)
-                .await?,
-        )?;
         std::fs::write(file, bytes)?;
     }
     Ok(())
@@ -532,8 +531,8 @@ pub async fn asset(
         let s = state(app);
         let card = s.cards.get(window.label()).ok_or("Unknown window")?;
         let page = card.pages.get(index).ok_or("Unknown answer")?;
-        if !page.files.contains(&path) {
-            return Err("Missing snapshot resource".into());
+        if !path.ends_with(".html") {
+            return Err("Expected an HTML page".into());
         }
         (
             card.session.clone().ok_or("Missing session")?,
