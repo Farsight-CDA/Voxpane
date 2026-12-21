@@ -189,6 +189,14 @@ def activate(x,y):
     print("Active:", run("xdotool","getwindowname",window),run("xdotool","getwindowgeometry",window))
     return window
 
+def pinned(window):
+    return "_NET_WM_STATE_ABOVE" in run("xprop", "-id", window, "_NET_WM_STATE")
+
+def toggle_pin(window):
+    geo = dict(line.split("=") for line in run("xdotool", "getwindowgeometry", "--shell", window).splitlines())
+    x = int(geo["X"]) + int(geo["WIDTH"]) - 62
+    activate(x, int(geo["Y"]) + 23)
+
 def navigate(window,forward):
     geo=dict(line.split("=") for line in run("xdotool","getwindowgeometry","--shell",window).splitlines())
     x=int(geo["X"])+(116 if forward else 32)
@@ -239,6 +247,9 @@ try:
     assert run("xdotool", "getwindowfocus") == before
     window=activate(x,y)
     assert run("xdotool", "getwindowfocus") != before, "Click did not activate the card"
+    assert not pinned(window)
+    toggle_pin(window)
+    assert pinned(window)
     background_done.set()
     for _ in range(2):
         events.put({"type":"session.idle","data":{"sessionID":session}})
@@ -246,6 +257,7 @@ try:
     color_region(screenshot("background"), (18,120,171))
     navigate(window,False)
     color_region(screenshot("deduplicated"), (23,184,144))
+    assert pinned(window)
     run("xdotool", "keydown", "ctrl+shift+k")
     time.sleep(1)
     indicator = ["xdotool", "search", "--onlyvisible", "--name", "^Recording follow-up"]
@@ -273,6 +285,9 @@ try:
     image = screenshot("followup")
     x,y=color_region(image,(33,133,239))
     window=activate(x,y)
+    assert pinned(window), "Update lost the pin"
+    toggle_pin(window)
+    assert not pinned(window)
     time.sleep(.6)
     x,y=color_region(screenshot("detail"), (255,113,52))
     activate(x,y)

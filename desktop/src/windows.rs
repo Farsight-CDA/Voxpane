@@ -298,6 +298,7 @@ pub fn reopen(
 ) -> Result<String> {
     if bounds.is_none() {
         card.view.index = card.pages.len().saturating_sub(1);
+        card.view.pinned = state(app).prefs.always_on_top;
     }
     let label = Uuid::new_v4().to_string();
     let monitor = app
@@ -312,7 +313,7 @@ pub fn reopen(
         .inner_size(520., 96.)
         .decorations(false)
         .visible(false)
-        .always_on_top(true)
+        .always_on_top(card.view.pinned)
         .focused(false)
         .focusable(false);
     if let Some(m) = monitor {
@@ -480,6 +481,7 @@ pub fn snapshot(
         .min(card.pages.len().saturating_sub(1));
     Ok(
         json!({"title":card.title,"status":card.status,"busy":card.busy,"model":card.model,
+        "pinned":card.view.pinned,
         "elapsed":card.started.map(|t|t.elapsed().as_millis()),"stopping":card.stopping,
         "session":card.session,"connected":s.client.is_some(),"models":s.models,"count":card.pages.len(),"index":index,"scroll":card.view.scroll,"page":card.pages.get(index)}),
     )
@@ -649,6 +651,12 @@ async fn run(window: &Popup, op: &str, value: Value) -> Result<Value> {
             }
             _ => bail!("Unknown setting"),
         }
+    } else if op == "pin" {
+        let pinned = value.as_bool().context("Missing pin state")?;
+        window.set_always_on_top(pinned)?;
+        let mut s = state(app);
+        let card = s.cards.get_mut(label).context("Card closed")?;
+        card.view.pinned = pinned;
     } else if op == "view" {
         let index = value["index"].as_u64().context("Missing index")? as usize;
         let mut s = state(app);
@@ -721,6 +729,17 @@ async fn run(window: &Popup, op: &str, value: Value) -> Result<Value> {
 #[cfg(test)]
 mod registration_tests {
     use super::*;
+
+    #[test]
+    fn existing_settings_default_to_unpinned() {
+        let mut settings = json!(Preferences::default());
+        assert_eq!(settings["always_on_top"], false);
+        settings.as_object_mut().unwrap().remove("always_on_top");
+        settings["delay"] = json!(350);
+        let prefs: Preferences = serde_json::from_value(settings).unwrap();
+        assert!(!prefs.always_on_top);
+        assert_eq!(prefs.delay, 350);
+    }
 
     #[test]
     fn only_session_cards_share_a_window() {
