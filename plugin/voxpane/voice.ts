@@ -148,9 +148,17 @@ export async function registerVoice(ctx: Plugin.Context) {
     if (last?.type !== "assistant") return
     const text = last.content.filter(part => part.type === "text").map(part => part.text).join("\n").trim()
     if (!text || Buffer.byteLength(text) > maxCardBytes || text.includes("\0")) return
+    // Background results inherit the last delivered user even across idle and compaction.
+    // A queued prompt is still in the inbox and must not change this answer's owner.
+    try {
+      const client = await serviceClient()
+      const { data } = await client.message.list({ sessionID, type: "user", order: "desc", limit: 1 })
+      if (data[0]?.metadata?.voxpane !== true) return
+    } catch (error) {
+      console.warn("Voxpane could not determine snapshot ownership", error)
+      return
+    }
     const source = artifactSource(text)
-    // Explicit file views also work after compaction removes the original voice prompt.
-    if (!source && messages.findLast(message => message.type === "user")?.metadata?.voxpane !== true) return
     try {
       await createSnapshot({ sessionId: sessionID, messageId: last.id }, ctx.location.directory, source)
     } catch (error) {
@@ -164,7 +172,17 @@ export async function registerVoice(ctx: Plugin.Context) {
     if (event.effect !== "ask" && event.action !== "question") return
     if (!await voice(event.sessionID)) return
     const messages = await ctx.session.context({ sessionID: event.sessionID })
-    const current = messages.findLast(message => message.type === "user" || message.type === "idle")
+    let current = messages.findLast(message => message.type === "user" || message.type === "idle")
+    if (!current && messages.some(message => message.type === "compaction")) {
+      // Unlike publication, permission restrictions end at the first idle boundary.
+      const client = await serviceClient()
+      let cursor: string | undefined
+      do {
+        const page = await client.message.list({ sessionID: event.sessionID, limit: 12, ...(cursor ? { cursor } : { order: "desc" }) })
+        current = page.data.find(message => message.type === "user" || message.type === "idle")
+        cursor = page.cursor.next ?? undefined
+      } while (!current && cursor)
+    }
     if (current?.type !== "user" || current.metadata?.voxpane !== true) return
     event.effect = "deny"
     event.message = event.action === "question"
@@ -189,13 +207,16 @@ export async function voiceHistory(ctx: Plugin.Context, signal: AbortSignal) {
 
 // The plugin context exposes compacted context only. Read durable messages and
 // the job tree from the same local service, including after a plugin reload.
-export async function voiceUpdate(sessionID: string, after: string, signal: AbortSignal) {
+async function serviceClient() {
   const { Service } = await import("@opencode/client/service")
   const { OpenCode } = await import("@opencode/client")
   const endpoint = await Service.discover()
   if (!endpoint) throw new Error("OpenCode service unavailable.")
-  const client = OpenCode.make({ baseUrl: endpoint.url, headers: Service.headers(endpoint) })
-  return readUpdate(client, sessionID, after, signal)
+  return OpenCode.make({ baseUrl: endpoint.url, headers: Service.headers(endpoint) })
+}
+
+export async function voiceUpdate(sessionID: string, after: string, signal: AbortSignal) {
+  return readUpdate(await serviceClient(), sessionID, after, signal)
 }
 
 export async function readUpdate(client: OpenCodeClient, sessionID: string, after: string, signal: AbortSignal) {

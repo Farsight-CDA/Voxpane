@@ -9,6 +9,9 @@ mock.module("@opencode/plugin", () => ({
   Skill: { ID: { make: identity }, Name: { make: identity }, Info: { fields: { path: { make: identity } } } },
 }))
 mock.module("@opencode/plugin/rpc", () => ({ Rpc: { define: identity } }))
+const listMessages = mock()
+mock.module("@opencode/client/service", () => ({ Service: { discover: async () => ({ url: "local" }), headers: () => ({}) } }))
+mock.module("@opencode/client", () => ({ OpenCode: { make: () => ({ message: { list: listMessages } }) } }))
 
 const data = await mkdtemp(join(tmpdir(), "voxpane-data-"))
 afterAll(() => rm(data, { recursive: true, force: true }))
@@ -100,7 +103,8 @@ test("idle publishes immutable voice artifacts and confines reads to the request
   const sessionId = "ses_test"
   const { directory: workspace } = await scratch()
   const snapshot = { sessionId, messageId: "msg_a" }
-  const user = { type: "user", metadata: { voxpane: false } }
+  const user = { type: "user", metadata: { voxpane: true } }
+  listMessages.mockResolvedValue({ data: [user] })
   const assistant = { type: "assistant", id: snapshot.messageId, content: [
     { type: "text", text: `<resume sessionId="ses_other" />\n<rename title="Test"/><view size="large" src="index.html" />` },
   ] }
@@ -135,6 +139,44 @@ test("idle publishes immutable voice artifacts and confines reads to the request
     assistant.id = "msg_c"
     await expect(idle()).rejects.toThrow()
     await expect(read("index.html", "msg_c")).rejects.toThrow()
+  } finally {
+    dispose()
+  }
+})
+
+test("compacted inline and file answers follow delivered voice prompts across background wakes", async () => {
+  const sessionId = "ses_compacted"
+  const { directory } = await scratch()
+  await writeFile(join(directory, "logo.svg"), "<svg/>")
+  await writeFile(join(directory, "index.html"), "manual")
+  const assistant = { type: "assistant", id: "msg_inline", content: [{ type: "text", text: '<img src="logo.svg">' }] }
+  const messages = [{ type: "compaction" }, assistant]
+  const { hooks, handlers, dispose } = await location({}, { context: async () => messages }, {}, directory)
+  const idle = () => hooks["experimental.idle"]({ sessionID: sessionId })
+  const file = (path = "logo.svg") => handlers.artifact_file({ sessionId, messageId: assistant.id, path })
+  listMessages.mockReset()
+  listMessages.mockResolvedValue({ data: [{ type: "user", metadata: { voxpane: true } }] })
+  try {
+    await hooks.prompt({ sessionID: sessionId, prompt: { text: "queued manual input" } })
+    await idle()
+    expect(listMessages).toHaveBeenCalledWith({ sessionID: sessionId, type: "user", order: "desc", limit: 1 })
+    expect((await file()).data).toBe(Buffer.from("<svg/>").toString("base64"))
+    messages.splice(1, 0, { type: "idle" }, { type: "synthetic" })
+    assistant.id = "msg_background"
+    await idle()
+    expect((await file()).data).toBeDefined()
+    listMessages.mockResolvedValue({ data: [{ type: "user", metadata: { voxpane: false } }] })
+    assistant.id = "msg_manual_inline"
+    await idle()
+    await expect(file()).rejects.toThrow()
+    assistant.content[0].text = '<view src="index.html"/>'
+    assistant.id = "msg_manual_file"
+    await idle()
+    await expect(file("index.html")).rejects.toThrow()
+    listMessages.mockResolvedValue({ data: [] })
+    assistant.id = "msg_missing"
+    await idle()
+    await expect(file()).rejects.toThrow()
   } finally {
     dispose()
   }
@@ -255,6 +297,12 @@ test("voice turns deny approvals and interactive questions without changing manu
     expect(manual.metadata.voxpane).toBe(false)
     expect(await check("ask")).toBe("deny")
     messages.push({ type: "idle" })
+    expect(await check("ask")).toBe("ask")
+    messages.splice(0, messages.length, { type: "compaction" })
+    listMessages.mockResolvedValueOnce({ data: messages, cursor: { next: "older" } })
+      .mockResolvedValueOnce({ data: [{ type: "user", metadata: event.metadata }], cursor: {} })
+      .mockResolvedValueOnce({ data: [{ type: "idle" }, { type: "user", metadata: event.metadata }], cursor: {} })
+    expect(await check("ask")).toBe("deny")
     expect(await check("ask")).toBe("ask")
     messages.push({ type: "user", metadata: manual.metadata })
     expect(await check("ask")).toBe("ask")
