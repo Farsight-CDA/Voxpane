@@ -19,6 +19,7 @@ from PIL import Image
 
 events = queue.Queue()
 calls = []
+model_choices = []
 turns = []
 background_done = threading.Event()
 first_read = threading.Event()
@@ -92,6 +93,10 @@ class API(BaseHTTPRequestHandler):
                 {"id": "test/other", "name": "Very long model display name", "variants": ["extended-reasoning"]},
                 {"id": "voice/demo", "name": "Demo", "variants": []},
             ]})
+        elif op == "model":
+            assert self.path == f"/api/session/{session}/model"
+            model_choices.append(data["model"])
+            self.reply()
         elif op == "history":
             self.reply(output={"sessions": []})
         elif op == "scratch":
@@ -276,6 +281,27 @@ try:
     navigate(window,False)
     color_region(screenshot("deduplicated"), (23,184,144))
     assert pinned(window)
+    # The answer lives in a separate webview. Click through both columns
+    # to verify it doesn't cover the controls, then restore the default.
+    geo = geometry(window)
+    activate(int(geo["X"]) + 165, int(geo["Y"]) + int(geo["HEIGHT"]) - 24)
+    geo = geometry(window)
+    center = int(geo["X"]) + int(geo["WIDTH"]) // 2
+    top = int(geo["Y"]) + int(geo["HEIGHT"]) - 292
+    activate(center + 90, top + 90)
+    color_region(screenshot("model-picker"), (49,70,101))
+    activate(center - 80, top + 150)
+    activate(center - 80, top + 58)
+    activate(center + 90, top + 52)
+    assert model_choices == [
+        {"providerID": "test", "id": "audio", "variant": "high"},
+        {"providerID": "voice", "id": "demo"},
+        {"providerID": "test", "id": "audio", "variant": "high"},
+        {"providerID": "test", "id": "audio"},
+    ], model_choices
+    run("xdotool", "key", "Escape")
+    time.sleep(.5)
+    color_region(screenshot("picker-closed"), (23,184,144))
     run("xdotool", "keydown", "ctrl+shift+k")
     time.sleep(1)
     indicator = ["xdotool", "search", "--onlyvisible", "--name", "^Recording follow-up"]

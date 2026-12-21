@@ -88,9 +88,8 @@
   <section id="modelPanel" role="tabpanel" aria-labelledby="modelTab" hidden>
   <h2>Voice model</h2>
   <p id="modelHint"></p>
-  <label>Provider<select id="provider"></select></label>
-  <label>Model<select id="model"></select></label>
-  <label>Reasoning effort<select id="effort"></select></label>
+  <div id="defaultPicker"></div>
+  <div id="defaultPreview" hidden>New conversations <span id="defaultModel"></span></div>
   </section>
   <section id="recordingPanel" role="tabpanel" aria-labelledby="recordingTab" hidden>
   <h2>Recording</h2>
@@ -118,11 +117,12 @@
   </section>
   </section>
 </main>
+<div id="sessionPicker" hidden></div>
 <footer hidden>
   <nav hidden>
     <button id="prev" title="Previous answer">‹</button><span id="position"></span
     ><button id="next" title="Next answer">›</button>
   </nav>
-  <select id="sessionModel" title="Conversation model"></select>
+  <button id="sessionModel" aria-expanded="false" aria-controls="sessionPicker"></button>
   <span id="time"></span><button id="stop">■ Stop</button>
 </footer>

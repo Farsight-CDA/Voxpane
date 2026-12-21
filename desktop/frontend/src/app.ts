@@ -1,9 +1,10 @@
-import { action, asset, snapshot, type Model, type Page, type Preferences, type Settings } from "./ipc"
+import { action, asset, snapshot, type Page, type Preferences, type Settings } from "./ipc"
+import { modelPicker } from "./modelPicker"
 import { utilities } from "./tailwind"
 
 function $(id: "delay" | "link" | "launch" | "alwaysOnTop" | "newName" | "profileName"): HTMLInputElement
-function $(id: "mic" | "model" | "sessionModel" | "effort" | "provider" | "activation" | "forward"): HTMLSelectElement
-function $(id: "stop" | "prev" | "next" | "pair" | "clear" | "pin"): HTMLButtonElement
+function $(id: "mic" | "activation" | "forward"): HTMLSelectElement
+function $(id: "stop" | "prev" | "next" | "pair" | "clear" | "pin" | "sessionModel"): HTMLButtonElement
 function $(id: string): HTMLElement
 function $(id: string) {
   const element = document.getElementById(id)
@@ -26,28 +27,18 @@ function options(select: HTMLSelectElement, choices: Choice[], selected: string)
   select.replaceChildren(...choices.map(([value, name]) => new Option(name, value)))
   select.value = selected
 }
-function models(list: Model[]): Choice[] {
-  return list.flatMap((m) =>
-    ["", ...m.variants].map((v): Choice => [
-      m.id + (v ? "#" + v : ""),
-      `${m.name} · ${m.id.split("/")[0]}${v ? " · " + v : ""}`,
-    ]),
-  )
-}
 async function devices() {
   const names = await action("devices")
   options($("mic"), [["", "System default"], ...names.map((n): Choice => [n, n])], prefs.mic)
 }
-let catalog: Model[] = [],
-  picking = false,
+let picking = false,
   isWindows = false,
   prefs: Preferences,
   saving = Promise.resolve()
-function effort(value = "") {
-  const m = catalog.find((m) => m.id === $("model").value)
-  options($("effort"), [["", "Model default"], ...(m?.variants ?? []).map((v): Choice => [v, v])], value)
-  $("effort").disabled = !m?.variants.length
-}
+const defaults = modelPicker($("defaultPicker"), $("defaultModel"), (model) => {
+  prefs.model = model
+  save()
+})
 const tabs = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="tab"]'))
 function showTab(tab: HTMLButtonElement) {
   if (picking) picked()
@@ -57,6 +48,7 @@ function showTab(tab: HTMLButtonElement) {
     $(item.getAttribute("aria-controls")!).hidden = item !== tab
   }
   tab.focus()
+  if (tab.id === "modelTab") defaults.reveal()
 }
 tabs.forEach((tab, index) => {
   tab.onclick = () => showTab(tab)
@@ -72,17 +64,6 @@ tabs.forEach((tab, index) => {
     showTab(tabs[next])
   }
 })
-const providerOf = (id: string) => id.split("/")[0]
-function modelChoices(selected?: string, variant?: string) {
-  const choices = catalog.filter((m) => providerOf(m.id) === $("provider").value)
-  options($("model"), choices.map((m) => [m.id, m.name]), selected || choices[0]?.id || "")
-  $("model").disabled = !choices.length
-  effort(variant)
-}
-$("provider").onchange = () => {
-  modelChoices()
-  save(true)
-}
 function gestures() {
   const available = isWindows && /^(Middle|Mouse[45]|F(?:[1-9]|1\d|2[0-4]))$/.test(prefs.shortcut)
   $("gestures").hidden = !isWindows
@@ -251,15 +232,11 @@ function configure(s: Settings, opened = false) {
   $("status").textContent = ["Ready", "Connecting…", "Disconnected"].includes(s.status) ? "" : s.status
   if (!initialized) prefs = s.settings
   $("alwaysOnTop").checked = prefs.always_on_top
-  const [selected, variant] = prefs.model.split("#")
-  catalog = s.models
-  $("modelHint").textContent = catalog.length
-    ? "Choose the default model for new conversations on this connection."
+  $("modelHint").textContent = s.models.length
+    ? "Choose the default for new conversations."
     : "Connect to OpenCode to see available voice models."
-  const providers = [...new Set(catalog.map((m) => providerOf(m.id)))]
-  options($("provider"), providers.map((id) => [id, id]), providerOf(selected) || providers[0] || "")
-  $("provider").disabled = !providers.length
-  modelChoices(selected, variant)
+  $("defaultPicker").hidden = $("defaultPreview").hidden = !s.models.length
+  defaults.render(s.models, prefs.model || s.models[0]?.id || "", s.connectionId)
   if (!initialized) {
     isWindows = s.windows
     for (let i = 13; i <= 24; i++)
@@ -326,10 +303,49 @@ function installResizeEdges() {
     document.body.append(edge)
   }
 }
+const panel = $("sessionPicker")
+const trigger = $("sessionModel")
+let pendingModel = 0
+const conversation = modelPicker(panel, trigger, (model) => {
+  // The backend accepts one model change at a time.
+  pendingModel++
+  saving = saving.then(async () => {
+    let failure: unknown
+    try {
+      await action("model", model)
+    } catch (e) {
+      failure = e
+    }
+    pendingModel--
+    if (!pendingModel) await refresh().catch(error)
+    if (failure) error(failure)
+  })
+})
+function togglePicker(open: boolean) {
+  if (panel.hidden === !open) return
+  panel.hidden = !open
+  trigger.setAttribute("aria-expanded", String(open))
+  if (open) {
+    conversation.reveal()
+    const active = panel.querySelector<HTMLInputElement>("input:checked:enabled")
+      ?? panel.querySelector<HTMLInputElement>("input:enabled")
+    active?.focus({ preventScroll: true })
+  }
+  layout()?.catch(error)
+}
+trigger.onclick = () => togglePicker(!!panel.hidden)
+document.addEventListener("pointerdown", (e) => {
+  if (e.target instanceof Node && !panel.contains(e.target) && !trigger.contains(e.target)) togglePicker(false)
+})
+window.addEventListener("blur", () => togglePicker(false))
+function footerHeight() {
+  return document.querySelector("footer")!.offsetHeight || 4
+}
 function insets() {
+  // The answer is a separate native webview. Reserve its lower edge for the picker.
   return {
     top: 46 + $("status").offsetHeight,
-    bottom: document.querySelector("footer")!.offsetHeight || 4,
+    bottom: footerHeight() + (panel.hidden ? 0 : 248),
   }
 }
 async function display(page: Page, index: number, request: number, hash: string | null = null) {
@@ -358,7 +374,8 @@ window.contentEvent = async (request, event) => {
       await action("view", { index, y: event.y })
       break
     case "key":
-      if (event.key === "Escape") await action("escape")
+      if (!panel.hidden) togglePicker(false)
+      else if (event.key === "Escape") await action("escape")
       else if (event.key === "ArrowLeft") browse(-1)
       else if (event.key === "ArrowRight") browse(1)
       break
@@ -376,7 +393,7 @@ window.contentEvent = async (request, event) => {
 function layout(page = false) {
   if (initialized) return
   const { top, bottom } = insets()
-  const height = top + bottom + (displayed?.height || 0)
+  const height = top + Math.max(bottom, (displayed?.height || 0) + footerHeight())
   return action("layout", { index: current, height, top, bottom, page })
 }
 function scheduleLayout() {
@@ -393,6 +410,14 @@ function mouse(e: MouseEvent) {
   }
 }
 function keys(e: KeyboardEvent) {
+  if (!panel.hidden) {
+    if (e.key === "Escape") {
+      e.preventDefault()
+      togglePicker(false)
+      trigger.focus()
+    }
+    return
+  }
   if (e.key === "Escape") {
     e.preventDefault()
     if (!e.repeat) {
@@ -445,18 +470,11 @@ async function refresh(index: number | null = null, opened = false): Promise<voi
     tick()
     clock = setInterval(tick, 250)
   } else $("time").textContent = s.page ? `◷  ${s.page.seconds.toFixed(1)}s` : ""
-  $("sessionModel").disabled = s.busy
-  $("sessionModel").title = `Session: ${s.model}\nAnswer: ${s.page?.model || s.model}`
-  options($("sessionModel"), models(s.models), s.model)
-  // Older WebKit versions size selects to the longest option in the list.
-  if (!CSS.supports("field-sizing", "content")) {
-    const select = $("sessionModel")
-    const label = document.createElement("span")
-    label.style.cssText = "position:absolute;visibility:hidden;white-space:pre"
-    label.textContent = select.selectedOptions[0]?.text
-    select.after(label)
-    select.style.width = `${label.offsetWidth + 36}px`
-    label.remove()
+  if (!pendingModel) {
+    trigger.disabled = s.busy || !s.session || !s.models.length
+    if (trigger.disabled) togglePicker(false)
+    trigger.title = `Session: ${s.model}\nAnswer: ${s.page?.model || s.model}`
+    conversation.render(s.models, s.model, s.session ?? "")
   }
   if (index === null && count === s.count && count && current !== s.index) return refresh(current)
   current = s.index
@@ -472,7 +490,7 @@ async function refresh(index: number | null = null, opened = false): Promise<voi
   return layout()
 }
 async function closeWindow() {
-  if (initialized) await saving
+  await saving
   await action("close")
 }
 $("close").onclick = closeWindow
@@ -507,15 +525,6 @@ document.querySelector("header")!.onmousedown = (e) => {
 $("prev").onclick = () => refresh(current - 1)
 $("next").onclick = () => refresh(current + 1)
 $("stop").onclick = () => action("stop")
-$("sessionModel").onchange = async () => {
-  await action("model", $("sessionModel").value)
-  await refresh(current)
-}
-$("model").onchange = () => {
-  effort()
-  save(true)
-}
-$("effort").onchange = () => save(true)
 for (const id of ["mic", "activation", "forward", "delay", "alwaysOnTop"]) $(id).onchange = () => save()
 function picked(value?: string) {
   picking = false
@@ -544,14 +553,10 @@ document.addEventListener(
   },
   true,
 )
-function save(changeModel = false) {
+function save() {
   const tap = !$("activation").disabled && $("activation").value === "tap"
-  const model = changeModel
-    ? $("model").value + ($("effort").value ? "#" + $("effort").value : "")
-    : prefs.model
   prefs = {
     ...prefs,
-    model,
     mic: $("mic").options.length ? $("mic").value : prefs.mic,
     tap,
     forward: tap ? Number($("forward").value) : 0,
