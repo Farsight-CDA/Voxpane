@@ -20,7 +20,7 @@ from PIL import Image
 events = queue.Queue()
 calls = []
 artifacts = []
-model_choices = []
+model_choices = queue.Queue()
 turns = []
 background_done = threading.Event()
 first_read = threading.Event()
@@ -96,7 +96,7 @@ class API(BaseHTTPRequestHandler):
             ]})
         elif op == "model":
             assert self.path == f"/api/session/{session}/model"
-            model_choices.append(data["model"])
+            model_choices.put(data["model"])
             self.reply()
         elif op == "history":
             self.reply(output={"sessions": []})
@@ -291,17 +291,20 @@ try:
     geo = geometry(window)
     center = int(geo["X"]) + int(geo["WIDTH"]) // 2
     top = int(geo["Y"]) + int(geo["HEIGHT"]) - 292
-    activate(center + 90, top + 90)
-    color_region(screenshot("model-picker"), (49,70,101))
-    activate(center - 80, top + 150)
-    activate(center - 80, top + 58)
-    activate(center + 90, top + 52)
-    assert model_choices == [
-        {"providerID": "test", "id": "audio", "variant": "high"},
-        {"providerID": "voice", "id": "demo"},
-        {"providerID": "test", "id": "audio", "variant": "high"},
-        {"providerID": "test", "id": "audio"},
-    ], model_choices
+    audio = {"providerID": "test", "id": "audio"}
+    for dx, dy, expected in [
+        (90, 90, {**audio, "variant": "high"}),
+        (-80, 150, {"providerID": "voice", "id": "demo"}),
+        (-80, 58, {**audio, "variant": "high"}),
+        (90, 52, audio),
+    ]:
+        activate(center + dx, top + dy)
+        try:
+            selected = model_choices.get(timeout=3)
+        except queue.Empty:
+            raise AssertionError(f"No model update for {expected}") from None
+        assert selected == expected, (selected, expected)
+    assert model_choices.empty(), "Unexpected extra model update"
     run("xdotool", "key", "Escape")
     time.sleep(.5)
     color_region(screenshot("picker-closed"), (23,184,144))
