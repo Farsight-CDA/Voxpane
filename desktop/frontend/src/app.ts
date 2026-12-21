@@ -284,6 +284,7 @@ function configure(s: Settings, opened = false) {
 function wrap(html: string, css: string) {
   const base = `
     :root{color-scheme:dark;--paper:light-dark(#fff,#191c23);--ink:light-dark(#202531,#eef1f7);--accent:light-dark(#1756b7,#92bcff);--tint:light-dark(#edf4ff,#243652);--line:light-dark(#dce3ed,#383f4e)}
+    :root[data-voxpane-focused]{--paper:#1e2430}
     *{box-sizing:border-box}body{margin:0;padding:22px 26px;font:16px/1.5 "Segoe UI Variable","Segoe UI",system-ui,sans-serif;background:var(--paper);color:var(--ink);overflow-wrap:anywhere}
     img,svg{max-width:100%}pre{white-space:pre-wrap}pre,blockquote{background:var(--tint);padding:.75em 1em;border-radius:8px}
     h1,h2,h3{line-height:1.25;font-weight:650;margin:1em 0 .45em}h1{font-size:1.65em;letter-spacing:-.025em}h2{font-size:1.2em}h3{font-size:1em}

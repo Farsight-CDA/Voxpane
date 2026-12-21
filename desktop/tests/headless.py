@@ -197,13 +197,16 @@ def activate(x,y):
 def pinned(window):
     return "_NET_WM_STATE_ABOVE" in run("xprop", "-id", window, "_NET_WM_STATE")
 
+def geometry(window):
+    return dict(line.split("=") for line in run("xdotool", "getwindowgeometry", "--shell", window).splitlines())
+
 def toggle_pin(window):
-    geo = dict(line.split("=") for line in run("xdotool", "getwindowgeometry", "--shell", window).splitlines())
+    geo = geometry(window)
     x = int(geo["X"]) + int(geo["WIDTH"]) - 62
     activate(x, int(geo["Y"]) + 23)
 
 def navigate(window,forward):
-    geo=dict(line.split("=") for line in run("xdotool","getwindowgeometry","--shell",window).splitlines())
+    geo = geometry(window)
     x=int(geo["X"])+(116 if forward else 32)
     y=int(geo["Y"])+int(geo["HEIGHT"])-24
     run("xdotool","mousemove",str(x),str(y),"click","1")
@@ -255,6 +258,13 @@ try:
     assert run("xdotool", "getwindowfocus") == before
     window=activate(x,y)
     assert run("xdotool", "getwindowfocus") != before, "Click did not activate the card"
+    # Sample the shell, answer padding and outer border at the same height.
+    left = int(geometry(window)["X"])
+    focused = screenshot("focused")
+    for offset in (2, 12):
+        assert image.getpixel((left + offset, y)) == (25, 28, 35)
+        assert focused.getpixel((left + offset, y)) == (30, 36, 48)
+    assert focused.getpixel((left, y)) == (86, 110, 145)
     assert not pinned(window)
     toggle_pin(window)
     assert pinned(window)

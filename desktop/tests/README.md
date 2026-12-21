@@ -25,7 +25,10 @@ Build numbers are simulated only in the integration-test binary.
    card next to Close and check that it stays above the other window. Unpin it.
    Enable **Always on top by default** under **Settings → Connection**. Verify
    that a new card starts pinned and the first card remains unpinned.
-   Click the card, hold Mouse4 once and send a follow-up.
+   Click the card and verify the subtle blue background and brighter thin border.
+   Click inside the answer and navigate between answers; both the title bar and
+   answer should stay tinted. Switch to another app and verify the tint clears
+   even when pinned. Click the card, hold Mouse4 once and send a follow-up.
 5. Hide the busy card, reopen it from **Running sessions**, then press Stop.
    Verify that earlier answers remain available.
 6. Move the card between displays with different scaling. Resize horizontally,

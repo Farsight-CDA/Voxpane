@@ -227,6 +227,13 @@ pub fn focused(app: &AppHandle) -> Option<String> {
         .map(|(id, _)| id)
 }
 
+// The shell and answer are separate webviews sharing one native focus state.
+pub fn set_card_focus(view: &tauri::Webview, focused: bool) {
+    let _ = view.eval(format!(
+        "document.documentElement.toggleAttribute('data-voxpane-focused', {focused})"
+    ));
+}
+
 pub fn notify(app: &AppHandle, label: &str) {
     if let Some(window) = app.get_webview(label) {
         let _ = window.eval("window.refresh?.()");
@@ -307,6 +314,11 @@ pub fn reopen(
         .ok()
         .flatten();
     let mut b = builder(app, &label)
+        .on_page_load(|view, load| {
+            if load.event() == tauri::webview::PageLoadEvent::Finished {
+                set_card_focus(view.as_ref(), view.is_focused().unwrap_or(false));
+            }
+        })
         .title(&card.title)
         .min_inner_size(320., 96.)
         .shadow(false)
@@ -382,6 +394,13 @@ pub fn reopen(
         app.run_on_main_thread(move || crate::win_input::track(hwnd, Some(key)))?;
     }
     w.on_window_event(move |event| {
+        if let tauri::WindowEvent::Focused(focused) = event {
+            if let Some(window) = handle.get_window(&key) {
+                for view in window.webviews() {
+                    set_card_focus(&view, *focused);
+                }
+            }
+        }
         if matches!(
             event,
             tauri::WindowEvent::Resized(_) | tauri::WindowEvent::ScaleFactorChanged { .. }

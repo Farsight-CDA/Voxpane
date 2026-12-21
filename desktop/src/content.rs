@@ -212,6 +212,10 @@ pub fn display(window: &Window, value: &Value) -> Result<()> {
             })
             .on_page_load(|view, load| {
                 if load.event() == PageLoadEvent::Finished {
+                    crate::windows::set_card_focus(
+                        &view,
+                        view.window().is_focused().unwrap_or(false),
+                    );
                     let _ = view.eval(include_str!("../ui/dist/content.js"));
                 }
             });

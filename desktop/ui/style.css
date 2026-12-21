@@ -28,6 +28,12 @@ body {
   overflow: hidden;
   box-shadow: inset 0 0 0 1px var(--line);
 }
+:root[data-voxpane-focused] {
+  --paper: #1e2430;
+}
+:root[data-voxpane-focused] body {
+  box-shadow: inset 0 0 0 1px #566e91;
+}
 header,
 footer {
   margin: 0 16px;
