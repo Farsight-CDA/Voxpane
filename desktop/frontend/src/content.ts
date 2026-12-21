@@ -1,0 +1,57 @@
+import { action, type ContentEvent } from "./ipc"
+
+// Host code only. The response CSP disallows scripts from the document.
+const send = (event: ContentEvent) => action("content", { path: location.pathname, ...event })
+const measure = () => Math.ceil(document.body.getBoundingClientRect().height)
+let timer: number
+new ResizeObserver(() => {
+  clearTimeout(timer)
+  timer = setTimeout(() => send({ type: "size", height: measure() }), 120)
+}).observe(document.body)
+document.addEventListener(
+  "keydown",
+  (e) => {
+    if (!e.isTrusted || !["Escape", "ArrowLeft", "ArrowRight"].includes(e.key)) return
+    // Checkboxes use Space. Leave arrows to controls that use them for editing or selection.
+    if (
+      e.key !== "Escape" &&
+      e.target instanceof Element &&
+      ((e.target instanceof HTMLElement && e.target.isContentEditable) ||
+        e.target.closest(
+          'textarea,select,input:not([type="checkbox"],[type="button"],[type="submit"],[type="reset"])',
+        ))
+    )
+      return
+    e.preventDefault()
+    send({ type: "key", key: e.key })
+  },
+  true,
+)
+for (const type of ["mouseup", "mousedown"] as const) {
+  document.addEventListener(
+    type,
+    (e) => {
+      if (!e.isTrusted || ![3, 4].includes(e.button)) return
+      e.preventDefault()
+      if (type === "mouseup") send({ type: "key", key: e.button === 3 ? "ArrowLeft" : "ArrowRight" })
+    },
+    true,
+  )
+}
+document.addEventListener(
+  "click",
+  (e) => {
+    if (!(e.target instanceof Element)) return
+    const el = e.target.closest("a,area")
+    if (!el) return
+    e.preventDefault()
+    if (!e.isTrusted) return
+    const href = el.getAttribute("href") || el.getAttribute("xlink:href")
+    if (!href) return
+    if (href.startsWith("#")) document.getElementById(href.slice(1))?.scrollIntoView()
+    else send({ type: "follow", href, download: el.hasAttribute("download") })
+  },
+  true,
+)
+window.addEventListener("scroll", () => send({ type: "scroll", y: Math.max(0, Math.round(scrollY)) }))
+send({ type: "ready", height: measure() })

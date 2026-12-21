@@ -1,0 +1,12 @@
+{
+  "productName": "Voxpane",
+  "identifier": "de.farsight-cda.voxpane",
+  "build": { "frontendDist": "ui", "windows": { "staticVCRuntime": false } },
+  "app": {
+    "windows": [],
+    "security": {
+      "csp": "default-src 'none'; script-src 'self'; connect-src ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src data:; base-uri 'none'; form-action 'none'"
+    }
+  },
+  "bundle": { "icon": ["assets/icon.png", "assets/voxpane.ico"] }
+}

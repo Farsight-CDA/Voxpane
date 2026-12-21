@@ -1,0 +1,34 @@
+# Desktop acceptance checks
+
+Run `bash tests/headless.sh` from `desktop/` on an isolated Linux test machine.
+The fixture deliberately blocks the second reply until another voice prompt
+arrives. The test updates the app while a reply is pending, then checks
+that the first and final answers are available in the restored session.
+It also verifies that a failed update rolls back without losing a recording.
+Build numbers are simulated only in the integration-test binary.
+
+## Windows checks
+
+1. Start the MSVC EXE from a directory
+   containing only that file. Check that the installed `current` directory
+   has no `WebView2Loader.dll`. Start the EXE again and check for a single tray icon.
+2. Select a microphone and model. Hold Ctrl+Shift+K, then press Escape.
+   Verify that the indicator disappears and no answer arrives.
+3. Bind Mouse4 with **Click, then hold**. Try a single press, a long hold,
+   and a tap followed by a hold. Check pass-through in the foreground app.
+   Repeat with F13 forwarding and verify that releasing Mouse4 releases F13.
+4. Speak while another application is focused. Check that the answer leaves
+   keyboard focus there. Click the card, hold Mouse4 once and send a follow-up.
+5. Hide the busy card, reopen it from **Running sessions**, then press Stop.
+   Verify that earlier answers remain available.
+6. Move the card between displays with different scaling. Resize horizontally,
+   navigate through history and check that the content remains accessible.
+   Drag each edge and corner with the mouse. Check the resize cursor and that
+   the card keeps its new dimensions. Click a link in an inline response and
+   verify the system browser opens the correct URL once, leaving the card open.
+7. Open an artifact containing a relative file link. Cancel the save dialog,
+   then accept it and compare the saved file with the original.
+8. Select an earlier answer and scroll down. Launch a newer build from
+   Downloads during a recording. Confirm the recording completes, the new
+   build number appears and the other cards retain their bounds and history.
+   Confirm that the login entry launches the installed build after reboot.

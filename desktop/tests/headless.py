@@ -1,0 +1,317 @@
+"""Xvfb smoke test. Run through headless.sh on an isolated Linux test desktop."""
+import base64
+import io
+import json
+import math
+import os
+import queue
+import signal
+import struct
+import subprocess
+import threading
+import time
+import wave
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlparse
+
+from PIL import Image
+
+events = queue.Queue()
+calls = []
+turns = []
+steered = threading.Event()
+history_ready = threading.Event()
+fail_restore = threading.Event()
+home = Path.home()
+session = "ses_test"
+model = "test/audio"
+
+
+class API(BaseHTTPRequestHandler):
+    def reply(self, **data):
+        body = json.dumps(data).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        global events
+        path = urlparse(self.path).path
+        if path == "/api/info":
+            calls.append("info")
+            self.reply(pid=os.getpid(), version="2.6.4")
+        elif path == "/api/event":
+            stream = events = queue.Queue()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            stream.put({"type": "server.connected"})
+            while True:
+                try:
+                    item = stream.get(timeout=15)
+                except queue.Empty:
+                    return
+                if item is None:
+                    return
+                self.wfile.write(("data: " + json.dumps(item) + "\n\n").encode())
+                self.wfile.flush()
+        elif path == "/api/session/ses_previous":
+            self.reply(data={"title": "Yesterday", "projectID": "scratch-test",
+                             "metadata": {"voxpane": {"voiceSessionID": "ses_previous"}},
+                             "model": {"providerID": "test", "id": "audio"}})
+        elif path == "/api/session/ses_previous/message":
+            self.reply(data=[{"type": "user", "metadata": {"voxpane": True}},
+                             {"type": "assistant", "id": "msg_prior", "content": [{"type":"text","text":"<view><div style='height:80px;background:#ae4099'>Yesterday</div></view>"}]},
+                             {"type": "idle", "outcome": "succeeded"}])
+        elif path == f"/api/session/{session}":
+            calls.append("restore_session")
+            if fail_restore.is_set():
+                self.send_error(503)
+                return
+            assert history_ready.wait(15)
+            self.reply(data={"title": "Demo", "projectID": "scratch-test","parentID":None,"fork":None,
+                             "metadata": {"voxpane": {"voiceSessionID": session}},
+                             "model": {"providerID": "test", "id": "audio"}})
+        elif path == f"/api/session/{session}/message" and "order=asc" in self.path:
+            self.reply(data=turns[:3]+turns[6:])
+        elif path == f"/api/session/{session}/message":
+            self.reply(data=turns[-3:][::-1])
+        else:
+            self.send_error(404)
+
+    def do_PATCH(self):
+        assert self.path == f"/api/session/{session}"
+        self.reply()
+
+    def do_POST(self):
+        data = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or "{}")
+        op = self.path.split("/")[-1]
+        calls.append(op)
+        if op == "presence":
+            events.put({"type": "rpc.voxpane.pulse"})
+            self.reply(output={"ok": True})
+        elif op == "list_models":
+            self.reply(output={"models": [
+                {"id": model, "name": "Test", "variants": ["high"]},
+                {"id": "test/other", "name": "Very long model display name", "variants": ["extended-reasoning"]},
+                {"id": "voice/demo", "name": "Demo", "variants": []},
+            ]})
+        elif op == "history":
+            self.reply(output={"sessions": []})
+        elif op == "scratch":
+            self.reply(directory="/test")
+        elif op == "create_session":
+            assert data["input"]["model"] == model
+            self.reply(output={"sessionId": session})
+        elif op == "prompt":
+            assert self.path == f"/api/session/{session}/prompt"
+            assert data["text"] == "[Voxpane]" and data["delivery"] == "steer"
+            wav = base64.b64decode(data["files"][0]["uri"].split(",")[1])
+            with wave.open(io.BytesIO(wav)) as audio:
+                assert (audio.getframerate(), audio.getnchannels(), audio.getsampwidth()) == (16000, 1, 2)
+                assert audio.getnframes() > 960
+            n = len(turns) // 3
+            result = ('<rename title="Demo"/><view width="45%"><h1>Voxpane</h1>'
+                      '<div style="background:#17b890;height:70px">Audio received</div></view>'
+                      if not n else '<view>Superseded</view>' if n == 1 else
+                      '<view src="index.html"/>' if n == 2 else '<resume sessionId="ses_previous"/>')
+            turns.extend([{"type": "user", "id": f"msg_u{n}", "metadata":{"voxpane":True}},
+                          {"type": "assistant", "id": f"msg_a{n}", "content": [{"type": "text", "text": result}]},
+                          {"type": "idle", "outcome": "succeeded"}])
+            self.reply(data={"id": f"msg_u{n}"})
+            if n == 2:
+                steered.set()
+        elif op == "wait":
+            if len(turns) == 6:
+                assert steered.wait(10), "No follow-up during active request"
+            self.reply()
+        elif op == "acknowledge":
+            assert data["input"]["accepted"]
+            self.reply(output={"ok":True})
+        elif op == "artifact_manifest":
+            self.reply(output={"files": [{"path": p, "oid": p} for p in ["index.html", "demo.css", "sub/detail.html"]]})
+        elif op == "artifact_file":
+            path = data["input"]["path"]
+            html = (b'<link rel="stylesheet" href="demo.css"><h1>Follow-up</h1>'
+                    b'<a href="sub/detail.html"><div>Artifact loaded</div></a>'
+                    b'<script>document.body.replaceChildren()</script>')
+            detail = (b'<link rel="stylesheet" href="../demo.css"><a href="../index.html">'
+                      b'<section class="detail dark:bg-[#ff7134]">Back</section></a>')
+            content = {"index.html": html, "sub/detail.html": detail, "demo.css": b"div { background:#2185ef; height:70px } .detail{height:70px}"}[path]
+            self.reply(output={"data": base64.b64encode(content).decode()})
+        else:
+            self.send_error(404)
+
+
+def run(*args):
+    return subprocess.check_output(args, text=True).strip()
+
+
+def screenshot(name):
+    path = home / (name + ".png")
+    run("import", "-window", "root", str(path))
+    with Image.open(path) as image:
+        return image.convert("RGB")
+
+def color_region(image, color):
+    points = [(p%image.width,p//image.width) for p,rgb in enumerate(image.convert("RGB").get_flattened_data()) if rgb==color]
+    assert len(points)>5000, calls
+    return points[len(points)//2]
+
+
+def record():
+    run("xdotool", "keydown", "ctrl+shift+k")
+    time.sleep(2.5)
+    run("xdotool", "keyup", "ctrl+shift+k")
+    time.sleep(2)
+
+
+server = ThreadingHTTPServer(("127.0.0.1", 0), API)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+os.environ["VOXPANE_TEST_PORT"] = str(server.server_port)
+children = []
+launchers = []
+install = home / ".local/share/Voxpane-Test"
+
+def launch(build):
+    child = subprocess.Popen(["./voxpane"], start_new_session=True,
+                             env=dict(os.environ, VOXPANE_TEST_BUILD=str(build)))
+    launchers.append(child)
+    return child
+
+def version():
+    return (install / "current/build").read_text().split("+")[1]
+
+def activate(x,y):
+    run("xdotool", "mousemove", str(x), str(y), "click", "1")
+    time.sleep(.35)
+    window=run("xdotool","getactivewindow")
+    print("Active:", run("xdotool","getwindowname",window),run("xdotool","getwindowgeometry",window))
+    return window
+
+def navigate(window,forward):
+    geo=dict(line.split("=") for line in run("xdotool","getwindowgeometry","--shell",window).splitlines())
+    x=int(geo["X"])+(116 if forward else 32)
+    y=int(geo["Y"])+int(geo["HEIGHT"])-24
+    run("xdotool","mousemove",str(x),str(y),"click","1")
+    time.sleep(.8)
+
+try:
+    os.environ["XDG_STATE_HOME"] = str(home / "test-state")
+    registration = home / "test-state/opencode/service.json"
+    registration.parent.mkdir(parents=True)
+    info = dict(url=f"http://127.0.0.1:{server.server_port}", password="fixture",
+                pid=os.getpid(), version="2.6.4")
+    registration.write_text(json.dumps(info))
+    children.append(subprocess.Popen(["openbox"]))
+    children.append(subprocess.Popen(["stalonetray"]))
+    run("pulseaudio", "--start", "--exit-idle-time=-1")
+    run("pactl", "load-module", "module-null-sink", "sink_name=test")
+    run("pactl", "load-module", "module-remap-source", "master=test.monitor", "source_name=mic")
+    run("pactl", "set-default-source", "mic")
+    tone = b"".join(struct.pack("<h", int(3000 * math.sin(i * math.pi / 20))) for i in range(40))
+    (home / "input.raw").write_bytes(tone * 40000)
+    children.append(subprocess.Popen(["pacat", "--device=test", "--latency-msec=50", "--channels=1", "--rate=16000", str(home / "input.raw")]))
+    run("xset", "r", "off")
+    assert launch(1).wait(timeout=20) == 0
+    assert version() == "1"
+    time.sleep(3)
+    config = home / ".config/de.farsight-cda.voxpane/settings.json"
+    assert "list_models" in calls and "history" not in calls, calls
+    run("pactl","set-source-mute","mic","1")
+    record()
+    assert "prompt" not in calls and "create_session" not in calls, calls
+    assert not subprocess.run(["xdotool","search","--onlyvisible","--name","^Recording$"],capture_output=True).stdout
+    run("pactl","set-source-mute","mic","0")
+    run("xdotool","mousemove","700","447","click","1")
+    time.sleep(1)
+    screenshot("profiles")
+    profiles = config.with_name("profiles.json")
+    saved = json.loads(profiles.read_text())
+    assert calls.count("info") == 1
+    assert len(saved["entries"]) == 1 and saved["entries"][0]["local"]
+    assert saved["selected"] == saved["entries"][0]["id"]
+    assert "fixture" not in profiles.read_text()
+    before=run("xdotool","getwindowfocus")
+    record()
+    image = screenshot("answer")
+    x,y=color_region(image,(23,184,144))
+    assert run("xdotool", "getwindowfocus") == before
+    window=activate(x,y)
+    assert run("xdotool", "getwindowfocus") != before, "Click did not activate the card"
+    record()
+    assert calls.count("prompt")==2 and "artifact_manifest" not in calls, calls
+    update = launch(2)
+    time.sleep(1)
+    assert update.poll() is None and version()=="1", "Update interrupted a busy session"
+    record()
+    assert update.wait(timeout=20)==0 and version()=="2"
+    time.sleep(2)
+    assert (33,133,239) not in set(screenshot("waiting").get_flattened_data())
+    history_ready.set()
+    time.sleep(2)
+    assert calls.count("list_models")>=2, calls
+    assert calls.count("restore_session")==1,calls
+    image = screenshot("followup")
+    x,y=color_region(image,(33,133,239))
+    window=activate(x,y)
+    time.sleep(.6)
+    x,y=color_region(screenshot("detail"), (255,113,52))
+    activate(x,y)
+    time.sleep(.6)
+    color_region(screenshot("return"), (33,133,239))
+    assert calls.count("create_session") == 1 and calls.count("prompt") == 3, calls
+    navigate(window,False)
+    color_region(screenshot("back"), (23,184,144))
+    navigate(window,True)
+    color_region(screenshot("forward"), (33,133,239))
+    record()
+    image = screenshot("history")
+    assert dict((color,n) for n,color in image.getcolors(100000))[174,64,153] > 5000, calls
+    events.put({"type":"rpc.voxpane.card","data":{"title":"Server card",
+        "request":"8c8a07ec-7aa0-4054-af0d-706c93786a20",
+        "html":"<pre class='bg-[#ffde41] h-20'>Incoming card</pre>"}})
+    time.sleep(2)
+    image = screenshot("push")
+    assert dict((color,n) for n,color in image.getcolors(100000))[255,222,65] > 5000, calls
+    assert "acknowledge" in calls
+    # Keep the transaction pending while we simulate a package that cannot
+    # start. The recording must be submitted before the old build takes over.
+    run("xdotool", "keydown", "ctrl+shift+k")
+    time.sleep(1)
+    broken = launch(3)
+    for _ in range(60):
+        if (install / "handover").exists():
+            break
+        time.sleep(.1)
+    assert broken.poll() is None and version()=="2", "Update interrupted recording"
+    tx=install / (install / "handover").read_text()
+    (tx / "stage/voxpane").chmod(0o600)
+    restores = calls.count("restore_session")
+    fail_restore.set()
+    time.sleep(1.5)
+    run("xdotool", "keyup", "ctrl+shift+k")
+    assert broken.wait(timeout=20)!=0 and version()=="2", "Rollback failed"
+    time.sleep(3)
+    # The mock resume brings Yesterday to the front of the overlapping cards.
+    push = run("xdotool", "search", "--onlyvisible", "--name", "^Server card$")
+    run("xdotool", "windowactivate", "--sync", push)
+    time.sleep(.3)
+    color_region(screenshot("rollback"),(255,222,65))
+    assert calls.count("prompt")==5, calls
+    assert calls.count("restore_session") == restores + 1, calls
+    assert not list(install.glob("*/windows.json"))
+    print("PASS: model discovery, WAV, focus, steering, busy update, artifact, history, push card, rollback")
+finally:
+    for launcher in launchers:
+        try:
+            os.killpg(launcher.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    for child in reversed(children):
+        child.terminate()
+    subprocess.call(["pulseaudio", "-k"])
+    server.shutdown()

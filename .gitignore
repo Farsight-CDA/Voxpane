@@ -1,0 +1,8 @@
+node_modules/
+artifacts/
+.idea/
+core
+core.[0-9]*
+/desktop/target/
+/desktop/gen/
+/desktop/ui/dist/

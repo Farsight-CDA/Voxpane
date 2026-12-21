@@ -1,0 +1,11 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+body{margin:0;display:flex;align-items:center;height:30px;background:#1a1c26fa;color:white;font:13px "Segoe UI",system-ui;border-radius:16px}
+div{display:flex;align-items:center;gap:2px;margin:0 12px}
+i{background:salmon;width:2px;height:5px;border-radius:3px;animation:wave .5s alternate infinite}
+i:nth-child(2){animation-delay:-.15s}i:nth-child(3){animation-delay:-.3s}i:nth-child(4){animation-delay:-.45s}i:nth-child(5){animation-delay:-.6s}
+@keyframes wave{to{height:16px}}
+</style>
+<div><i></i><i></i><i></i><i></i><i></i></div><span>Opening microphone…</span>
+<script src="dist/recording.js"></script>

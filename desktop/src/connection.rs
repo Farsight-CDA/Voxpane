@@ -1,0 +1,586 @@
+use crate::{client::Client, feedback, state, status, update, windows, windows::settings};
+use anyhow::{bail, ensure, Context, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{fs, path::PathBuf, time::Duration};
+use tauri::{AppHandle, Manager, Url};
+use zeroize::Zeroizing;
+
+pub struct Connections {
+    path: PathBuf,
+    client: String,
+    operation: tokio::sync::Mutex<()>,
+}
+
+#[derive(Default)]
+pub struct Session {
+    pub id: String,
+    pub local: bool,
+    pub session_only: bool,
+    pub server: Option<String>,
+    pub saved: bool,
+    pub active: bool,
+    #[cfg(windows)]
+    token: Option<Zeroizing<String>>,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Profiles {
+    pub entries: Vec<Profile>,
+    pub selected: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Profile {
+    pub id: String,
+    pub name: String,
+    pub local: bool,
+    pub model: String,
+}
+
+impl Profiles {
+    fn get(&self, id: &str) -> Result<&Profile> {
+        self.entries
+            .iter()
+            .find(|p| p.id == id)
+            .context("Unknown connection")
+    }
+
+    fn store(&self, config: &Connections) -> Result<()> {
+        save(
+            &config.path.with_file_name("profiles.json"),
+            &serde_json::to_vec(self)?,
+        )
+    }
+}
+
+impl Connections {
+    fn slot(&self, id: &str) -> Result<PathBuf> {
+        if id == "primary" {
+            return Ok(self.path.clone());
+        }
+        let key = uuid::Uuid::parse_str(id)?;
+        Ok(self.path.with_file_name(format!("connection-{key}.json")))
+    }
+}
+
+pub fn save_model(app: &AppHandle, model: &str) -> Result<()> {
+    let config = app.state::<Connections>();
+    let _guard = config
+        .operation
+        .try_lock()
+        .context("Connection setup in progress")?;
+    let mut s = state(app);
+    let mut profiles = s.profiles.clone();
+    let Some(p) = profiles
+        .entries
+        .iter_mut()
+        .find(|p| p.id == s.connection.id)
+    else {
+        return Ok(());
+    };
+    if p.model != model {
+        p.model = model.to_owned();
+        profiles.store(&config)?;
+        s.profiles = profiles;
+    }
+    Ok(())
+}
+
+pub fn select(app: &AppHandle, id: String) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let Some(_activity) = update::Activity::begin(&app) else {
+            return;
+        };
+        if let Err(e) = connect(&app, "select", &serde_json::json!({"id":id})).await {
+            if !state(&app).connection.active {
+                status(&app, "Disconnected");
+            }
+            crate::notice(&app, &format!("{e:#}"));
+            settings(&app);
+        }
+    });
+}
+
+fn pairing_url(text: &str) -> Result<Url> {
+    let url = Url::parse(text.trim()).context("Paste an OpenCode pairing link")?;
+    ensure!(
+        url.scheme() == "https"
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none()
+            && url
+                .path()
+                .strip_prefix("/auth/connect/")
+                .is_some_and(|code| !code.is_empty()
+                    && code
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))),
+        "Expected an HTTPS OpenCode pairing link"
+    );
+    Ok(url)
+}
+
+async fn redeem(link: &str) -> Result<(String, Zeroizing<String>)> {
+    let url = pairing_url(link)?;
+    let server = url.origin().ascii_serialization();
+    let client = reqwest::Client::builder()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(20))
+        .build()?;
+    // Drop HTTP errors containing the one-time URL before reporting to the UI.
+    let response = client
+        .get(url)
+        .header("Accept", "application/json")
+        .send()
+        .await
+        .map_err(|_| anyhow::anyhow!("Could not reach the pairing server"))?;
+    ensure!(
+        response.status().is_success(),
+        "Pairing failed. Generate a fresh link."
+    );
+    #[derive(serde::Deserialize)]
+    struct Pair {
+        token: String,
+    }
+    let pair = response
+        .json::<Pair>()
+        .await
+        .map_err(|_| anyhow::anyhow!("Invalid pairing response"))?;
+    ensure!(!pair.token.is_empty(), "Missing session token");
+    Ok((server, Zeroizing::new(pair.token)))
+}
+
+#[derive(Deserialize)]
+struct Registration {
+    url: String,
+    pid: u32,
+    version: String,
+    password: String,
+}
+
+fn registration() -> Result<Registration> {
+    let root = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| dirs::home_dir().map(|home| home.join(".local/state")))
+        .context("Cannot locate the OpenCode state directory")?;
+    let bytes = Zeroizing::new(
+        fs::read(root.join("opencode/service.json"))
+            .context("Local OpenCode unavailable. Start OpenCode and connect again.")?,
+    );
+    serde_json::from_slice(&bytes).context("Invalid OpenCode service registration")
+}
+
+fn loopback(text: &str) -> Result<String> {
+    let url = Url::parse(text.trim())?;
+    ensure!(
+        url.scheme() == "http"
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.path() == "/"
+            && url.query().is_none()
+            && url.fragment().is_none()
+            && matches!(
+                url.host_str(),
+                Some("127.0.0.1" | "0.0.0.0" | "localhost" | "[::1]" | "[::]")
+            ),
+        "Expected a local OpenCode service"
+    );
+    let host = if url.host_str().unwrap().starts_with('[') {
+        "[::1]"
+    } else {
+        "127.0.0.1"
+    };
+    Ok(format!(
+        "http://{host}:{}",
+        url.port_or_known_default()
+            .context("Missing service port")?
+    ))
+}
+
+pub fn setup(app: &AppHandle, client: String) -> Result<bool> {
+    let path = app.path().app_config_dir()?.join("connection.json");
+    let index = path.with_file_name("profiles.json");
+    let mut profiles = Profiles::default();
+    if index.try_exists()? {
+        profiles = serde_json::from_slice(&fs::read(index)?)?;
+    } else if path.try_exists()? {
+        let local = fs::read(&path)? == br#""local""#;
+        profiles.entries.push(Profile {
+            id: "primary".into(),
+            name: if local { "Local" } else { "Remote" }.into(),
+            local,
+            model: state(app).prefs.model.clone(),
+        });
+        profiles.selected = "primary".into();
+    }
+    let local = profiles
+        .get(&profiles.selected)
+        .ok()
+        .filter(|p| p.local)
+        .map(|p| p.id.clone());
+    app.manage(Connections {
+        path,
+        client: client.clone(),
+        operation: Default::default(),
+    });
+    state(app).profiles = profiles;
+    feedback::connections(app);
+    #[cfg(feature = "integration-test")]
+    if let Ok(port) = std::env::var("VOXPANE_TEST_PORT") {
+        let api = Client::mock(port.parse()?)?;
+        state(app).listener = Some(tauri::async_runtime::spawn(crate::network(
+            app.clone(),
+            client,
+            api,
+        )));
+        return Ok(false);
+    }
+    if let Some(id) = local {
+        select(app, id);
+        Ok(false)
+    } else {
+        status(app, "Disconnected");
+        Ok(true)
+    }
+}
+
+fn save(path: &std::path::Path, data: &[u8]) -> Result<()> {
+    fs::create_dir_all(path.parent().unwrap())?;
+    let temp = path.with_extension("tmp");
+    fs::write(&temp, data)?;
+    fs::rename(temp, path)?;
+    Ok(())
+}
+
+struct Switch(AppHandle);
+
+impl Switch {
+    fn begin(app: &AppHandle) -> Result<Self> {
+        let mut s = state(app);
+        ensure!(
+            s.activities == 1 && !s.recording && !s.cards.values().any(|c| c.busy),
+            "Finish active recordings and requests before switching"
+        );
+        s.switching = true;
+        Ok(Self(app.clone()))
+    }
+}
+
+impl Drop for Switch {
+    fn drop(&mut self) {
+        state(&self.0).switching = false;
+    }
+}
+
+fn name(value: &Value, fallback: &str) -> Result<String> {
+    let text = value["name"].as_str().unwrap_or_default().trim();
+    let text = if text.is_empty() { fallback } else { text };
+    ensure!(
+        !text.is_empty() && text.chars().count() <= 80 && !text.chars().any(char::is_control),
+        "Enter a connection name of up to 80 characters"
+    );
+    Ok(text.to_owned())
+}
+
+pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<()> {
+    let config = app.state::<Connections>();
+    let _guard = config
+        .operation
+        .try_lock()
+        .context("Connection setup in progress")?;
+    let id = value["id"].as_str().unwrap_or_default();
+    let mut profiles = state(app).profiles.clone();
+    if op == "sessionOnly" {
+        let mut s = state(app);
+        ensure!(s.connection.active && !s.connection.saved, "Pair first");
+        s.connection.session_only = true;
+        return Ok(());
+    }
+    if matches!(op, "rename" | "forget") {
+        let p = profiles.get(id)?;
+        if op == "forget" {
+            {
+                let s = state(app);
+                ensure!(
+                    s.connection.id != id || !s.connection.active,
+                    "Disconnect first"
+                );
+            }
+            if !p.local || p.id == "primary" {
+                let path = config.slot(id)?;
+                if path.try_exists()? {
+                    fs::remove_file(path)?;
+                }
+            }
+            profiles.entries.retain(|p| p.id != id);
+            if profiles.selected == id {
+                profiles.selected.clear();
+            }
+        } else {
+            let label = name(value, "")?;
+            profiles
+                .entries
+                .iter_mut()
+                .find(|p| p.id == id)
+                .unwrap()
+                .name = label;
+        }
+        profiles.store(&config)?;
+        {
+            let mut s = state(app);
+            if op == "forget" {
+                s.parked.remove(id);
+                if s.profiles.selected == id && s.connection.id.is_empty() {
+                    s.pending_restore.clear();
+                }
+            }
+            s.profiles = profiles;
+        }
+        feedback::connections(app);
+        crate::notify(app, "settings");
+        return Ok(());
+    }
+    #[cfg(windows)]
+    if op == "remember" {
+        let hwnd = app
+            .get_webview_window("settings")
+            .context("Open Settings")?
+            .hwnd()?
+            .0 as isize;
+        let (server, token) = {
+            let s = state(app);
+            (
+                s.connection.server.clone().context("No connection")?,
+                s.connection.token.clone().context("Pair first")?,
+            )
+        };
+        let vault = tauri::async_runtime::spawn_blocking(move || {
+            crate::vault::Vault::seal(&crate::passkey::Windows(hwnd), &server, &token)
+        })
+        .await??;
+        {
+            let mut s = state(app);
+            ensure!(s.connection.active, "Connection expired");
+            let id = s.connection.id.clone();
+            let label = name(value, s.connection.server.as_deref().unwrap_or("Remote"))?;
+            let path = config.slot(&id)?;
+            save(&path, &serde_json::to_vec(&vault)?)?;
+            profiles.entries.push(Profile {
+                id: id.clone(),
+                name: label,
+                local: false,
+                model: s.prefs.model.clone(),
+            });
+            profiles.selected = id;
+            if let Err(e) = profiles.store(&config) {
+                let _ = fs::remove_file(path);
+                return Err(e);
+            }
+            s.profiles = profiles;
+            s.connection.saved = true;
+            s.connection.token = None;
+        }
+        feedback::connections(app);
+        crate::notify(app, "settings");
+        return Ok(());
+    }
+    let switching = Switch::begin(app)?;
+    let target = match op {
+        "select" => Some(profiles.get(id)?.clone()),
+        "local" => {
+            ensure!(
+                !profiles.entries.iter().any(|p| p.local),
+                "Local is already saved"
+            );
+            let p = Profile {
+                id: uuid::Uuid::new_v4().to_string(),
+                name: name(value, "Local")?,
+                local: true,
+                model: String::new(),
+            };
+            profiles.entries.push(p.clone());
+            Some(p)
+        }
+        "pair" | "disconnect" => None,
+        _ => bail!("Unknown connection action"),
+    };
+    let local_target = target.as_ref().is_some_and(|p| p.local);
+    let next = if op == "disconnect" {
+        None
+    } else {
+        let mut registration = local_target.then(registration).transpose()?;
+        let (server, token) = if let Some(info) = registration.as_mut() {
+            let password = Zeroizing::new(std::mem::take(&mut info.password));
+            ensure!(!password.is_empty(), "Missing local service password");
+            (loopback(&info.url)?, password)
+        } else {
+            match op {
+                "pair" => redeem(value["link"].as_str().context("Missing pairing link")?).await?,
+                #[cfg(windows)]
+                "select" => {
+                    let hwnd = app
+                        .get_webview_window("settings")
+                        .and_then(|w| w.hwnd().ok())
+                        .map_or(0, |h| h.0 as isize);
+                    let vault: crate::vault::Vault =
+                        serde_json::from_slice(&fs::read(config.slot(id)?)?)?;
+                    tauri::async_runtime::spawn_blocking(move || {
+                        vault.open(&crate::passkey::Windows(hwnd))
+                    })
+                    .await??
+                }
+                _ => bail!("Unsupported connection option"),
+            }
+        };
+        let api = Client::authenticated(server.clone(), &token, local_target)?;
+        if let Some(info) = registration {
+            api.verify_service(info.pid, &info.version).await?;
+        }
+        api.models()
+            .await
+            .context("Check OpenCode, the voxpane plugin and audio models")?;
+        Some((
+            api,
+            Session {
+                id: target
+                    .as_ref()
+                    .map(|p| p.id.clone())
+                    .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+                local: local_target,
+                session_only: false,
+                server: Some(server),
+                active: true,
+                saved: op != "pair",
+                #[cfg(windows)]
+                token: (op == "pair").then_some(token),
+            },
+        ))
+    };
+    let old_cards = update::snapshot(app)?;
+    profiles.selected = target.as_ref().map(|p| p.id.clone()).unwrap_or_default();
+    profiles.store(&config)?;
+    let listener = state(app).listener.take();
+    if let Some(task) = listener {
+        task.abort();
+        let _ = task.await;
+    }
+    if let Ok(api) = crate::connected(app) {
+        let _ =
+            tokio::time::timeout(Duration::from_secs(2), api.presence(&config.client, false)).await;
+    }
+    let (api, session) = next.map_or((None, Session::default()), |(api, s)| (Some(api), s));
+    let labels = {
+        let mut s = state(app);
+        let old = if s.connection.id.is_empty() {
+            s.profiles.selected.clone()
+        } else {
+            s.connection.id.clone()
+        };
+        if s.profiles.get(&old).is_ok() {
+            s.parked.insert(old, old_cards);
+        }
+        s.pending_restore = s.parked.remove(&session.id).unwrap_or_default();
+        s.client = None;
+        s.models.clear();
+        s.notice = None;
+        s.prefs.model = target.map(|p| p.model).unwrap_or_default();
+        s.connection = session;
+        s.profiles = profiles;
+        s.cards.drain().map(|(label, _)| label).collect::<Vec<_>>()
+    };
+    for label in labels {
+        if let Some(w) = windows::get(app, &label) {
+            let _ = w.destroy();
+        }
+    }
+    drop(switching);
+    feedback::connections(app);
+    if let Some(api) = api {
+        status(app, "Connecting…");
+        state(app).listener = Some(tauri::async_runtime::spawn(crate::network(
+            app.clone(),
+            config.client.clone(),
+            api,
+        )));
+    } else {
+        status(app, "Disconnected");
+    }
+    Ok(())
+}
+
+pub fn disconnected(app: &AppHandle) {
+    {
+        let mut s = state(app);
+        s.client = None;
+        s.models.clear();
+        s.connection.active = false;
+        #[cfg(windows)]
+        {
+            s.connection.token = None;
+        }
+    }
+    feedback::connections(app);
+    status(app, "Disconnected");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn profile_selection_is_scoped_and_vault_paths_are_bounded() {
+        let config = Connections {
+            path: PathBuf::from("settings/connection.json"),
+            client: String::new(),
+            operation: Default::default(),
+        };
+        assert!(config.slot("../other").is_err());
+        let mut profiles = Profiles::default();
+        for (name, model) in [("Work", "one/audio#high"), ("Home", "two/voice")] {
+            let id = uuid::Uuid::new_v4().to_string();
+            profiles.entries.push(Profile {
+                id,
+                name: name.into(),
+                model: model.into(),
+                local: false,
+            });
+        }
+        profiles.selected = profiles.entries[1].id.clone();
+        let data = serde_json::to_vec(&profiles).unwrap();
+        let loaded: Profiles = serde_json::from_slice(&data).unwrap();
+        assert_eq!(loaded.get(&loaded.selected).unwrap().model, "two/voice");
+        assert_ne!(
+            config.slot(&loaded.selected).unwrap(),
+            config.slot(&loaded.entries[0].id).unwrap()
+        );
+        assert!(loaded.get("missing").is_err());
+    }
+    #[test]
+    fn addresses() {
+        assert_eq!(
+            loopback("http://0.0.0.0:49374\n").unwrap(),
+            "http://127.0.0.1:49374"
+        );
+        assert!(loopback("http://remote.test").is_err());
+        assert_eq!(
+            pairing_url("https://example.org:8080/auth/connect/A_b-3")
+                .unwrap()
+                .origin()
+                .ascii_serialization(),
+            "https://example.org:8080"
+        );
+        for invalid in [
+            "http://example.org/auth/connect/key",
+            "https://name@example.org/auth/connect/key",
+            "https://example.org/auth/connect/",
+            "https://example.org/auth/connect/key?redirect=x",
+            "https://example.org/auth/connect/key/path",
+        ] {
+            assert!(pairing_url(invalid).is_err());
+        }
+    }
+}

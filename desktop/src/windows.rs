@@ -1,0 +1,732 @@
+use crate::{audio, connected, native, state, Card, Input, Preferences};
+use anyhow::{bail, ensure, Context, Result};
+use serde_json::{json, Value};
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_autostart::ManagerExt;
+use tauri_plugin_global_shortcut::GlobalShortcutExt;
+use uuid::Uuid;
+
+// Tauri excludes windows with more than one view from webview_windows().
+pub use tauri::Window as Popup;
+
+pub fn get(app: &AppHandle, label: &str) -> Option<Popup> {
+    app.get_window(label)
+}
+
+pub fn all(app: &AppHandle) -> std::collections::HashMap<String, Popup> {
+    app.windows()
+}
+
+fn hide_running(app: &AppHandle, label: &str) -> bool {
+    {
+        let mut s = state(app);
+        let Some(card) = s.cards.get_mut(label).filter(|c| c.started.is_some()) else {
+            return false;
+        };
+        card.hidden = true;
+        if s.recording_target.as_deref() == Some(label) {
+            let _ = app
+                .state::<std::sync::mpsc::Sender<Input>>()
+                .send(Input::Cancel);
+        }
+    }
+    if let Some(w) = get(app, label) {
+        let _ = w.hide();
+    }
+    true
+}
+
+fn suggested_width(scale: f64, available: u32, hint: Option<u8>) -> u32 {
+    hint.map_or_else(
+        || ((520. * scale) as u32).min(available * 4 / 5),
+        |p| available * u32::from(p) / 100,
+    )
+    .max((320. * scale) as u32)
+    .min(available)
+}
+
+impl Card {
+    // Native borders consume pointer events before they reach the webview.
+    // A height-only drag may not trigger a body ResizeObserver before handover.
+    pub(crate) fn height_is_manual(&self, height: u32) -> bool {
+        self.manual_height
+            || (height >= 96 && self.last_height.is_some_and(|h| h.abs_diff(height) > 2))
+    }
+}
+
+// Use physical coordinates throughout so dragging to a different DPI doesn't
+// multiply the desktop origin by the new monitor's scaling factor.
+fn layout(w: &Popup, v: &Value) -> Result<()> {
+    let app = w.app_handle();
+    let Some(m) = w.current_monitor()? else {
+        return Ok(());
+    };
+    let area = m.work_area();
+    let scale = m.scale_factor();
+    // set_size takes client dimensions. Feeding the Windows shadow/border
+    // back into it on every ResizeObserver notification grows the window.
+    let old = w.inner_size()?;
+    let outer = w.outer_size()?;
+    let frame_width = outer.width.saturating_sub(old.width);
+    let frame_height = outer.height.saturating_sub(old.height);
+    let available = area.size.width.saturating_sub(frame_width).max(1);
+    let pos = w.outer_position()?;
+    let index = v["index"].as_u64().unwrap_or(0) as usize;
+    let (width, height, first) = {
+        let mut s = state(app);
+        let card = s.cards.get_mut(w.label()).context("Card closed")?;
+        if old.width >= 320 && card.last_width.is_some_and(|w| w.abs_diff(old.width) > 2) {
+            card.manual_width = true;
+        }
+        card.manual_height = card.height_is_manual(old.height);
+        if card.restoring && index == card.view.index {
+            return Ok(());
+        }
+        card.restoring = false;
+        let width = if !card.manual_width && (v["page"] == true || card.last_width.is_none()) {
+            suggested_width(
+                scale,
+                available,
+                card.pages.get(index).and_then(|p| p.width),
+            )
+        } else if old.width < 320 {
+            return Ok(());
+        } else {
+            old.width.min(available)
+        };
+        let height = if card.manual_height {
+            old.height
+        } else {
+            ((v["height"].as_f64().context("Missing height")?.max(96.) * scale).ceil() as u32)
+                .min(area.size.height * 2 / 3)
+        };
+        let first = !card.laid_out;
+        // A pre-map GTK allocation has no useful desktop position yet.
+        card.laid_out = old.width >= 320 && old.height >= 96;
+        card.last_width = Some(width);
+        card.last_height = Some(height);
+        (width, height, first)
+    };
+    let (left, top) = (area.position.x, area.position.y);
+    let right = left + available.saturating_sub(width) as i32;
+    let bottom = top
+        + area
+            .size
+            .height
+            .saturating_sub(frame_height)
+            .saturating_sub(height) as i32;
+    let mut x = (pos.x + (old.width as i32 - width as i32) / 2).clamp(left, right);
+    let mut y = pos.y.clamp(top, bottom);
+    if first {
+        x = left + (right - left) / 2;
+        y = top + (bottom - top) / 2;
+        let others: Vec<_> = all(app)
+            .into_iter()
+            .filter(|(k, other)| {
+                k != w.label()
+                    && k != "settings"
+                    && k != "recording"
+                    && other.is_visible().unwrap_or(false)
+            })
+            .filter_map(|(_, other)| Some((other.outer_position().ok()?, other.outer_size().ok()?)))
+            .collect();
+        let gap = (16. * scale) as i32;
+        let step = (36. * scale) as i32;
+        if let Some(free) = [x, right - gap, left + gap].into_iter().find(|&a| {
+            a >= left
+                && a <= right
+                && !others.iter().any(|(p, s)| {
+                    a < p.x + s.width as i32
+                        && a + width as i32 > p.x
+                        && y < p.y + s.height as i32
+                        && y + height as i32 > p.y
+                })
+        }) {
+            x = free
+        } else if let Some(next) = (top + gap..=bottom)
+            .step_by(step as usize)
+            .find(|a| others.iter().all(|(p, _)| (p.y - *a).abs() >= step))
+        {
+            y = next;
+            x = (x + y - top).min(right);
+        }
+    }
+    if old.width != width || old.height != height {
+        w.set_size(tauri::PhysicalSize::new(width, height))?;
+    }
+    if (first || old.width != width || old.height != height) && (pos.x != x || pos.y != y) {
+        w.set_position(tauri::PhysicalPosition::new(x, y))?;
+    }
+    Ok(())
+}
+
+async fn download(w: &Popup, value: &Value) -> Result<()> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let path = value["path"].as_str().context("Missing path")?.to_owned();
+    let index = value["index"].as_u64().context("Missing page")? as usize;
+    let (session, message) = {
+        let s = state(w.app_handle());
+        let c = s.cards.get(w.label()).context("Card closed")?;
+        let p = c.pages.get(index).context("Unknown answer")?;
+        ensure!(p.files.contains(&path), "File not in this answer");
+        (
+            c.session.clone().context("Missing session")?,
+            p.message.clone(),
+        )
+    };
+    let name = path.rsplit('/').next().unwrap().to_owned();
+    let parent = w.clone();
+    let destination = tauri::async_runtime::spawn_blocking(move || {
+        rfd::FileDialog::new()
+            .set_parent(&parent)
+            .set_file_name(name)
+            .save_file()
+    })
+    .await?;
+    if let Some(file) = destination {
+        let bytes = STANDARD.decode(
+            connected(w.app_handle())?
+                .file(&session, &message, &path)
+                .await?,
+        )?;
+        std::fs::write(file, bytes)?;
+    }
+    Ok(())
+}
+
+pub fn focused(app: &AppHandle) -> Option<String> {
+    let windows = all(app);
+    // XGrabKey temporarily removes GTK's active flag while the shortcut is held.
+    // X11 still reports which top-level window owns the keyboard focus.
+    #[cfg(target_os = "linux")]
+    if let Ok((conn, _)) = x11rb::connect(None) {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        use x11rb::protocol::xproto::ConnectionExt;
+        if let Ok(focus) = conn.get_input_focus().ok()?.reply() {
+            let mut xid = focus.focus;
+            while xid > 1 {
+                for (id, w) in &windows {
+                    if let Ok(h) = w.window_handle() {
+                        if matches!(h.as_raw(), RawWindowHandle::Xlib(x) if x.window == std::ffi::c_ulong::from(xid))
+                        {
+                            return Some(id.clone());
+                        }
+                    }
+                }
+                let tree = conn.query_tree(xid).ok()?.reply().ok()?;
+                if tree.parent == tree.root {
+                    break;
+                }
+                xid = tree.parent;
+            }
+        }
+    }
+    windows
+        .into_iter()
+        .find(|(_, w)| w.is_focused().unwrap_or(false))
+        .map(|(id, _)| id)
+}
+
+pub fn notify(app: &AppHandle, label: &str) {
+    if let Some(window) = app.get_webview(label) {
+        let _ = window.eval("window.refresh?.()");
+    }
+}
+
+fn builder<'a>(app: &'a AppHandle, label: &str) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
+    WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
+        // WebKitGTK loses Tauri's custom protocol on subsequent private contexts.
+        .incognito(cfg!(windows))
+        .on_navigation(|url| {
+            matches!(
+                (url.scheme(), url.host_str()),
+                ("tauri", Some("localhost")) | ("http" | "https", Some("tauri.localhost"))
+            ) || url.as_str() == "about:blank"
+        })
+        .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
+}
+
+pub fn settings(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Some(w) = app.get_webview_window("settings") {
+            let _ = w.unminimize();
+            let _ = w.set_focus();
+            let _ = w.eval("window.refresh?.(null,true)");
+        } else if let Err(e) = builder(&app, "settings")
+            .title("Voxpane — Settings")
+            .decorations(false)
+            .resizable(false)
+            .inner_size(680., 550.)
+            .center()
+            .build()
+        {
+            crate::notice(&app, &e.to_string());
+        }
+    });
+}
+
+impl crate::State {
+    fn session_label(&self, id: &str) -> Option<String> {
+        self.cards
+            .iter()
+            .find(|(_, c)| c.session.as_deref() == Some(id))
+            .map(|(label, _)| label.clone())
+    }
+
+    fn register_card(&mut self, label: &str, card: Card) -> Option<String> {
+        if let Some(existing) = card
+            .session
+            .as_deref()
+            .and_then(|id| self.session_label(id))
+        {
+            return Some(existing);
+        }
+        self.cards.insert(label.to_owned(), card);
+        None
+    }
+}
+
+pub fn open(app: &AppHandle, card: Card) -> Result<String> {
+    reopen(app, card, None)
+}
+
+pub fn reopen(
+    app: &AppHandle,
+    mut card: Card,
+    bounds: Option<crate::update::Bounds>,
+) -> Result<String> {
+    if bounds.is_none() {
+        card.view.index = card.pages.len().saturating_sub(1);
+    }
+    let label = Uuid::new_v4().to_string();
+    let monitor = app
+        .cursor_position()
+        .and_then(|p| app.monitor_from_point(p.x, p.y))
+        .ok()
+        .flatten();
+    let mut b = builder(app, &label)
+        .title(&card.title)
+        .min_inner_size(320., 96.)
+        .shadow(false)
+        .inner_size(520., 96.)
+        .decorations(false)
+        .visible(false)
+        .always_on_top(true)
+        .focused(false)
+        .focusable(false);
+    if let Some(m) = monitor {
+        let area = m.work_area();
+        let width = suggested_width(
+            m.scale_factor(),
+            area.size.width,
+            card.pages.last().and_then(|p| p.width),
+        ) as f64;
+        let height = if card.busy { 96. } else { 158. } * m.scale_factor();
+        b = b
+            .inner_size(width / m.scale_factor(), height / m.scale_factor())
+            .position(
+                (area.position.x as f64 + (area.size.width as f64 - width) / 2.) / m.scale_factor(),
+                (area.position.y as f64 + (area.size.height as f64 - height) / 2.)
+                    / m.scale_factor(),
+            );
+    }
+    let restored = bounds.as_ref().and_then(|b| {
+        let m = app
+            .monitor_from_point(
+                f64::from(b.x) + f64::from(b.width) / 2.,
+                f64::from(b.y) + f64::from(b.height) / 2.,
+            )
+            .ok()
+            .flatten()
+            .or_else(|| app.primary_monitor().ok().flatten())?;
+        let area = m.work_area();
+        let width = b.width.max(320).min(area.size.width);
+        let height = b.height.max(96).min(area.size.height);
+        let x = b.x.clamp(
+            area.position.x,
+            area.position.x + (area.size.width - width) as i32,
+        );
+        let y = b.y.clamp(
+            area.position.y,
+            area.position.y + (area.size.height - height) as i32,
+        );
+        Some((
+            tauri::PhysicalPosition::new(x, y),
+            tauri::PhysicalSize::new(width, height),
+        ))
+    });
+    card.restoring = restored.is_some();
+    card.last_width = restored.map(|(_, size)| size.width);
+    card.last_height = restored.map(|(_, size)| size.height);
+    #[cfg(windows)]
+    let conversation = card.session.is_some() || card.busy;
+    if let Some(existing) = state(app).register_card(&label, card) {
+        return Ok(existing);
+    }
+    let w = match b.build() {
+        Ok(w) => w,
+        Err(e) => {
+            state(app).cards.remove(&label);
+            return Err(e.into());
+        }
+    };
+    let key = label.clone();
+    let handle = app.clone();
+    #[cfg(windows)]
+    let hwnd = w.hwnd()?.0 as isize;
+    #[cfg(windows)]
+    if conversation {
+        let key = key.clone();
+        app.run_on_main_thread(move || crate::win_input::track(hwnd, Some(key)))?;
+    }
+    w.on_window_event(move |event| {
+        if matches!(
+            event,
+            tauri::WindowEvent::Resized(_) | tauri::WindowEvent::ScaleFactorChanged { .. }
+        ) {
+            if let Some(window) = handle.get_window(&key) {
+                let _ = crate::content::resize(&window);
+            }
+        }
+        if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+            if state(&handle).updating || hide_running(&handle, &key) {
+                api.prevent_close();
+            }
+        }
+        if matches!(event, tauri::WindowEvent::Destroyed) {
+            #[cfg(windows)]
+            crate::win_input::track(hwnd, None);
+            let mut s = state(&handle);
+            if s.recording_target.as_ref() == Some(&key) {
+                let _ = handle
+                    .state::<std::sync::mpsc::Sender<Input>>()
+                    .send(Input::Cancel);
+            }
+            s.cards.remove(&key);
+        }
+    });
+    if let Some((pos, size)) = restored {
+        w.set_size(size)?;
+        w.set_position(pos)?;
+    }
+    w.show()?;
+    let refocus = bounds.as_ref().is_some_and(|b| b.focused && !b.minimized);
+    if bounds.is_some_and(|b| b.minimized) {
+        w.minimize()?;
+    }
+    // Let the window manager map the non-activating popup before allowing clicks
+    // to focus it for a follow-up. Enabling focus immediately steals it on X11.
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        let _ = w.set_focusable(true);
+        if refocus {
+            let _ = w.set_focus();
+        }
+    });
+    Ok(label)
+}
+
+pub async fn restore(app: &AppHandle, id: &str) -> Result<()> {
+    let existing = state(app).session_label(id);
+    if let Some(w) = existing.and_then(|k| get(app, &k)) {
+        if let Some(c) = state(app).cards.get_mut(w.label()) {
+            c.hidden = false
+        }
+        w.show()?;
+        w.unminimize()?;
+        w.set_focus()?;
+        return Ok(());
+    }
+    let Some((title, model, pages)) = connected(app)?.history(id).await? else {
+        return Ok(());
+    };
+    open(
+        app,
+        Card {
+            title,
+            session: Some(id.into()),
+            model,
+            pages,
+            ..Default::default()
+        },
+    )?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn snapshot(
+    window: Popup,
+    webview: tauri::Webview,
+    index: Option<usize>,
+) -> Result<Value, String> {
+    if webview.label() != window.label() {
+        return Err("Shell only".into());
+    }
+    let s = state(window.app_handle());
+    if window.label() == "settings" {
+        return Ok(
+            json!({"settings":s.prefs,"windows":cfg!(windows),"status":s.shortcut_error.as_ref().or(s.notice.as_ref()).unwrap_or(&s.status),"models":s.models,"connected":s.client.is_some(),
+                "profiles":s.profiles,"connectionId":s.connection.id,
+                "local":s.connection.local,"sessionOnly":s.connection.session_only,
+                "server":s.connection.server,"saved":s.connection.saved,"active":s.connection.active}),
+        );
+    }
+    let card = s.cards.get(window.label()).ok_or("Unknown window")?;
+    let index = index
+        .unwrap_or(card.view.index)
+        .min(card.pages.len().saturating_sub(1));
+    Ok(
+        json!({"title":card.title,"status":card.status,"busy":card.busy,"model":card.model,
+        "elapsed":card.started.map(|t|t.elapsed().as_millis()),"stopping":card.started.is_some()&&card.stop.is_none(),
+        "session":card.session,"connected":s.client.is_some(),"models":s.models,"count":card.pages.len(),"index":index,"scroll":card.view.scroll,"page":card.pages.get(index)}),
+    )
+}
+
+#[tauri::command]
+pub async fn asset(
+    window: Popup,
+    webview: tauri::Webview,
+    index: usize,
+    path: String,
+) -> Result<String, String> {
+    if webview.label() != window.label() {
+        return Err("Shell only".into());
+    }
+    let app = window.app_handle();
+    let (session, message) = {
+        let s = state(app);
+        let card = s.cards.get(window.label()).ok_or("Unknown window")?;
+        let page = card.pages.get(index).ok_or("Unknown answer")?;
+        if !page.files.contains(&path) {
+            return Err("Missing snapshot resource".into());
+        }
+        (
+            card.session.clone().ok_or("Missing session")?,
+            page.message.clone(),
+        )
+    };
+    connected(app)
+        .map_err(|e| e.to_string())?
+        .file(&session, &message, &path)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub fn bind(app: &AppHandle, old: Option<&Preferences>, prefs: &Preferences) -> Result<()> {
+    let keys = app.global_shortcut();
+    let register = !prefs.shortcut.is_empty() && !native(&prefs.shortcut);
+    let changed = old.is_none_or(|o| o.shortcut != prefs.shortcut);
+    if register && (changed || !keys.is_registered(prefs.shortcut.as_str())) {
+        let key = prefs
+            .shortcut
+            .parse::<tauri_plugin_global_shortcut::Shortcut>()?;
+        ensure!(
+            key.key != tauri_plugin_global_shortcut::Code::Escape,
+            "Escape is reserved for canceling"
+        );
+        ensure!(
+            !prefs.tap && prefs.forward == 0,
+            "Choose a mouse button or F-key for click then hold"
+        );
+        keys.register(key).context("Shortcut invalid or in use")?;
+    }
+    #[cfg(windows)]
+    {
+        let tx = app
+            .state::<std::sync::mpsc::Sender<Input>>()
+            .inner()
+            .clone();
+        let prefs = prefs.clone();
+        if old.is_none() {
+            crate::win_input::install(&prefs, tx)?;
+        } else {
+            let (reply, rx) = std::sync::mpsc::channel();
+            app.run_on_main_thread(move || {
+                let _ = reply.send(crate::win_input::install(&prefs, tx));
+            })?;
+            rx.recv()??;
+        }
+    }
+    if let Some(prev) = old.filter(|o| changed && !native(&o.shortcut) && !o.shortcut.is_empty()) {
+        let _ = keys.unregister(prev.shortcut.as_str());
+    }
+    Ok(())
+}
+
+fn save(app: &AppHandle, prefs: Preferences) -> Result<()> {
+    let old = {
+        let s = state(app);
+        ensure!(!s.recording, "Finish recording first");
+        ensure!(
+            prefs.model.is_empty()
+                || prefs.model == s.prefs.model
+                || s.models.iter().any(|m| m.supports(&prefs.model)),
+            "Select an available model"
+        );
+        s.prefs.clone()
+    };
+    let dir = app.path().app_config_dir()?;
+    std::fs::create_dir_all(&dir)?;
+    let temp = dir.join("settings.tmp");
+    bind(app, Some(&old), &prefs)?;
+    let result = std::fs::write(&temp, serde_json::to_vec_pretty(&prefs)?)
+        .and_then(|_| std::fs::rename(temp, dir.join("settings.json")));
+    if let Err(e) = result {
+        let _ = bind(app, Some(&prefs), &old);
+        return Err(e.into());
+    }
+    crate::connection::save_model(app, &prefs.model)?;
+    let mut s = state(app);
+    s.prefs = prefs;
+    s.shortcut_error = None;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn action(
+    window: Popup,
+    webview: tauri::Webview,
+    op: String,
+    value: Value,
+) -> Result<Value, String> {
+    if webview.label() != window.label() {
+        return crate::content::event(&webview, &op, value).map_err(|e| e.to_string());
+    }
+    run(&window, &op, value).await.map_err(|e| format!("{e:#}"))
+}
+
+async fn run(window: &Popup, op: &str, value: Value) -> Result<Value> {
+    let app = window.app_handle();
+    let _activity = crate::update::Activity::begin(app).context("Installing update")?;
+    let label = window.label();
+    if op == "resize" && label != "settings" {
+        window.start_resize_dragging(serde_json::from_value(value)?)?;
+        return Ok(Value::Null);
+    }
+    if op == "display" {
+        crate::content::display(window, &value)?;
+        return Ok(Value::Null);
+    }
+    if op == "drag" {
+        window.start_dragging()?;
+        return Ok(Value::Null);
+    }
+    if op == "close" {
+        if !hide_running(app, label) {
+            window.destroy()?;
+        }
+        return Ok(Value::Null);
+    }
+    if label == "settings" {
+        match op {
+            "local" | "pair" | "select" | "remember" | "sessionOnly" | "forget" | "rename"
+            | "disconnect" => {
+                crate::connection::connect(app, op, &value).await?;
+            }
+            "autostart" => {
+                if let Some(enable) = value.as_bool() {
+                    if enable {
+                        app.autolaunch().enable()?
+                    } else {
+                        app.autolaunch().disable()?
+                    }
+                }
+                return Ok(json!(app.autolaunch().is_enabled()?));
+            }
+            "devices" => return Ok(json!(audio::devices()?)),
+            "save" => save(app, serde_json::from_value(value)?)?,
+            "refresh" => {
+                let models = connected(app)?.models().await?;
+                state(app).models = models;
+            }
+            _ => bail!("Unknown setting"),
+        }
+    } else if op == "view" {
+        let index = value["index"].as_u64().context("Missing index")? as usize;
+        let mut s = state(app);
+        let card = s.cards.get_mut(label).context("Card closed")?;
+        ensure!(index < card.pages.len(), "Unknown answer");
+        if card.view.index != index {
+            card.restoring = false;
+        }
+        card.view.index = index;
+        card.view
+            .scroll
+            .insert(index, value["y"].as_u64().unwrap_or_default() as u32);
+    } else if op == "layout" {
+        crate::content::insets(window, &value)?;
+        layout(window, &value)?;
+    } else if op == "download" {
+        download(window, &value).await?;
+    } else if op == "stop" {
+        if let Some(stop) = state(app).cards.get_mut(label).and_then(|c| c.stop.take()) {
+            let _ = stop.send(());
+        }
+        notify(app, label);
+    } else if op == "link" {
+        let url = tauri::Url::parse(value.as_str().context("Missing URL")?)?;
+        ensure!(
+            matches!(url.scheme(), "http" | "https")
+                && url.host_str().is_some()
+                && url.username().is_empty()
+                && url.password().is_none(),
+            "Expected a web link"
+        );
+        open::that_detached(url.as_str()).context("Could not open the link in your browser")?;
+    } else {
+        let api = connected(app)?;
+        let session = state(app)
+            .cards
+            .get(label)
+            .and_then(|c| c.session.clone())
+            .context("Missing conversation")?;
+        match op {
+            "model" => {
+                let selection = value.as_str().context("Missing model")?;
+                {
+                    let mut s = state(app);
+                    ensure!(
+                        s.models.iter().any(|m| m.supports(selection)),
+                        "Unknown model"
+                    );
+                    let card = s.cards.get_mut(label).context("Card closed")?;
+                    ensure!(!card.busy, "Busy");
+                    card.busy = true;
+                }
+                let result = api.set_model(&session, selection).await;
+                if let Some(card) = state(app).cards.get_mut(label) {
+                    card.busy = false;
+                    if result.is_ok() {
+                        card.model = selection.into()
+                    }
+                }
+                result?;
+            }
+            _ => bail!("Unknown action"),
+        }
+    }
+    Ok(Value::Null)
+}
+
+#[cfg(test)]
+mod registration_tests {
+    use super::*;
+
+    #[test]
+    fn only_session_cards_share_a_window() {
+        let mut state = crate::State::default();
+        let session = || Card {
+            session: Some("ses_test".into()),
+            ..Default::default()
+        };
+        assert_eq!(state.register_card("first", session()), None);
+        assert_eq!(
+            state.register_card("second", session()).as_deref(),
+            Some("first")
+        );
+        assert_eq!(state.register_card("third", Card::default()), None);
+        assert_eq!(state.register_card("fourth", Card::default()), None);
+        assert_eq!(state.cards.len(), 3);
+    }
+}

@@ -1,0 +1,122 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>Voxpane</title>
+<link rel="stylesheet" href="style.css" />
+<script defer src="dist/app.js"></script>
+<header>
+  <img src="icon.png" alt="" width="22" height="22" /><strong id="title">Voxpane</strong
+  ><button id="close" title="Close">×</button>
+</header>
+<div id="status" role="status"></div>
+<main id="settings" hidden>
+  <aside>
+    <div role="tablist" aria-label="Settings" aria-orientation="vertical">
+      <button role="tab" id="connectionTab" aria-selected="true" aria-controls="connection">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l2-2"/></svg>Connection
+      </button>
+      <button role="tab" id="modelTab" aria-selected="false" aria-controls="modelPanel" tabindex="-1">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 2 7l10 5 10-5zM2 12l10 5 10-5M2 17l10 5 10-5"/></svg>Model
+      </button>
+      <button role="tab" id="recordingTab" aria-selected="false" aria-controls="recordingPanel" tabindex="-1">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4M9 22h6"/></svg>Recording
+      </button>
+    </div>
+  </aside>
+  <section id="connection" role="tabpanel" aria-labelledby="connectionTab">
+    <div id="listHeader" hidden>
+      <h2>Connections</h2>
+      <button id="addProfile" class="quiet">+ Add connection</button>
+    </div>
+    <div id="profiles"></div>
+    <div id="editProfile" hidden>
+      <label>Name<input id="profileName" maxlength="80" /></label>
+      <button id="applyName">Rename</button>
+      <button id="removeProfile">Forget…</button>
+      <button id="cancelEdit">Cancel</button>
+      <p id="removeHint"></p>
+    </div>
+    <div id="setup">
+      <h2>Connect to OpenCode</h2>
+      <p>Where is OpenCode running?</p>
+      <div class="modes" role="group" aria-label="Connection type">
+        <button id="localMode" aria-pressed="true" aria-controls="localPanel">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M12 17v4M7 21h10"/></svg>
+          <b>Local</b><small>On this computer</small>
+        </button>
+        <button id="remoteMode" aria-pressed="false" aria-controls="remotePanel">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><ellipse cx="12" cy="12" rx="4" ry="10"/><path d="M2 12h20"/></svg>
+          <b>Remote</b><small>On another machine</small>
+        </button>
+      </div>
+      <div id="localPanel">
+        <p>Start OpenCode on this computer, then connect to its running service.</p>
+        <button class="primary" id="local">Connect locally</button>
+      </div>
+      <div id="remotePanel" hidden>
+        <label for="link">Pairing link</label>
+        <input id="link" type="password" autocomplete="off" placeholder="Paste your one-time HTTPS link" />
+        <p id="destination" aria-live="polite"></p>
+        <p>On your server, run <code>opencode pair --url &lt;server-url&gt;</code>.</p>
+        <button class="primary" id="pair" disabled>Connect</button>
+      </div>
+      <p>Requires the voxpane plugin and an audio model.</p>
+    </div>
+    <div id="account">
+      <div class="connectionRow">
+        <div><b id="connectionState"></b><p id="endpoint"></p></div>
+        <button id="disconnect" class="quiet">Disconnect</button>
+      </div>
+      <div id="protection" hidden>
+        <h2>Remember this connection?</h2>
+        <p>Use a passkey to encrypt your sign-in on this device. Windows may ask twice: once to create the passkey and once to encrypt your connection.</p>
+        <label>Name<input id="newName" maxlength="80" placeholder="Server name" /></label>
+        <button id="remember" class="primary">Save with passkey</button>
+        <button id="sessionOnly" class="quiet">Use for this session only</button>
+      </div>
+      <button id="saveLater" hidden>Save with passkey</button>
+      <p>Switching or disconnecting ends this unsaved connection.</p>
+    </div>
+    <p id="connectionMessage" role="status"></p>
+    <label class="launch" hidden><input id="launch" type="checkbox" disabled /> Start at login</label>
+  </section>
+  <section id="modelPanel" role="tabpanel" aria-labelledby="modelTab" hidden>
+  <h2>Voice model</h2>
+  <p id="modelHint"></p>
+  <label>Provider<select id="provider"></select></label>
+  <label>Model<select id="model"></select></label>
+  <label>Reasoning effort<select id="effort"></select></label>
+  </section>
+  <section id="recordingPanel" role="tabpanel" aria-labelledby="recordingTab" hidden>
+  <h2>Recording</h2>
+  <p>Choose your microphone and how to start recording.</p>
+  <label>Microphone<select id="mic"></select></label>
+  <h3>Global shortcut</h3>
+  <div class="binding">
+    <span>Shortcut</span><button id="pick">Set shortcut</button><button id="clear">Clear</button>
+  </div>
+  <section id="gestures" hidden>
+    <label
+      >Activation<select id="activation">
+        <option value="hold">Hold</option>
+        <option value="tap">Click, then hold</option>
+      </select></label
+    >
+    <div id="forwarding">
+      <label
+        >First press<select id="forward">
+          <option value="0">Pass through unchanged</option>
+        </select></label
+      >
+      <label>Delay (ms)<input id="delay" type="number" min="50" max="1000" /></label>
+    </div>
+  </section>
+  </section>
+</main>
+<footer hidden>
+  <nav hidden>
+    <button id="prev" title="Previous answer">‹</button><span id="position"></span
+    ><button id="next" title="Next answer">›</button>
+  </nav>
+  <select id="sessionModel" title="Conversation model"></select>
+  <span id="time"></span><button id="stop">■ Stop</button>
+</footer>

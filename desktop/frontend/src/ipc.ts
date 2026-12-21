@@ -1,0 +1,117 @@
+export interface Preferences {
+  shortcut: string
+  model: string
+  mic: string
+  tap: boolean
+  forward: number
+  delay: number
+  sounds: boolean
+}
+
+export interface Model {
+  id: string
+  name: string
+  variants: string[]
+}
+
+export interface Page {
+  html: string
+  source: string | null
+}
+
+interface Snapshot {
+  status: string
+  connected: boolean
+  models: Model[]
+}
+
+export interface Settings extends Snapshot {
+  connectionId: string
+  profiles: {
+    entries: { id: string; name: string; local: boolean; model: string }[]
+    selected: string
+  }
+  settings: Preferences
+  windows: boolean
+  local: boolean
+  sessionOnly: boolean
+  server: string | null
+  saved: boolean
+  active: boolean
+}
+
+interface Card extends Snapshot {
+  title: string
+  busy: boolean
+  model: string
+  elapsed: number | null
+  stopping: boolean
+  session: string | null
+  count: number
+  index: number
+  scroll: Record<string, number>
+  page: (Page & { model: string; seconds: number; width: number | null }) | null
+}
+
+export type ContentEvent =
+  | { type: "ready" | "size"; height: number }
+  | { type: "scroll"; y: number }
+  | { type: "key"; key: string }
+  | { type: "follow"; href: string; download: boolean }
+
+interface Insets {
+  top: number
+  bottom: number
+}
+
+type View = { index: number; y: number }
+type Asset = { index: number; path: string }
+type Actions = {
+  autostart: [enabled?: boolean]
+  devices: []
+  refresh: []
+  sessionOnly: []
+  pair: [value: { link: string }]
+  local: []
+  remember: [value: { name: string }]
+  select: [value: { id: string }]
+  disconnect: [value?: { id: string }]
+  forget: [value: { id: string }]
+  rename: [value: { id: string; name: string }]
+  save: [preferences: Preferences]
+  content: [event: ContentEvent & { path: string }]
+  display: [page: Page & View & Insets & { revision: number; hash: string | null }]
+  view: [position: View]
+  layout: [size: Insets & { index: number; height: number; page: boolean }]
+  download: [asset: Asset]
+  link: [url: string]
+  resize: [direction: string]
+  model: [selection: string]
+  drag: []
+  close: []
+  stop: []
+}
+
+declare global {
+  interface Window {
+    __TAURI_INTERNALS__: {
+      invoke<T>(command: string, args?: object): Promise<T>
+    }
+    refresh(index?: number | null, opened?: boolean): Promise<void>
+    contentEvent(request: number, event: ContentEvent): Promise<void>
+    started(caption: string | null): void
+  }
+}
+
+export function snapshot(index: number | null) {
+  return window.__TAURI_INTERNALS__.invoke<Settings | Card>("snapshot", { index })
+}
+
+export function asset(index: number, path: string) {
+  return window.__TAURI_INTERNALS__.invoke<string>("asset", { index, path })
+}
+
+export function action<K extends keyof Actions>(op: K, ...args: Actions[K]) {
+  type Result = K extends "autostart" ? boolean : K extends "devices" ? string[] : void
+  return window.__TAURI_INTERNALS__.invoke<Result>("action", { op, value: args[0] ?? null })
+}

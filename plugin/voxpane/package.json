@@ -1,0 +1,23 @@
+{
+  "name": "@farsight-cda/voxpane",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./index.ts"
+  },
+  "files": [
+    "index.ts",
+    "voice.ts",
+    "response.ts",
+    "artifacts.ts",
+    "SKILL.md",
+    "show-card.mjs"
+  ],
+  "dependencies": {
+    "@opencode/client": "2.6.4"
+  },
+  "peerDependencies": {
+    "@opencode/plugin": "^2.6.4"
+  }
+}

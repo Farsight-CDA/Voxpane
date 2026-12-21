@@ -1,0 +1,4 @@
+[target.x86_64-pc-windows-msvc]
+# Rust links the complete CRT. Disable Tauri's partial override in tauri.conf.json
+# because it requires the dynamic UCRT and blocks libucrt.lib.
+rustflags = ["-C", "target-feature=+crt-static"]

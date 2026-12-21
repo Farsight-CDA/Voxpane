@@ -1,0 +1,295 @@
+import { afterAll, expect, mock, test } from "bun:test"
+import { mkdir, mkdtemp, readdir, rm, stat, symlink, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+
+const identity = value => value
+mock.module("@opencode/plugin", () => ({
+  Plugin: { define: identity },
+  Skill: { ID: { make: identity }, Name: { make: identity }, Info: { fields: { path: { make: identity } } } },
+}))
+mock.module("@opencode/plugin/rpc", () => ({ Rpc: { define: identity } }))
+
+const data = await mkdtemp(join(tmpdir(), "voxpane-data-"))
+afterAll(() => rm(data, { recursive: true, force: true }))
+async function scratch() {
+  const directory = join(data, "opencode/scratch", crypto.randomUUID())
+  await mkdir(directory, { recursive: true })
+  return { directory }
+}
+const voiceInfo = id => ({ id, projectID: "scratch-test", metadata: { voxpane: { voiceSessionID: id } } })
+const original = process.env.XDG_DATA_HOME
+process.env.XDG_DATA_HOME = data
+const plugin = (await import("../plugin/voxpane/index.ts")).default
+const { artifactSource } = await import("../plugin/voxpane/response.ts")
+if (original === undefined) delete process.env.XDG_DATA_HOME
+else process.env.XDG_DATA_HOME = original
+const context = { signal: new AbortController().signal }
+
+test("only complete artifact responses select a snapshot", async () => {
+  for (const { text, src } of await Bun.file(join(import.meta.dir, "responses.json")).json()) {
+    expect(artifactSource(text)).toBe(src)
+  }
+})
+
+test("idle publishes immutable voice artifacts and confines reads to the requested tree", async () => {
+  const sessionId = "ses_test"
+  const { directory: workspace } = await scratch()
+  const snapshot = { sessionId, messageId: "msg_a" }
+  const user = { type: "user", metadata: { voxpane: false } }
+  const assistant = { type: "assistant", id: snapshot.messageId, content: [
+    { type: "text", text: `<resume sessionId="ses_other" />\n<rename title="Test"/><view width="60%" src="index.html" />` },
+  ] }
+  let messages = [user, assistant]
+  const { hooks, handlers, dispose } = await location({}, { context: async () => messages }, {}, workspace)
+  const idle = () => hooks["experimental.idle"]({ sessionID: sessionId })
+  const read = async (path, messageId = snapshot.messageId) =>
+    Buffer.from((await handlers.artifact_file({ sessionId, messageId, path })).data, "base64")
+  try {
+    await mkdir(join(workspace, "assets"), { recursive: true })
+    await writeFile(join(data, "private.txt"), "private")
+    await writeFile(join(workspace, "index.html"), "first")
+    await writeFile(join(workspace, "notes.txt"), "also published")
+    await writeFile(join(workspace, "assets/image.png"), Buffer.from([0, 255, 1]))
+    await idle()
+    expect((await read("index.html")).toString()).toBe("first")
+    await writeFile(join(workspace, "index.html"), "second")
+    await idle()
+    assistant.id = "msg_b"
+    messages = [{ type: "compaction" }, assistant]
+    await idle()
+    expect((await read("index.html")).toString()).toBe("first")
+    expect((await read("index.html", "msg_b")).toString()).toBe("second")
+    expect(await read("assets/image.png")).toEqual(Buffer.from([0, 255, 1]))
+    const { files } = await handlers.artifact_manifest(snapshot)
+    expect(files.map(f => f.path)).toEqual(["assets/image.png", "index.html", "notes.txt"])
+    expect((await read("notes.txt")).toString()).toBe("also published")
+    await expect(read("../private.txt")).rejects.toThrow()
+    await expect(read("private.txt")).rejects.toThrow()
+    await expect(read("index.html", "msg_a:other")).rejects.toThrow()
+    await symlink("../private.txt", join(workspace, "link"))
+    assistant.id = "msg_c"
+    await expect(idle()).rejects.toThrow()
+    await expect(read("index.html", "msg_c")).rejects.toThrow()
+  } finally {
+    dispose()
+  }
+})
+
+// Each location loads the plugin independently, as in OpenCode.
+async function location(options = {}, session = {}, model = {}, directory = "/workspace", projectID = "scratch-test") {
+  let visible = false
+  let transform
+  let handlers
+  const reload = async () => {
+    visible = false
+    transform({ add: skill => { visible = skill.id === "voxpane" } })
+  }
+  const emit = mock(async () => {})
+  const tools = {}
+  const hooks = {}
+  const dispose = await plugin.setup({
+    options, location: { directory, project: { id: projectID } }, model,
+    session: { get: async ({ sessionID }) => voiceInfo(sessionID), ...session, hook: (name, callback) => { hooks[name] = callback } },
+    permission: { hook: (name, callback) => { hooks[name] = callback } },
+    tool: { transform: callback => callback({ add: tool => { tools[tool.name] = tool } }) },
+    skill: { reload, transform: callback => { transform = callback } },
+    rpc: { register: (_, methods) => { handlers = methods; return { events: { emit } } } },
+  })
+  await reload()
+  return { visible: () => visible, handlers, emit, tools, hooks, dispose }
+}
+
+const capabilities = { input: ["audio"], output: ["text"], tools: true }
+const audio = {
+  providerID: "test", id: "fast", name: "Fast", enabled: true, type: "chat", variants: [{ id: "low" }],
+  package: "@opencode/ai/providers/openai-compatible", capabilities,
+}
+
+test("create_session inherits OpenCode permissions and scopes popup instructions to marked turns", async () => {
+  const put = mock(async () => {})
+  const session = {
+    create: mock(async ({ id, location }) => {
+      expect((await stat(location.directory)).isDirectory()).toBeTrue()
+      return { id }
+    }),
+    instructions: { entry: { put } },
+    prompt: mock(async () => {}),
+  }
+  const model = "test/fast#low"
+  const { handlers, dispose } = await location({}, session, { list: async () => ({ data: [audio] }) })
+  try {
+    const first = await scratch()
+    const { sessionId } = await handlers.create_session({ location: first, model }, context)
+    expect(sessionId).toMatch(/^ses_[a-z0-9-]+$/)
+    expect(session.create.mock.calls[0][0]).toMatchObject({
+      id: sessionId, location: first, metadata: { voxpane: { voiceSessionID: sessionId } },
+      model: { providerID: "test", id: "fast", variant: "low" },
+    })
+    expect(session.create.mock.calls[0][0].permissions).toBeUndefined()
+    expect(put).toHaveBeenCalledWith({ sessionID: sessionId, key: "voxpane", value: expect.stringContaining("[Voxpane]") }, context)
+    const secondLocation = await scratch()
+    const { sessionId: second } = await handlers.create_session({ location: secondLocation, model }, context)
+    expect(second).not.toBe(sessionId)
+    expect(session.create.mock.calls[1][0].location).toEqual(secondLocation)
+    await writeFile(join(first.directory, "index.html"), "existing")
+    for (const invalid of [first, { directory: data }, { directory: `${secondLocation.directory}/../${crypto.randomUUID()}` }]) {
+      await expect(handlers.create_session({ location: invalid, model }, context)).rejects.toThrow("scratch directory")
+    }
+    put.mockRejectedValueOnce(new Error("instructions unavailable"))
+    await expect(handlers.create_session({ location: await scratch(), model }, context)).rejects.toThrow("instructions unavailable")
+    expect(session.prompt).not.toHaveBeenCalled()
+  } finally {
+    dispose()
+  }
+})
+
+test("only original Voxpane scratch sessions can use voice history and publish files", async () => {
+  const regular = await location({}, {}, {}, "/workspace", "regular")
+  expect(regular.tools.voice_history).toBeUndefined()
+  expect(regular.hooks.prompt).toBeUndefined()
+  regular.dispose()
+  for (const item of [{ id: "manual", projectID: "scratch-test" }, { ...voiceInfo("parent"), id: "child" },
+    { ...voiceInfo("fork"), fork: {} }, { ...voiceInfo("child"), parentID: "parent" }]) {
+    const { hooks, tools, dispose } = await location({}, { get: async () => item })
+    try {
+      const event = { sessionID: item.id, tools: { ...tools } }
+      await hooks.context(event)
+      expect(event.tools.voice_history).toBeUndefined()
+      await expect(tools.voice_history.execute({}, event)).rejects.toThrow("Voxpane session")
+      await hooks["experimental.idle"](event)
+    } finally {
+      dispose()
+    }
+  }
+})
+
+test("voice turns deny approvals and interactive questions without changing manual turns or forks", async () => {
+  const get = async ({ sessionID }) => ({ ...voiceInfo("original"), id: sessionID })
+  const messages = []
+  const context = mock(async () => messages)
+  const { hooks, dispose } = await location({}, { context, get })
+  const check = async (effect, action = "shell", sessionID = "original") => {
+    const event = { effect, action, sessionID }
+    await hooks.evaluate(event)
+    return event.effect
+  }
+  try {
+    const prompt = { text: "[Voxpane]", files: [{ name: "question.wav" }] }
+    const event = { prompt, sessionID: "original", metadata: { existing: 1 } }
+    await hooks.prompt(event)
+    expect(event.metadata).toEqual({ existing: 1, voxpane: true })
+    messages.push({ type: "user", metadata: event.metadata }, { type: "assistant" })
+    expect(await check("allow")).toBe("allow")
+    expect(context).not.toHaveBeenCalled()
+    expect(await check("ask")).toBe("deny")
+    expect(await check("ask", "read")).toBe("deny")
+    expect(await check("allow", "question")).toBe("deny")
+    const manual = { sessionID: "original", prompt: { text: "Queued manual prompt" } }
+    await hooks.prompt(manual)
+    expect(manual.metadata.voxpane).toBe(false)
+    expect(await check("ask")).toBe("deny")
+    messages.push({ type: "idle" })
+    expect(await check("ask")).toBe("ask")
+    messages.push({ type: "user", metadata: manual.metadata })
+    expect(await check("ask")).toBe("ask")
+    expect(await check("allow", "question")).toBe("allow")
+    expect(await check("ask", "read", "fork")).toBe("ask")
+    const other = { sessionID: "other", prompt }
+    await hooks.prompt(other)
+    expect(other.metadata).toBeUndefined()
+  } finally {
+    dispose()
+  }
+})
+
+test("history only exposes completed Voxpane sessions and checks every page", async () => {
+  const item = id => ({
+    ...voiceInfo(id), title: `Title ${id}`, time: { idle: 42, updated: 1000 },
+  })
+  const list = mock(async args => args.cursor
+    ? { data: [item("ses_other"), { ...item("unrelated"), projectID: "regular" }], cursor: { next: null } }
+    : { data: [{ ...item("manual"), metadata: undefined }, item("voice"), { ...item("fork"), fork: {} }, { ...item("busy"), time: { busy: 55, idle: 42 } }], cursor: { next: "page2" } })
+  const { handlers, tools, dispose } = await location({}, { list })
+  try {
+    const history = await handlers.history({}, context)
+    expect(history).toEqual({ sessions: ["voice", "ses_other"].map(id => ({
+      id, title: `Title ${id}`, updated: "1970-01-01T00:00:01.000Z",
+    })) })
+    expect(list).toHaveBeenCalledWith({ parentID: null, order: "desc" }, context)
+    expect(list).toHaveBeenCalledWith({ cursor: "page2" }, context)
+    const result = await tools.voice_history.execute({}, { ...context, sessionID: "voice" })
+    expect(JSON.parse(result.content)).toEqual(history)
+  } finally {
+    dispose()
+  }
+})
+
+test("session creation requires an explicit model with the advertised audio capabilities", async () => {
+  const workspace = await scratch()
+  const session = {
+    create: mock(async ({ id }) => ({ id })),
+    instructions: { entry: { put: mock(async () => {}) } },
+  }
+  const list = mock(async () => ({ data: [
+    audio, { ...audio, id: "disabled", enabled: false }, { ...audio, id: "image", type: "image" },
+    { ...audio, id: "old", status: "deprecated" },
+    { ...audio, id: "default", capabilities: { ...capabilities, input: ["text", "image"] } },
+    { ...audio, id: "no-tools", capabilities: { ...capabilities, tools: false } },
+    { ...audio, id: "no-text", capabilities: { ...capabilities, output: ["audio"] } },
+    { ...audio, id: "new", type: undefined, package: "unknown", variants: [] },
+  ] }))
+  const { handlers, dispose } = await location({}, session, { list })
+  try {
+    expect(await handlers.list_models({}, context)).toEqual({ models: [
+      { id: "test/fast", name: "Fast", variants: ["low"] }, { id: "test/new", name: "Fast", variants: [] },
+    ] })
+    expect(list).toHaveBeenCalledWith({ location: expect.objectContaining({ directory: "/workspace" }), types: ["chat"] }, context)
+    for (const model of [undefined, "", "bad", "test/fast#max", "test/default", "test/disabled", "test/image", "test/old", "test/no-tools", "test/no-text", "other/unknown"]) {
+      await expect(handlers.create_session({ location: workspace, model }, context)).rejects.toThrow()
+    }
+    expect(session.create).not.toHaveBeenCalled()
+    expect(await readdir(workspace.directory)).toEqual([])
+    await handlers.create_session({ location: workspace, model: "test/fast#low" }, context)
+    expect(session.create.mock.calls[0][0].model).toEqual({ providerID: "test", id: "fast", variant: "low" })
+  } finally {
+    dispose()
+  }
+})
+
+test("presence is shared, card requests require acknowledgment and disconnect removes the skill", async () => {
+  const a = await location()
+  const client = crypto.randomUUID()
+  const card = { title: "Test", html: `<p>${"✓".repeat((128 * 1024 - 8) / 3)}!</p>` }
+  expect(Buffer.byteLength(card.html)).toBe(128 * 1024)
+  expect(a.visible()).toBeFalse()
+  expect(await a.handlers.show_card(card)).toEqual({ ok: false })
+  await a.handlers.presence({ client, capabilities: ["show_card"] })
+  const b = await location()
+  try {
+    expect(a.visible()).toBeTrue()
+    expect(b.visible()).toBeTrue()
+    expect(await b.handlers.show_card({ ...card, html: "Just text" })).toEqual({ ok: false })
+    expect(await b.handlers.show_card({ ...card, html: card.html + "!" })).toEqual({ ok: false })
+    expect(b.emit).not.toHaveBeenCalled()
+    const other = crypto.randomUUID()
+    expect(await b.handlers.presence({ client: other, capabilities: ["show_card"] })).toEqual({ ok: false })
+    const result = b.handlers.show_card(card)
+    const [type, { request }] = b.emit.mock.calls[0]
+    expect(type).toBe("card")
+    expect(b.emit.mock.calls[0][1]).toEqual({ request, ...card })
+    expect(await a.handlers.show_card(card)).toEqual({ ok: false })
+    expect(await a.handlers.acknowledge({ client: other, request, accepted: true })).toEqual({ ok: false })
+    expect(await a.handlers.acknowledge({ client, request, accepted: true })).toEqual({ ok: true })
+    expect(await result).toEqual({ ok: true })
+    const pending = b.handlers.show_card(card)
+    await a.handlers.presence({ client, capabilities: [] })
+    expect(await pending).toEqual({ ok: false })
+    expect(a.visible()).toBeFalse()
+    expect(b.visible()).toBeFalse()
+  } finally {
+    await a.handlers.presence({ client, capabilities: [] })
+    a.dispose()
+    b.dispose()
+  }
+})

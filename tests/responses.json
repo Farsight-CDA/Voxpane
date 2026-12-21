@@ -1,0 +1,22 @@
+[
+  { "text": "<p>Hello<br>world</p>", "html": "<p>Hello<br>world</p>" },
+  { "text": "<p><view src='ignored.html'/></p>", "html": "<p><view src='ignored.html'/></p>" },
+  { "text": "<resume sessionId='ses_a'/><resume sessionId='ses_b'/><resume sessionId='ses_a'/>", "resume": ["ses_a", "ses_b"] },
+  { "text": "<rename title='A & B'/> <view width='45%'><img src='x'><br></view>", "rename": "A & B", "width": 45, "html": "<img src='x'><br>" },
+  { "text": "<rename title='New title'/>", "rename": "New title" },
+  { "text": " <view src=\"index.html\" /> ", "src": "index.html" },
+  { "text": "<resume sessionId='ses_a'/>\n<rename title=\"Overview\"/><view width = '80%' src='a/b.html'/>", "resume": ["ses_a"], "rename": "Overview", "src": "a/b.html", "width": 80 },
+  { "text": "<view src='index.html' width='1%'/>", "src": "index.html", "width": 1 },
+  { "text": "<view src='a.html'/><view src='b.html'/>", "invalid": true },
+  { "text": "<view src='../a.html'/>", "invalid": true },
+  { "text": "<view src='x.html' width='0%'/>", "invalid": true },
+  { "text": "<view src='x.html' width='81%'/>", "invalid": true },
+  { "text": "<view src='x.html' extra='x'/>", "invalid": true },
+  { "text": "<view src='x.html' src='y.html'/>", "invalid": true },
+  { "text": "<view src='x.html'>Text</view>", "invalid": true },
+  { "text": "<view>Text</view><view>Second</view>", "invalid": true },
+  { "text": "<view width='30%'>", "invalid": true },
+  { "text": "<resume sessionId='ses_../other'/><view src='index.html'/>", "invalid": true },
+  { "text": "<rename title=' '/><view src='index.html'/>", "invalid": true },
+  { "text": "<rename title='A'/><rename title='B'/><view src='index.html'/>", "invalid": true }
+]
