@@ -11,6 +11,29 @@ your pointer while you keep working.
 OpenCode builds a view for each answer. Ask it to draw a diagram, compare two
 versions side by side, or turn a page of notes into a checklist.
 
+### Supported providers
+
+Voxpane works with any OpenCode provider that offers a chat model with audio
+input, text output, and tool calling. Examples include **OpenAI** (Codex
+sign-in) and **OpenCode Zen**. Voxpane lists compatible models under **Model**.
+
+### Quick start (Windows or Linux)
+
+1. Install the [OpenCode CLI](https://opencode.ai/docs/#cli). Open a terminal
+   and run these commands to install the Voxpane plugin and start OpenCode:
+
+   ```sh
+   opencode plugin add "github:Farsight-CDA/Voxpane#main::path:plugin/voxpane"
+   opencode
+   ```
+
+2. In OpenCode, type `/connect` and sign in to your provider. You can then
+   close the terminal. OpenCode keeps running in the background.
+3. Download [Voxpane for your computer](https://github.com/Farsight-CDA/Voxpane/releases/latest).
+   On Windows, run the `.exe`. On Linux, extract the `.tar.gz` and run `voxpane`.
+4. Choose **Local → Connect locally**. Under **Model**, select a voice model.
+5. Hold <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>K</kbd>, speak, then release.
+
 ### Try saying…
 
 > **“Sketch how a request gets from the browser to the database.”**
