@@ -56,9 +56,12 @@ impl Drop for Feed {
     }
 }
 
-fn wake(app: &tauri::AppHandle) {
+fn wake(app: &tauri::AppHandle, id: Option<&str>) {
     if let Some(window) = app.get_webview_window("main") {
-        let _ = window.eval("window.dispatchEvent(new Event('voice-refresh'))");
+        let _ = window.eval(format!(
+            "window.dispatchEvent(new CustomEvent('voice-refresh',{{detail:{}}}))",
+            json!(id)
+        ));
     }
 }
 
@@ -68,22 +71,24 @@ async fn observe(app: tauri::AppHandle, api: Client) {
     loop {
         match api.subscribe().await {
             Ok(mut stream) => {
-                wake(&app);
+                wake(&app, None);
                 while let Ok(Some(Ok(event))) =
                     tokio::time::timeout(Duration::from_secs(60), stream.next()).await
                 {
                     attempt = 0;
-                    if let Some(id) = conversation::changed_session(&event) {
-                        let state = app.state::<Mutex<Connection>>();
-                        let c = state.lock().await;
-                        if c.session.as_deref().is_some_and(|s| c.voice.tracks(s, id)) {
-                            wake(&app);
+                    let changed = match event["type"].as_str() {
+                        Some("session.renamed" | "session.model.selected") => {
+                            event["data"]["sessionID"].as_str()
                         }
+                        _ => conversation::changed_session(&event),
+                    };
+                    if let Some(id) = changed.filter(|id| response::id(id, "ses_")) {
+                        wake(&app, Some(id));
                     }
                 }
             }
             Err(e) if conversation::permanent(&e) => {
-                wake(&app);
+                wake(&app, None);
                 return;
             }
             Err(_) => {}
@@ -276,18 +281,17 @@ impl Connection {
                 if let Some(error) = item["error"].as_str() {
                     anyhow::bail!("{error}");
                 }
-                let title = item["title"].as_str().context("Missing title")?.to_owned();
-                let model = item["model"].as_str().context("Missing model")?.to_owned();
                 let mut update = serde_json::from_value(item)?;
                 let pages = api.history_pages(id, &mut update).await?;
                 self.session = Some(id.to_owned());
                 self.voice = update;
                 self.failures = 0;
-                self.selected = model.clone();
+                self.selected = self.voice.model.clone();
                 self.document = None;
                 self.messages = pages.iter().map(|p| p.message.clone()).collect();
                 Ok(json!({
-                    "title":title, "model":model,
+                    "title":self.voice.title, "model":self.voice.model,
+                    "owners":self.voice.owners, "lastAnswerId":self.voice.last_answer_id,
                     "pages":pages, "summaries":summaries,
                     "busy":self.voice.busy
                 }))
@@ -361,18 +365,19 @@ async fn sync(connection: &Mutex<Connection>) -> Result<Value> {
     let refresh = update.discovered_owner(&session, &c.voice);
     c.voice = update;
     c.messages.extend(pages.iter().map(|p| p.message.clone()));
-    let busy = c.voice.busy;
+    let result = json!({"session":session,"resume":resume,"pages":pages,
+        "title":title.as_ref().unwrap_or(&c.voice.title),"busy":c.voice.busy,
+        "owners":c.voice.owners,"lastAnswerId":c.voice.last_answer_id,"model":c.voice.model,
+        "refresh":refresh,"errors":errors});
+    let rename = title.filter(|name| name != &c.voice.title);
     drop(c);
-    if let Some(name) = title.clone() {
+    if let Some(name) = rename {
         let id = session.clone();
         tauri::async_runtime::spawn(async move {
             let _ = api.rename(&id, &name).await;
         });
     }
-    Ok(
-        json!({"session":session,"resume":resume,"pages":pages,"title":title,"busy":busy,
-        "refresh":refresh,"errors":errors}),
-    )
+    Ok(result)
 }
 
 fn status_requests(input: &Value) -> Result<Vec<Value>> {

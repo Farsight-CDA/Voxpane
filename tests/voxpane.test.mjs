@@ -140,6 +140,8 @@ test("idle publishes immutable voice artifacts and confines reads to the request
   const sessionId = "ses_test"
   const { directory: workspace } = await scratch()
   const snapshot = { sessionId, messageId: "msg_a" }
+  const rename = mock(async () => {})
+  service.session = { update: rename }
   const user = { type: "user", metadata: { voxpane: true } }
   listMessages.mockResolvedValue({ data: [user] })
   const assistant = { type: "assistant", id: snapshot.messageId, content: [
@@ -157,6 +159,7 @@ test("idle publishes immutable voice artifacts and confines reads to the request
     await writeFile(join(workspace, "notes.txt"), "also published")
     await writeFile(join(workspace, "assets/image.png"), Buffer.from([0, 255, 1]))
     await idle()
+    expect(rename).toHaveBeenCalledWith({ sessionID: sessionId, title: "Test" })
     expect((await read("index.html")).toString()).toBe("first")
     await writeFile(join(workspace, "index.html"), "second")
     await idle()
@@ -176,6 +179,7 @@ test("idle publishes immutable voice artifacts and confines reads to the request
     await expect(idle()).rejects.toThrow()
     await expect(read("index.html", "msg_c")).rejects.toThrow()
   } finally {
+    delete service.session
     dispose()
   }
 })

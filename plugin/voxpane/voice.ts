@@ -150,20 +150,30 @@ export async function registerVoice(ctx: Plugin.Context) {
     if (!text || Buffer.byteLength(text) > maxCardBytes || text.includes("\0")) return
     // Background results inherit the last delivered user even across idle and compaction.
     // A queued prompt is still in the inbox and must not change this answer's owner.
+    let client
     try {
-      const client = await serviceClient()
+      client = await serviceClient()
       const { data } = await client.message.list({ sessionID, type: "user", order: "desc", limit: 1 })
       if (data[0]?.metadata?.voxpane !== true) return
     } catch (error) {
       console.warn("Voxpane could not determine snapshot ownership", error)
       return
     }
-    const source = artifactSource(text)
+    let title: string | undefined
+    const source = artifactSource(text, name => { title = name })
     try {
       await createSnapshot({ sessionId: sessionID, messageId: last.id }, ctx.location.directory, source)
     } catch (error) {
       if (source) throw error
       console.warn("Voxpane could not snapshot inline resources", error)
+    }
+    // The client may have switched away before this response was delivered.
+    if (title) {
+      try {
+        await client.session.update({ sessionID, title })
+      } catch (error) {
+        console.warn("Voxpane could not save the conversation title", error)
+      }
     }
   })
 

@@ -1,7 +1,7 @@
 import { validPath } from "./artifacts.ts"
 
 // Only a file view requires an HTML entry point.
-export function artifactSource(answer: string): string | undefined {
+export function artifactSource(answer: string, onRename?: (title: string) => void): string | undefined {
   let text = answer.trim()
   let renamed = false
   const attribute = /\s+([a-zA-Z]+)\s*=\s*(?:"([^"<]*)"|'([^'<]*)')/y
@@ -27,6 +27,7 @@ export function artifactSource(answer: string): string | undefined {
       const title = attrs.get("title")?.trim()
       if (renamed || attrs.size !== 1 || !title || title.length > 100 || /\p{Cc}/u.test(title)) return
       renamed = true
+      onRename?.(title)
     } else {
       const src = attrs.get("src")
       // Only the client interprets presentation hints.

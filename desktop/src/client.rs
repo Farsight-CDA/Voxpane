@@ -105,6 +105,13 @@ pub struct Page {
 
 #[derive(Deserialize, Default)]
 pub struct VoiceUpdate {
+    #[cfg(target_os = "android")]
+    pub title: String,
+    #[cfg(target_os = "android")]
+    pub model: String,
+    #[cfg(target_os = "android")]
+    #[serde(rename = "lastAnswerId")]
+    pub last_answer_id: String,
     pub after: String,
     pub busy: bool,
     pub owners: Vec<String>,
@@ -192,7 +199,7 @@ impl Client {
         Ok(self
             .http
             .get(format!(
-                "{}/api/event?types=rpc.voxpane.card&types=rpc.voxpane.pulse&types=session.renamed&types=session.status&types=session.idle&types=experimental.job.updated&types=session.execution.succeeded&types=session.execution.failed&types=session.execution.interrupted",
+                "{}/api/event?types=rpc.voxpane.card&types=rpc.voxpane.pulse&types=session.renamed&types=session.model.selected&types=session.status&types=session.idle&types=experimental.job.updated&types=session.execution.succeeded&types=session.execution.failed&types=session.execution.interrupted",
                 self.server
             ))
             .send()

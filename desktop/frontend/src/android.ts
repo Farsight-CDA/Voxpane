@@ -5,9 +5,10 @@ import type { Model, Page } from "./ipc"
 
 const el = (id: string) => document.getElementById(id)!
 const button = (id: string) => el(id) as HTMLButtonElement
-const sessions = new Map<string, string>()
+type Snapshot = { title: string; model: string; busy: boolean; owners: string[]; lastAnswerId: string }
+type Session = { title: string; busy: boolean; owners: string[]; lastAnswerId?: string; unread: boolean }
+const sessions = new Map<string, Session>()
 let recent: string[] = []
-let unnamed = 0
 const menu = el("menu") as HTMLDialogElement
 let current = ""
 const frame = document.querySelector("iframe")!
@@ -82,16 +83,18 @@ function saveChoice(id: string, value: string) {
     }
   })
 }
-type Update = { pages: Page[]; busy: boolean; title: string | null; session: string; resume: string[]; errors: string[]; refresh: boolean }
+type Update = Snapshot & { pages: Page[]; session: string; resume: string[]; errors: string[]; refresh: boolean }
 type Failure = { error: string; retry: boolean; delay: number }
 const stopButton = button("stop")
 function workingState(active: boolean) {
+  const session = sessions.get(current)
+  if (session) session.busy = active
   stopButton.hidden = !active
   button("switcher").setAttribute("aria-busy", String(active))
   el("sessions").querySelector('[aria-current="true"]')?.setAttribute("aria-busy", String(active))
   const edit = el("sessions").querySelector<HTMLButtonElement>(".active .edit-session")
   if (edit) edit.disabled = active
-  el("sessionPicker").inert = !!editing && editing === current && active
+  el("sessionPicker").inert = !!sessions.get(editing)?.busy
 }
 let reading = false
 let dirty = false
@@ -170,37 +173,92 @@ async function enableMic() {
   }
 }
 
-type Summary = { id: string; title: string; model: string } | { id: string; error: string }
-const loading = new Set<string>()
+type Summary = ({ id: string } & Snapshot) | { id: string; error: string }
+const queued = new Set<string>()
+let refreshing = false
+let refreshTimer: number | undefined
+let fallbackTimer: number
 function missingSessions(except = "") {
-  return [...sessions.keys()].filter(id => id !== except && !choices.has(id) && !loading.has(id))
+  return [...sessions.keys()].filter(id => id !== except && !choices.has(id))
+}
+
+function updateBadge() {
+  const unread = [...sessions.values()].some(s => s.unread)
+  button("switcher").classList.toggle("unread", unread)
+  button("switcher").setAttribute("aria-description", unread ? "Unread replies" : "")
+}
+
+function applySnapshot(id: string, info: Snapshot) {
+  const session = sessions.get(id)!
+  const { title, busy, unread } = session
+  const model = choices.get(id)
+  if (info.title && info.title !== "Voxpane voice question") session.title = info.title
+  if (id === current) session.unread = false
+  else if (session.lastAnswerId !== undefined && info.lastAnswerId && session.lastAnswerId !== info.lastAnswerId) {
+    session.unread = true
+  }
+  session.lastAnswerId = info.lastAnswerId
+  session.busy = info.busy
+  session.owners = info.owners
+  if (info.model && info.model !== model && !pendingChanges) {
+    if (id === current) selectModel(info.model)
+    else choices.set(id, info.model)
+  }
+  return title !== session.title || busy !== session.busy || unread !== session.unread || model !== choices.get(id)
 }
 
 function cacheSummaries(items: Summary[]) {
+  let changed = false
   for (const info of items) {
-    if ("error" in info || !sessions.has(info.id) || choices.has(info.id)) continue
-    if (info.title) sessions.set(info.id, info.title)
-    if (info.model) choices.set(info.id, info.model)
+    if ("error" in info || !sessions.has(info.id) || info.id === current) continue
+    if (applySnapshot(info.id, info)) changed = true
   }
+  updateBadge()
+  el("sessionPicker").inert = !!sessions.get(editing)?.busy
+  if (changed && menu.open && !editing) renderSessions()
+  pollWorking()
 }
 
-// Retry failed entries on menu open and fetch overflow beyond the first batch.
-async function loadMissing() {
-  const ids = missingSessions()
-  const version = epoch
-  for (let i = 0; i < ids.length && menu.open && epoch === version; i += 64) {
-    const batch = ids.slice(i, i + 64).filter(id => sessions.has(id) && !choices.has(id) && !loading.has(id))
-    if (!batch.length) continue
-    batch.forEach(id => loading.add(id))
-    try {
-      const items = await invoke<Summary[]>("sessionStatuses", { ids: batch })
-      if (epoch === version) cacheSummaries(items)
-    } catch {
-      break
-    } finally {
-      batch.forEach(id => loading.delete(id))
-      if (menu.open && !editing) renderSessions()
+// Coalesce bursts from the event stream. Only working sessions need a fallback
+// if the completion event is lost or a child finishes before we learn its ID.
+function pollWorking() {
+  if (fallbackTimer || document.hidden || ![...sessions].some(([id, s]) => id !== current && s.busy)) return
+  fallbackTimer = setTimeout(() => {
+    fallbackTimer = 0
+    for (const [id, s] of sessions) if (s.busy && id !== current) queueStatus(id)
+  }, 4000)
+}
+
+function queueStatus(id: string) {
+  queued.add(id)
+  if (refreshing || refreshTimer !== undefined || document.hidden) return
+  refreshTimer = setTimeout(refreshStatuses, 80)
+}
+
+async function refreshStatuses() {
+  refreshTimer = undefined
+  if (refreshing || document.hidden) return
+  refreshing = true
+  try {
+    while (queued.size && !document.hidden) {
+      const batch = [...queued].slice(0, 64)
+      batch.forEach(id => queued.delete(id))
+      const ids = batch.filter(id => sessions.has(id) && id !== current)
+      if (!ids.length) continue
+      const version = epoch
+      const before = ids.map(id => choices.get(id))
+      const items = await invoke<Summary[]>("sessionStatuses", { ids })
+      if (epoch !== version) {
+        for (const id of ids) if (sessions.has(id) && id !== current) queued.add(id)
+        continue
+      }
+      cacheSummaries(items.filter((item, i) => choices.get(item.id) === before[i]))
     }
+  } catch {
+    // Keep the last known state; reconnect and menu open reconcile the list.
+  } finally {
+    refreshing = false
+    pollWorking()
   }
 }
 
@@ -209,12 +267,12 @@ function sessionOptions(item: HTMLElement, id: string, title: string) {
   const summary = item.querySelector("small")!
   edit.append(button("settings").querySelector("svg")!.cloneNode(true))
   edit.setAttribute("aria-label", `Model settings: ${title}`)
-  edit.disabled = current === id && !stopButton.hidden
+  edit.disabled = sessions.get(id)!.busy
   const known = choices.get(id)
   if (known) modelSummary(summary, models, known)
   else {
-    summary.textContent = loading.has(id) ? "Loading…" : "Model unavailable"
-    edit.disabled = loading.has(id)
+    summary.textContent = "Model unavailable"
+    edit.disabled = true
   }
   edit.onclick = () => {
     if (busy) return
@@ -257,23 +315,29 @@ menu.oncancel = e => {
 
 function renderSessions() {
   const template = el("sessionRow") as HTMLTemplateElement
-  const rows = Array.from(sessions, ([id, title]) => {
+  const rows = Array.from(sessions, ([id, session]) => {
+    const title = session.title
+    const label = title || choices.get(id) || id
     const item = template.content.firstElementChild!.cloneNode(true) as HTMLElement
     item.classList.toggle("active", current === id)
     const row = item.querySelector<HTMLButtonElement>(".open-session")!
     row.querySelector("span")!.textContent = title
-    row.setAttribute("aria-label", title)
-    sessionOptions(item, id, title)
+    row.setAttribute("aria-label", label)
+    row.classList.toggle("unread", session.unread)
+    if (session.unread) row.setAttribute("aria-description", "Unread reply")
+    sessionOptions(item, id, label)
     row.setAttribute("aria-current", String(current === id))
-    if (current === id) row.setAttribute("aria-busy", String(!stopButton.hidden))
+    row.setAttribute("aria-busy", String(session.busy))
     row.onclick = () => {
       menu.close()
       if (current !== id) void switchTo(id)
     }
     const close = item.querySelector<HTMLButtonElement>(".close-session")!
-    close.setAttribute("aria-label", `Close conversation: ${title}`)
+    close.setAttribute("aria-label", `Close conversation: ${label}`)
     close.onclick = async () => {
       sessions.delete(id)
+      queued.delete(id)
+      updateBadge()
       choices.delete(id)
       recent = recent.filter(s => s !== id)
       renderSessions()
@@ -289,7 +353,7 @@ function renderSessions() {
 }
 button("switcher").onclick = () => {
   menu.showModal()
-  void loadMissing()
+  for (const id of missingSessions()) queueStatus(id)
   renderSessions()
 }
 menu.onclick = e => {
@@ -328,16 +392,18 @@ async function reset(forget: boolean) {
   lock(true)
   try {
     await invoke(forget ? "forget" : "new")
-    clearPages()
     current = ""
+    clearPages()
     selectModel(defaultModel)
     if (forget) {
       sessions.clear()
       choices.clear()
       recent = []
-      unnamed = 0
+      queued.clear()
+      updateBadge()
       ready = false
     }
+    pollWorking()
     screen(forget ? "pairing" : "conversation")
   } catch (e) { status(String(e)) }
   finally { lock(false) }
@@ -434,14 +500,17 @@ async function show(i: number) {
   el("position").textContent = `${i + 1}/${pages.length}`
 }
 
-function remember(id: string, title?: string | null) {
-  const previous = sessions.get(id)
-  sessions.set(id, title || previous || `Conversation ${++unnamed}`)
+function remember(id: string, info?: Snapshot) {
+  let changed = !sessions.has(id)
+  if (changed) {
+    sessions.set(id, { title: "", busy: false, owners: [], unread: false, lastAnswerId: id === current ? "" : undefined })
+  }
+  if (info && applySnapshot(id, info)) changed = true
   if (id === current) {
-    el("title").textContent = sessions.get(id)!
+    el("title").textContent = sessions.get(id)!.title
     if (recent[0] !== id) recent = [id, ...recent.filter(s => s !== id)]
   }
-  if (menu.open && previous !== sessions.get(id)) renderSessions()
+  if (changed && menu.open && !editing) renderSessions()
 }
 
 async function resume(id: string) {
@@ -449,12 +518,12 @@ async function resume(id: string) {
   retry.hidden = true
   try {
     const ids = missingSessions(id).slice(0, 63)
-    const history = await invoke<{title: string; pages: Page[]; model: string; busy: boolean; summaries: Summary[]}>("resume", { id, ids })
-    cacheSummaries(history.summaries)
+    const history = await invoke<Snapshot & {pages: Page[]; summaries: Summary[]}>("resume", { id, ids })
     current = id
     clearPages()
     selectModel(history.model || defaultModel)
-    remember(id, history.title)
+    remember(id, history)
+    cacheSummaries(history.summaries)
     pages.push(...history.pages)
     if (pages.length) await show(pages.length - 1)
     status(ready ? "Hold to talk" : "Tap to enable the microphone")
@@ -485,8 +554,16 @@ function schedule(delay = 0) {
     void updates()
   }, delay)
 }
-window.addEventListener("voice-refresh", () => schedule())
-document.addEventListener("visibilitychange", () => { if (!document.hidden) schedule() })
+function refreshChanged(changed?: string) {
+  if (document.hidden) return
+  for (const [id, session] of sessions) {
+    if (changed && id !== changed && !session.owners.includes(changed)) continue
+    if (id === current) schedule()
+    else queueStatus(id)
+  }
+}
+window.addEventListener("voice-refresh", e => refreshChanged((e as CustomEvent<string>).detail))
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshChanged() })
 
 async function updates() {
   if (!current || reading || busy || document.hidden) return
@@ -507,7 +584,7 @@ async function updates() {
     }
     deferred = undefined
     retry.hidden = true
-    remember(current, update.title)
+    remember(current, update)
     if (update.pages.length) {
       pages.push(...update.pages)
       void show(pages.length - 1)

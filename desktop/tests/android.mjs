@@ -35,6 +35,7 @@ try {
     window.calls = []
     window.busy = true
     window.responses = []
+    window.background = {}
     window.__TAURI_INTERNALS__ = {
       async invoke(_, { op, input }) {
         window.calls.push(op)
@@ -47,7 +48,8 @@ try {
         ], settings: await window.preferences(op, input) }
         if (op === "sessionStatuses") {
           window.retried = input.ids
-          return input.ids.map(id => ({ id, title: id, model: "voice/a" }))
+          return input.ids.map(id => ({ id, title: id, model: "voice/a", owners: [], busy: false,
+            lastAnswerId: "msg_old", ...window.background[id] }))
         }
         if (op === "sessionModel") {
           if (window.rejectSave) throw Error("Server unavailable")
@@ -66,14 +68,16 @@ try {
         }
         if (op === "resume") {
           window.resumed = input
-          return { title: input.id === "ses_a" ? "Back again" : "Other",
-            summaries: input.ids.map(id => id === "ses_c" ? { id, title: "Third", model: "voice/b#low" } : { id, error: "Unavailable" }),
+          return { title: input.id === "ses_a" ? "Back again" : "Other", owners: [], lastAnswerId: "msg_old",
+            summaries: input.ids.map(id => id === "ses_c" ? { id, title: "Third", model: "voice/b#low",
+              owners: ["ses_child"], busy: true, lastAnswerId: "msg_old" } : { id, error: "Unavailable" }),
             model: window.lastChange?.id === input.id ? window.lastChange.model : "voice/a",
             pages: [{ html: "Session restored" }], busy: false }
         }
         if (op === "stop") window.busy = false
         if (op === "updates") return window.responses.shift() ?? {
-          session: "ses_a", busy: window.busy, pages: [], resume: [], errors: [],
+          session: window.resumed?.id || "ses_a", busy: window.busy, pages: [], resume: [], errors: [],
+          title: "Voxpane voice question", owners: [], lastAnswerId: "msg_old",
         }
       },
     }
@@ -140,7 +144,7 @@ try {
   await page.evaluate(() => {
     window.responses.push(
       { error: "Offline", retry: true, delay: 200 },
-      { session: "ses_a", busy: false, pages: [{ html: 'First answer<img src="inline.svg">' }, {
+      { session: "ses_a", busy: false, title: "Voice dashboard", lastAnswerId: "msg_old", owners: [], pages: [{ html: 'First answer<img src="inline.svg">' }, {
         source: "sub/page.html",
         html: `<link rel="stylesheet" href="css/theme.css"><b>Background result</b>
           <img src="preview.svg"><input type="range" style="width:90%"><a href="../file.apk">Download</a>`,
@@ -206,20 +210,39 @@ try {
   await page.tap("#switcher")
   await page.tap("#new")
   await page.tap("#switcher")
-  await page.getByRole("button", { name: "Conversation 1", exact: true }).tap()
+  await page.getByRole("button", { name: "Voice dashboard", exact: true }).tap()
   await page.frameLocator("iframe").getByText("Session restored").waitFor()
   assert.equal(await subtitle.textContent(), "A")
   await page.evaluate(() => {
-    window.responses.push({ session: "ses_a", busy: false, pages: [], resume: ["ses_b", "ses_c", "ses_d", "ses_e"], errors: [] })
+    window.responses.push({ session: "ses_a", busy: false, owners: [], lastAnswerId: "msg_old", pages: [], resume: ["ses_b", "ses_c", "ses_d", "ses_e"], errors: [] })
     window.dispatchEvent(new Event("voice-refresh"))
   })
   await page.getByText("Other", { exact: true }).waitFor()
   assert.deepEqual(await page.evaluate(() => window.resumed), {id: "ses_b", ids: ["ses_c", "ses_d", "ses_e"]})
   await page.tap("#switcher")
+  await page.waitForFunction(() => window.retried)
   assert.deepEqual(await page.evaluate(() => window.retried), ["ses_d", "ses_e"])
   for (const id of ["ses_d", "ses_e"]) await page.getByRole("button", { name: `Close conversation: ${id}` }).tap()
   const third = page.locator(".session-row").filter({hasText: "Third"})
   await third.getByText("Low").waitFor()
+  assert.ok(await third.locator(".edit-session").isDisabled())
+  await third.locator("[aria-busy=true]").waitFor()
+  assert.doesNotMatch(await page.locator("#sessions").innerText(), /Conversation \d|Voxpane voice question/)
+  await page.evaluate(() => {
+    window.background.ses_c = { title: "Renamed", model: "voice/b#max" }
+    for (const detail of ["ses_child", "ses_child", "ses_unrelated"])
+      window.dispatchEvent(new CustomEvent("voice-refresh", { detail }))
+  })
+  const renamed = page.locator(".session-row").filter({hasText: "Renamed"})
+  await renamed.getByText("Max").waitFor()
+  assert.deepEqual(await page.evaluate(() => window.retried), ["ses_c"])
+  assert.equal(await page.locator("#switcher.unread").count(), 0)
+  await page.evaluate(() => {
+    window.background.ses_c.lastAnswerId = "msg_new"
+    window.dispatchEvent(new CustomEvent("voice-refresh", { detail: "ses_c" }))
+  })
+  await renamed.locator(".unread[aria-busy=false]").waitFor()
+  await page.locator("#switcher.unread").waitFor()
   const active = page.locator(".session-row.active")
   await active.locator(".edit-session").tap()
   await checkLayout(picker)
@@ -259,10 +282,17 @@ try {
   assert.equal(await subtitle.textContent(), "B · max")
   assert.ok(await radio(defaults,"high").isChecked())
   assert.equal(await page.evaluate(() => calls.filter(c => c === "saveModel").length), 1)
-  assert.equal(await page.evaluate(() => calls.filter(c => c === "sessionStatuses").length), 1)
-  await page.getByRole("button", { name: "Close conversation: Third" }).tap()
+  assert.equal(await page.evaluate(() => calls.filter(c => c === "sessionStatuses").length), 3)
+  await page.getByRole("button", { name: "Close conversation: Renamed" }).tap()
+  assert.equal(await page.locator("#switcher.unread").count(), 0)
+  await page.evaluate(() => {
+    window.background.ses_a = { title: "Back again", lastAnswerId: "msg_background", model: "voice/a#high" }
+    window.dispatchEvent(new CustomEvent("voice-refresh", { detail: "ses_a" }))
+  })
+  await other.locator(".unread").waitFor()
   await page.getByRole("button", { name: "Close conversation: Other" }).tap()
   await page.locator("#title").getByText("Back again", { exact: true }).waitFor()
+  assert.equal(await page.locator("#switcher.unread").count(), 0)
   assert.equal(await subtitle.textContent(), "A · high")
   await page.tap("#switcher")
   await page.getByRole("button", { name: "Close conversation: Back again" }).tap()
