@@ -6,3 +6,5 @@ core.[0-9]*
 /desktop/target/
 /desktop/gen/
 /desktop/ui/dist/
+/auth/**/bin/
+/auth/**/obj/
