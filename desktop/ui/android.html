@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Voxpane</title>
+  <link rel="stylesheet" href="android.css">
+  <script defer src="dist/android.js"></script>
+</head>
+<body>
+  <header><img src="icon.png" alt="">Voxpane<button id="settings">Connection</button></header>
+  <main>
+    <section id="pairing" hidden>
+      <h1>Connect to OpenCode</h1>
+      <p>Run <code>opencode pair</code> on your server and paste its one-time HTTPS link.</p>
+      <form>
+        <input aria-label="Pairing link" type="password" placeholder="https://…/auth/connect/…" autocomplete="off" required>
+        <label><input id="remember" type="checkbox" checked> Remember on this device</label>
+        <button id="connect">Connect</button>
+      </form>
+    </section>
+    <section id="preferences" hidden>
+      <h1>Connection</h1>
+      <p id="host"></p>
+      <label>Voice model<select id="model"></select></label>
+      <button id="done">Done</button>
+      <button id="forget">Forget connection</button>
+    </section>
+    <section id="conversation" hidden>
+      <select id="sessions" aria-label="Open conversations" hidden></select>
+      <h1 id="title"></h1>
+      <iframe hidden title="Answer" sandbox="allow-same-origin" referrerpolicy="no-referrer"></iframe>
+      <nav hidden><button id="prev" aria-label="Previous answer">‹</button><span id="position"></span><button id="next" aria-label="Next answer">›</button><button id="new">New conversation</button></nav>
+      <button id="talk" aria-label="Hold to talk">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M9 22h6"/></svg>
+      </button>
+    </section>
+  </main>
+  <footer role="status">Connecting…</footer>
+  <button id="retry" hidden>Retry</button>
+</body>
+</html>

@@ -4,27 +4,40 @@ version = "0.4.1"
 edition = "2021"
 publish = false
 
+[lib]
+name = "voxpane_lib"
+crate-type = ["cdylib", "rlib"]
+path = "src/android.rs"
+
 [build-dependencies]
-tauri-build = "2"
+tauri-build = { version = "2", features = [] }
 
 [dependencies]
 anyhow = "1"
 base64 = "0.22"
+hound = "3"
+regex = "1"
+ring = "0.17"
+zeroize = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2.13.1", features = [] }
+tokio = { version = "1", features = ["time", "sync", "macros"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots"] }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
 cpal = "0.16"
 dirs = "7"
 semver = "1"
 eventsource-stream = "0.2"
 futures-util = "0.3"
-hound = "3"
 interprocess = "2.4.11"
 open = { version = "5", features = ["shellexecute-on-windows"] }
-regex = "1"
-ring = "0.17"
-zeroize = "1"
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls-native-roots"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots"] }
 tauri = { version = "2.13.1", features = ["tray-icon", "unstable"] }
 tauri-plugin-autostart = "2"
 tauri-plugin-global-shortcut = "2"

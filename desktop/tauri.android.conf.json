@@ -1,0 +1,9 @@
+{
+  "identifier": "de.farsightcda.voxpane",
+  "app": {
+    "windows": [{ "label": "main", "url": "android.html", "useHttpsScheme": true }],
+    "security": {
+      "csp": "default-src 'none'; script-src 'self'; connect-src ipc: http://ipc.localhost https://ipc.localhost; style-src 'self' 'unsafe-inline'; frame-src 'self' about:; img-src 'self' data:; font-src data:; base-uri 'none'; form-action 'none'"
+    }
+  }
+}

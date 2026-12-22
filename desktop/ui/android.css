@@ -1,0 +1,35 @@
+:root { color-scheme: dark; font: 16px system-ui; background: #101218; color: #f4f6ff }
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+body { margin: 0; height: 100dvh; display: flex; flex-direction: column;
+  padding: max(32px, env(safe-area-inset-top)) 18px max(28px, env(safe-area-inset-bottom)) }
+header, nav { display: flex; align-items: center; gap: 10px }
+header { font-weight: 650; font-size: 19px }
+header img { width: 32px }
+button, input, select { font: inherit; color: inherit; background: #222634; border: 0;
+  border-radius: 14px; padding: 12px; min-height: 46px; max-width: 100% }
+button { font-weight: 550; touch-action: manipulation }
+button:disabled { opacity: .48 }
+header button, #new { margin-left: auto; font-size: 14px }
+main { flex: 1; min-height: 0; overflow: auto }
+section { max-width: 640px; margin: 10vh auto 0 }
+h1 { font-size: 24px; overflow-wrap: anywhere }
+p, footer, label { color: #bec4d7; line-height: 1.5; overflow-wrap: anywhere }
+form, #preferences { display: grid; gap: 16px }
+input[type=checkbox] { vertical-align: middle; min-height: 0; width: 18px; height: 18px }
+input[type=password], select { width: 100%; margin-top: 6px }
+#connect, #done, #talk { background: #a4eff0; color: #07252d }
+#forget { color: #ffb1b1 }
+#conversation { height: 100%; margin: auto; display: flex; flex-direction: column; gap: 10px }
+#title { font-size: 18px; margin: 12px 0 0 }
+#title:empty { flex: 1 }
+iframe { border: none; flex: 1; min-height: 100px; width: 100%; background: #191c23; border-radius: 16px }
+#sessions { flex: none; width: 100% }
+#sessions:not([hidden]) + #title:not(:empty) { display: none }
+#talk.starting { background: #e6c470 }
+nav { font-size: 14px }
+#talk { flex: none; width: 86px; height: 86px; margin: auto auto 12px; border-radius: 50%;
+  touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none }
+#talk svg { width: 38px; pointer-events: none }
+#talk.live { background: #ff8585; box-shadow: 0 0 0 8px #ff858526 }
+footer { text-align: center; min-height: 26px; font-size: 14px }

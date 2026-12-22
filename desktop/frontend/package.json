@@ -2,7 +2,7 @@
   "private": true,
   "scripts": {
     "check": "tsc --noEmit",
-    "build": "npm run check && esbuild src/app.ts src/recording.ts src/content.ts --bundle --minify --loader:.css=text --target=es2020 --outdir=../ui/dist"
+    "build": "npm run check && esbuild src/app.ts src/recording.ts src/content.ts src/android.ts --bundle --minify --loader:.css=text --target=es2020 --outdir=../ui/dist"
   },
   "devDependencies": {
     "esbuild": "0.28.2",

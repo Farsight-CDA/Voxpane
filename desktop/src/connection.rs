@@ -119,56 +119,9 @@ pub fn select(app: &AppHandle, id: String) {
     });
 }
 
-fn pairing_url(text: &str) -> Result<Url> {
-    let url = Url::parse(text.trim()).context("Paste an OpenCode pairing link")?;
-    ensure!(
-        url.scheme() == "https"
-            && url.username().is_empty()
-            && url.password().is_none()
-            && url.query().is_none()
-            && url.fragment().is_none()
-            && url
-                .path()
-                .strip_prefix("/auth/connect/")
-                .is_some_and(|code| !code.is_empty()
-                    && code
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))),
-        "Expected an HTTPS OpenCode pairing link"
-    );
-    Ok(url)
-}
-
-async fn redeem(link: &str) -> Result<(String, Zeroizing<String>)> {
-    let url = pairing_url(link)?;
-    let server = url.origin().ascii_serialization();
-    let client = reqwest::Client::builder()
-        .https_only(true)
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(20))
-        .build()?;
-    // Drop HTTP errors containing the one-time URL before reporting to the UI.
-    let response = client
-        .get(url)
-        .header("Accept", "application/json")
-        .send()
-        .await
-        .map_err(|_| anyhow::anyhow!("Could not reach the pairing server"))?;
-    ensure!(
-        response.status().is_success(),
-        "Pairing failed. Generate a fresh link."
-    );
-    #[derive(serde::Deserialize)]
-    struct Pair {
-        token: String,
-    }
-    let pair = response
-        .json::<Pair>()
-        .await
-        .map_err(|_| anyhow::anyhow!("Invalid pairing response"))?;
-    ensure!(!pair.token.is_empty(), "Missing session token");
-    Ok((server, Zeroizing::new(pair.token)))
-}
+#[cfg(test)]
+use crate::client::pairing_url;
+use crate::client::redeem;
 
 #[derive(Deserialize)]
 struct Registration {
