@@ -170,30 +170,51 @@ async function enableMic() {
   }
 }
 
+type Summary = { id: string; title: string; model: string } | { id: string; error: string }
+const loading = new Set<string>()
+function missingSessions(except = "") {
+  return [...sessions.keys()].filter(id => id !== except && !choices.has(id) && !loading.has(id))
+}
+
+function cacheSummaries(items: Summary[]) {
+  for (const info of items) {
+    if ("error" in info || !sessions.has(info.id) || choices.has(info.id)) continue
+    if (info.title) sessions.set(info.id, info.title)
+    if (info.model) choices.set(info.id, info.model)
+  }
+}
+
+// Retry failed entries on menu open and fetch overflow beyond the first batch.
+async function loadMissing() {
+  const ids = missingSessions()
+  const version = epoch
+  for (let i = 0; i < ids.length && menu.open && epoch === version; i += 64) {
+    const batch = ids.slice(i, i + 64).filter(id => sessions.has(id) && !choices.has(id) && !loading.has(id))
+    if (!batch.length) continue
+    batch.forEach(id => loading.add(id))
+    try {
+      const items = await invoke<Summary[]>("sessionStatuses", { ids: batch })
+      if (epoch === version) cacheSummaries(items)
+    } catch {
+      break
+    } finally {
+      batch.forEach(id => loading.delete(id))
+      if (menu.open && !editing) renderSessions()
+    }
+  }
+}
+
 function sessionOptions(item: HTMLElement, id: string, title: string) {
   const edit = item.querySelector<HTMLButtonElement>(".edit-session")!
   const summary = item.querySelector("small")!
   edit.append(button("settings").querySelector("svg")!.cloneNode(true))
   edit.setAttribute("aria-label", `Model settings: ${title}`)
   edit.disabled = current === id && !stopButton.hidden
-  const display = (value: string) => {
-    choices.set(id, value)
-    modelSummary(summary, models, value)
-    if (current === id) selectModel(value)
-  }
   const known = choices.get(id)
   if (known) modelSummary(summary, models, known)
   else {
-    summary.textContent = "Loading…"
-    edit.disabled = true
-    void invoke<{model: string}>("sessionInfo", { id }).then(info => {
-      if (!item.isConnected || choices.has(id)) return
-      display(info.model)
-      edit.disabled = false
-    }).catch(() => {
-      summary.textContent = "Model unavailable"
-      edit.disabled = false
-    })
+    summary.textContent = loading.has(id) ? "Loading…" : "Model unavailable"
+    edit.disabled = loading.has(id)
   }
   edit.onclick = () => {
     if (busy) return
@@ -267,8 +288,9 @@ function renderSessions() {
   el("sessions").replaceChildren(...rows.reverse())
 }
 button("switcher").onclick = () => {
-  renderSessions()
   menu.showModal()
+  void loadMissing()
+  renderSessions()
 }
 menu.onclick = e => {
   if (!pendingChanges && e.target === menu && e.clientY < menu.getBoundingClientRect().top) menu.close()
@@ -426,7 +448,9 @@ async function resume(id: string) {
   status("Opening conversation…")
   retry.hidden = true
   try {
-    const history = await invoke<{title: string; pages: Page[]; model: string; busy: boolean}>("resume", { id })
+    const ids = missingSessions(id).slice(0, 63)
+    const history = await invoke<{title: string; pages: Page[]; model: string; busy: boolean; summaries: Summary[]}>("resume", { id, ids })
+    cacheSummaries(history.summaries)
     current = id
     clearPages()
     selectModel(history.model || defaultModel)

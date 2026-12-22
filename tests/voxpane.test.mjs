@@ -11,7 +11,8 @@ mock.module("@opencode/plugin", () => ({
 mock.module("@opencode/plugin/rpc", () => ({ Rpc: { define: identity } }))
 const listMessages = mock()
 mock.module("@opencode/client/service", () => ({ Service: { discover: async () => ({ url: "local" }), headers: () => ({}) } }))
-mock.module("@opencode/client", () => ({ OpenCode: { make: () => ({ message: { list: listMessages } }) } }))
+const service = { message: { list: listMessages } }
+mock.module("@opencode/client", () => ({ OpenCode: { make: () => service } }))
 
 const data = await mkdtemp(join(tmpdir(), "voxpane-data-"))
 afterAll(() => rm(data, { recursive: true, force: true }))
@@ -29,6 +30,38 @@ const { readUpdate } = await import("../plugin/voxpane/voice.ts")
 if (original === undefined) delete process.env.XDG_DATA_HOME
 else process.env.XDG_DATA_HOME = original
 const context = { signal: new AbortController().signal }
+
+test("voice_update mixes status, history and isolated errors in request order", async () => {
+  const { handlers, dispose } = await location()
+  const model = { providerID: "test", id: "audio", variant: "high" }
+  service.session = {
+    get: async ({ sessionID }) => ({ ...voiceInfo(sessionID), model, title: sessionID, time: {} }),
+    inbox: { list: async () => [] },
+  }
+  service.experimental = { job: { list: async () => [] } }
+  listMessages.mockResolvedValue({ data: [
+    { type: "idle", id: "msg_done", outcome: "succeeded", time: { created: 2000 } },
+    { type: "assistant", id: "msg_answer", model, content: [{ type: "text", text: "Hello" }], time: { created: 1000 } },
+    { type: "user", metadata: { voxpane: true }, time: { created: 0 } },
+  ], cursor: {} })
+  try {
+    const { sessions } = await handlers.voice_update({ sessions: [
+      { id: "ses_a" }, { id: "ses_b", after: "missing" }, { id: "ses_c", after: "" },
+      { id: "ses_d", after: "msg_done" }, { id: "ses_e" },
+    ] }, context)
+    expect(sessions[0]).toEqual({ id: "ses_a", title: "ses_a", model: "test/audio#high",
+      busy: false, owners: [], lastAnswerId: "msg_answer" })
+    expect(sessions[1]).toEqual({ id: "ses_b", error: "Conversation checkpoint missing." })
+    expect(sessions[2]).toMatchObject({ id: "ses_c", after: "msg_done", answers: [{ text: "Hello" }] })
+    expect(sessions[3]).toMatchObject({ id: "ses_d", answers: [], lastAnswerId: "msg_answer" })
+    expect(sessions[4].id).toBe("ses_e")
+  } finally {
+    dispose()
+    listMessages.mockReset()
+    delete service.session
+    delete service.experimental
+  }
+})
 
 test("voice updates pair completed pages with job activity across idle boundaries", async () => {
   const sessionID = "ses_test"
@@ -90,6 +123,10 @@ test("voice updates pair completed pages with job activity across idle boundarie
   answer("unrelated")
   idle()
   expect((await update(final.after)).answers).toEqual([])
+  add("user", { metadata: { voxpane: true } })
+  answer("failed")
+  add("idle", { outcome: "failed" })
+  expect((await readUpdate(client, sessionID, undefined, context.signal)).lastAnswerId).toBe(final.answers[1].id)
   await expect(update("missing")).rejects.toThrow("checkpoint")
 })
 
@@ -129,8 +166,7 @@ test("idle publishes immutable voice artifacts and confines reads to the request
     expect((await read("index.html")).toString()).toBe("first")
     expect((await read("index.html", "msg_b")).toString()).toBe("second")
     expect(await read("assets/image.png")).toEqual(Buffer.from([0, 255, 1]))
-    const { files } = await handlers.artifact_manifest(snapshot)
-    expect(files.map(f => f.path)).toEqual(["assets/image.png", "index.html", "notes.txt"])
+    expect(handlers.artifact_manifest).toBeUndefined()
     expect((await read("notes.txt")).toString()).toBe("also published")
     await expect(read("../private.txt")).rejects.toThrow()
     await expect(read("private.txt")).rejects.toThrow()
@@ -325,14 +361,14 @@ test("history only exposes completed Voxpane sessions and checks every page", as
     : { data: [{ ...item("manual"), metadata: undefined }, item("voice"), { ...item("fork"), fork: {} }, { ...item("busy"), time: { busy: 55, idle: 42 } }], cursor: { next: "page2" } })
   const { handlers, tools, dispose } = await location({}, { list })
   try {
-    const history = await handlers.history({}, context)
+    expect(handlers.history).toBeUndefined()
+    const result = await tools.voice_history.execute({}, { ...context, sessionID: "voice" })
+    const history = JSON.parse(result.content)
     expect(history).toEqual({ sessions: ["voice", "ses_other"].map(id => ({
       id, title: `Title ${id}`, updated: "1970-01-01T00:00:01.000Z",
     })) })
     expect(list).toHaveBeenCalledWith({ parentID: null, order: "desc" }, context)
     expect(list).toHaveBeenCalledWith({ cursor: "page2" }, context)
-    const result = await tools.voice_history.execute({}, { ...context, sessionID: "voice" })
-    expect(JSON.parse(result.content)).toEqual(history)
   } finally {
     dispose()
   }

@@ -191,7 +191,7 @@ export async function registerVoice(ctx: Plugin.Context) {
   })
 }
 
-export async function voiceHistory(ctx: Plugin.Context, signal: AbortSignal) {
+async function voiceHistory(ctx: Plugin.Context, signal: AbortSignal) {
   const sessions: { id: string, title: string, updated: string }[] = []
   let cursor: string | undefined
   do {
@@ -215,11 +215,28 @@ async function serviceClient() {
   return OpenCode.make({ baseUrl: endpoint.url, headers: Service.headers(endpoint) })
 }
 
-export async function voiceUpdate(sessionID: string, after: string, signal: AbortSignal) {
-  return readUpdate(await serviceClient(), sessionID, after, signal)
+export interface UpdateRequest { id: string; after?: string }
+
+export async function voiceUpdate(requests: UpdateRequest[], signal: AbortSignal) {
+  const client = await serviceClient()
+  async function read({ id, after }: UpdateRequest) {
+    signal.throwIfAborted()
+    try {
+      return { id, ...await readUpdate(client, id, after, signal) }
+    } catch (error) {
+      signal.throwIfAborted()
+      return { id, error: error instanceof Error && error.message || "Session unavailable." }
+    }
+  }
+  // Bound concurrent history scans while preserving request order.
+  const sessions = []
+  for (let i = 0; i < requests.length; i += 4) {
+    sessions.push(...await Promise.all(requests.slice(i, i + 4).map(read)))
+  }
+  return { sessions }
 }
 
-export async function readUpdate(client: OpenCodeClient, sessionID: string, after: string, signal: AbortSignal) {
+export async function readUpdate(client: OpenCodeClient, sessionID: string, after: string | undefined, signal: AbortSignal) {
   let info = await client.session.get({ sessionID }, { signal })
   if (!isVoice(info)) throw new Error("Expected a Voxpane conversation.")
   // An execution can finish during pagination. Never pair its old busy flag
@@ -234,36 +251,46 @@ export async function readUpdate(client: OpenCodeClient, sessionID: string, afte
     if (info.time.idle === current.time.idle && info.time.busy === current.time.busy) {
       const busy = (current.time.busy ?? 0) > (current.time.idle ?? 0) || owners.length > 0
         || inbox.some(item => item.type === "user")
-      return { ...result, busy, owners }
+      const m = current.model
+      const model = m ? `${m.providerID}/${m.id}${m.variant ? "#" + m.variant : ""}` : ""
+      return { ...result, title: current.title ?? "", model, busy, owners }
     }
     info = current
   }
 }
 
-async function completed(client: OpenCodeClient, sessionID: string, after: string, signal: AbortSignal) {
+async function completed(client: OpenCodeClient, sessionID: string, after: string | undefined, signal: AbortSignal) {
   const messages: SessionMessageInfo[] = []
   let cursor: string | undefined
-  let found = !after
-  let voice = false
-  // Look back to the last real user before the checkpoint. A synthetic
-  // background result can start another execution without a new recording.
+  let collecting = after !== undefined
+  let voice: boolean | undefined
+  let succeeded = false
+  let candidate = ""
+  let lastAnswerId = ""
+  // Scan newest first. Even a status-only read needs the user marker behind
+  // the latest successful answer, which may follow several synthetic turns.
   scan: do {
     const page = await client.message.list({ sessionID, limit: 12, ...(cursor ? { cursor } : { order: "desc" }) }, { signal })
     for (const message of page.data) {
-      if (after && message.id === after) {
-        found = true
-        if (!messages.some(m => m.type === "idle")) break scan
+      if (message.id === after) collecting = false
+      if (collecting) messages.push(message)
+      if (message.type === "idle") succeeded = message.outcome === "succeeded"
+      if (succeeded && !candidate && message.type === "assistant"
+        && message.content.some(p => p.type === "text" && p.text.trim())) {
+        candidate = message.id
       }
-      if (after && found) {
-        if (message.type === "user") {
-          voice = message.metadata?.voxpane === true
-          break scan
-        }
-      } else messages.push(message)
+      if (message.type !== "user") continue
+      const marked = message.metadata?.voxpane === true
+      if (marked && candidate && !lastAnswerId) lastAnswerId = candidate
+      if (!collecting) voice ??= marked
+      if (!collecting && lastAnswerId) break scan
+      candidate = ""
+      succeeded = false
     }
     cursor = page.cursor.next ?? undefined
   } while (cursor)
-  if (!found) throw new Error("Conversation checkpoint missing.")
+  if (after && collecting) throw new Error("Conversation checkpoint missing.")
+  if (after === undefined) return { lastAnswerId }
 
   const answers = []
   let last: { id: string, text: string, model: string } | undefined
@@ -286,7 +313,7 @@ async function completed(client: OpenCodeClient, sessionID: string, after: strin
       start = last = undefined
     }
   }
-  return { after, answers }
+  return { after, answers, lastAnswerId }
 }
 
 const modelPattern = /^([^/#\s]+)\/([^#\s]+)(?:#([^#\s]+))?$/

@@ -98,8 +98,6 @@ class API(BaseHTTPRequestHandler):
             assert self.path == f"/api/session/{session}/model"
             model_choices.put(data["model"])
             self.reply()
-        elif op == "history":
-            self.reply(output={"sessions": []})
         elif op == "scratch":
             self.reply(directory="/test")
         elif op == "create_session":
@@ -124,8 +122,8 @@ class API(BaseHTTPRequestHandler):
             turns.append(result)
             self.reply(data={"id": f"msg_u{n}"})
         elif op == "voice_update":
-            request = data["input"]
-            if request["sessionID"] == "ses_previous":
+            request, = data["input"]["sessions"]
+            if request["id"] == "ses_previous":
                 items = ["<view><div style='height:80px;background:#ae4099'>Yesterday</div></view>"]
                 busy = False
             else:
@@ -140,7 +138,9 @@ class API(BaseHTTPRequestHandler):
                                     "<a download href='missing.json'><div style='height:40px;background:#aa8855'>Download</div></a></view>")
             answers = [dict(id=f"msg_a{i}", text=text, model=model, seconds=1)
                        for i, text in enumerate(items) if i >= int(request["after"] or 0)]
-            self.reply(output=dict(after=str(len(items)), busy=busy, answers=answers, owners=[]))
+            self.reply(output={"sessions": [dict(id=request["id"], title="Demo", model=model,
+                lastAnswerId=f"msg_a{len(items)-1}" if items else "",
+                after=str(len(items)), busy=busy, answers=answers, owners=[])]})
         elif op == "acknowledge":
             assert data["input"]["accepted"]
             self.reply(output={"ok":True})

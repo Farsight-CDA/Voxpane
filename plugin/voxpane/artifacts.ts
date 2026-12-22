@@ -82,15 +82,6 @@ export function createSnapshot(snapshot: Snapshot, workspace: string, entry?: st
   return write
 }
 
-export async function manifest(snapshot: Snapshot) {
-  const listing = await git(["ls-tree", "-r", reference(snapshot)])
-  return listing.toString().trimEnd().split("\n").map(line => {
-    const [mode, type, oid, path] = line.split(/\s+/)
-    if (mode !== "100644" || type !== "blob") throw Error("Invalid artifact tree")
-    return { path, oid }
-  })
-}
-
 export async function resource(snapshot: Snapshot & { path: string }) {
   validate(snapshot.path)
   const data = await git(["cat-file", "blob", `${reference(snapshot)}:${snapshot.path}`])

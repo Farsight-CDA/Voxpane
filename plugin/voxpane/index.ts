@@ -1,9 +1,9 @@
 import { Plugin, Skill } from "@opencode/plugin"
 import { Rpc } from "@opencode/plugin/rpc"
-import { manifest, resource, type Snapshot } from "./artifacts.ts"
+import { resource, type Snapshot } from "./artifacts.ts"
 import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
-import { cardDesign, createSession, listModels, maxCardBytes, registerVoice, voiceHistory, voiceUpdate } from "./voice.ts"
+import { cardDesign, createSession, listModels, maxCardBytes, registerVoice, voiceUpdate, type UpdateRequest } from "./voice.ts"
 
 const path = fileURLToPath(new URL("./SKILL.md", import.meta.url))
 const helper = fileURLToPath(new URL("./show-card.mjs", import.meta.url))
@@ -21,23 +21,26 @@ const text = { type: "string", minLength: 1 } as const
 const string = { type: "string" } as const
 const snapshot = { sessionId: text, messageId: text }
 const modelInfo = object({ id: text, name: text, variants: { type: "array", items: text } })
+const status = { id: text, title: string, model: string, lastAnswerId: string,
+  busy: { type: "boolean" }, owners: { type: "array", items: text } }
+const update = object({
+  ...status, after: string,
+  answers: { type: "array", items: object({ id: text, text: string, model: string, seconds: { type: "number" } }) },
+})
 const rpc = Rpc.define({
   id: "voxpane",
   methods: {
     voice_update: {
-      input: object({ sessionID: text, after: string }),
-      output: object({
-        after: string, busy: { type: "boolean" }, owners: { type: "array", items: text },
-        answers: { type: "array", items: object({ id: text, text: string, model: string, seconds: { type: "number" } }) },
-      }),
+      input: object({ sessions: { type: "array", minItems: 1, maxItems: 64,
+        items: { ...object({ id: text, after: string }), required: ["id"] } } }),
+      output: object({ sessions: { type: "array",
+        items: { anyOf: [object(status), update, object({ id: text, error: text })] } } }),
     },
-    artifact_manifest: { input: object(snapshot), output: object({ files: { type: "array", items: object({ path: text, oid: text }) } }) },
     artifact_file: { input: object({ ...snapshot, path: text }), output: object({ data: { type: "string" } }) },
     list_models: { input: object({}), output: object({
       models: { type: "array", items: modelInfo },
       externalModels: { type: "array", items: modelInfo },
     }) },
-    history: { input: object({}), output: object({ sessions: { type: "array", items: object({ id: text, title: text, updated: text }) } }) },
     create_session: {
       input: object({ location: object({ directory: text }), model: { ...text, maxLength: 512 } }),
       output: object({ sessionId: text }),
@@ -87,20 +90,13 @@ export default Plugin.define({
     })
     const registration = await ctx.rpc.register(rpc, {
       async voice_update(input, { signal }) {
-        const { sessionID, after } = input as { sessionID: string, after: string }
-        return voiceUpdate(sessionID, after, signal)
-      },
-      async artifact_manifest(input) {
-        return { files: await manifest(input as Snapshot) }
+        return voiceUpdate((input as { sessions: UpdateRequest[] }).sessions, signal)
       },
       async artifact_file(input) {
         return resource(input as Snapshot & { path: string })
       },
       async list_models(_, { signal }) {
         return listModels(ctx, signal)
-      },
-      async history(_, { signal }) {
-        return voiceHistory(ctx, signal)
       },
       async create_session(input, { signal }) {
         const { location, model } = input as { location: { directory: string }, model: string }

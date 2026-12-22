@@ -290,11 +290,34 @@ impl Client {
         Ok(field(&result["data"], "id")?.into())
     }
 
-    pub async fn voice_update(&self, session: &str, after: &str) -> Result<VoiceUpdate> {
-        let output = self
-            .rpc("voice_update", json!({"sessionID":session,"after":after}))
+    pub async fn voice_updates(&self, sessions: &[Value]) -> Result<Vec<Value>> {
+        ensure!((1..=64).contains(&sessions.len()), "Invalid batch size");
+        let mut output = self
+            .rpc("voice_update", json!({"sessions":sessions}))
             .await?;
-        Ok(serde_json::from_value(output)?)
+        let items = output["sessions"]
+            .as_array_mut()
+            .context("Missing voice updates")?;
+        ensure!(
+            items.len() == sessions.len()
+                && items
+                    .iter()
+                    .zip(sessions)
+                    .all(|(item, request)| item["id"] == request["id"]),
+            "Unexpected voice update"
+        );
+        Ok(std::mem::take(items))
+    }
+
+    pub async fn voice_update(&self, session: &str, after: &str) -> Result<VoiceUpdate> {
+        let item = self
+            .voice_updates(&[json!({"id":session,"after":after})])
+            .await?
+            .remove(0);
+        if let Some(error) = item["error"].as_str() {
+            anyhow::bail!("{error}");
+        }
+        Ok(serde_json::from_value(item)?)
     }
     pub async fn rename(&self, session: &str, title: &str) -> Result<()> {
         self.http
@@ -337,8 +360,17 @@ impl Client {
         let Some((title, selection)) = self.session_info(session).await? else {
             return Ok(None);
         };
-        let mut pages = Vec::new();
         let mut update = self.voice_update(session, "").await?;
+        let pages = self.history_pages(session, &mut update).await?;
+        Ok(Some((title, selection, pages, update)))
+    }
+
+    pub async fn history_pages(
+        &self,
+        session: &str,
+        update: &mut VoiceUpdate,
+    ) -> Result<Vec<Page>> {
+        let mut pages = Vec::new();
         for item in update.answers.drain(..) {
             if let Ok(answer) = response::parse(&item.text) {
                 if let Some(mut p) = self.page(session, &item.id, answer).await? {
@@ -352,7 +384,7 @@ impl Client {
             update.busy || !pages.is_empty(),
             "No completed voice answers"
         );
-        Ok(Some((title, selection, pages, update)))
+        Ok(pages)
     }
     pub async fn page(&self, session: &str, message: &str, answer: Answer) -> Result<Option<Page>> {
         let mut page = Page {

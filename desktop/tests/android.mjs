@@ -45,7 +45,10 @@ try {
           { id: "voice/c", name: "C", variants: [] },
           ...Array.from({ length: 15 }, (_, i) => ({ id: `openai/demo${i}`, name: `Example ${i}`, variants: [] })),
         ], settings: await window.preferences(op, input) }
-        if (op === "sessionInfo") return { title: "Third", model: "voice/b#low" }
+        if (op === "sessionStatuses") {
+          window.retried = input.ids
+          return input.ids.map(id => ({ id, title: id, model: "voice/a" }))
+        }
         if (op === "sessionModel") {
           if (window.rejectSave) throw Error("Server unavailable")
           if (window.saving) throw Error("Overlapping writes")
@@ -61,9 +64,13 @@ try {
           window.download = input
           return { saved: true }
         }
-        if (op === "resume") return { title: input.id === "ses_a" ? "Back again" : "Other",
-          model: window.lastChange?.id === input.id ? window.lastChange.model : "voice/a",
-          pages: [{ html: "Session restored" }], busy: false }
+        if (op === "resume") {
+          window.resumed = input
+          return { title: input.id === "ses_a" ? "Back again" : "Other",
+            summaries: input.ids.map(id => id === "ses_c" ? { id, title: "Third", model: "voice/b#low" } : { id, error: "Unavailable" }),
+            model: window.lastChange?.id === input.id ? window.lastChange.model : "voice/a",
+            pages: [{ html: "Session restored" }], busy: false }
+        }
         if (op === "stop") window.busy = false
         if (op === "updates") return window.responses.shift() ?? {
           session: "ses_a", busy: window.busy, pages: [], resume: [], errors: [],
@@ -203,12 +210,15 @@ try {
   await page.frameLocator("iframe").getByText("Session restored").waitFor()
   assert.equal(await subtitle.textContent(), "A")
   await page.evaluate(() => {
-    window.responses.push({ session: "ses_a", busy: false, pages: [], resume: ["ses_b", "ses_c"], errors: [] })
+    window.responses.push({ session: "ses_a", busy: false, pages: [], resume: ["ses_b", "ses_c", "ses_d", "ses_e"], errors: [] })
     window.dispatchEvent(new Event("voice-refresh"))
   })
   await page.getByText("Other", { exact: true }).waitFor()
+  assert.deepEqual(await page.evaluate(() => window.resumed), {id: "ses_b", ids: ["ses_c", "ses_d", "ses_e"]})
   await page.tap("#switcher")
-  const third = page.locator(".session-row").filter({hasText: "Conversation 3"})
+  assert.deepEqual(await page.evaluate(() => window.retried), ["ses_d", "ses_e"])
+  for (const id of ["ses_d", "ses_e"]) await page.getByRole("button", { name: `Close conversation: ${id}` }).tap()
+  const third = page.locator(".session-row").filter({hasText: "Third"})
   await third.getByText("Low").waitFor()
   const active = page.locator(".session-row.active")
   await active.locator(".edit-session").tap()
@@ -249,7 +259,8 @@ try {
   assert.equal(await subtitle.textContent(), "B · max")
   assert.ok(await radio(defaults,"high").isChecked())
   assert.equal(await page.evaluate(() => calls.filter(c => c === "saveModel").length), 1)
-  await page.getByRole("button", { name: "Close conversation: Conversation 3" }).tap()
+  assert.equal(await page.evaluate(() => calls.filter(c => c === "sessionStatuses").length), 1)
+  await page.getByRole("button", { name: "Close conversation: Third" }).tap()
   await page.getByRole("button", { name: "Close conversation: Other" }).tap()
   await page.locator("#title").getByText("Back again", { exact: true }).waitFor()
   assert.equal(await subtitle.textContent(), "A · high")

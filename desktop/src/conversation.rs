@@ -138,16 +138,21 @@ mod tests {
                 assert!(n > 0);
                 request.extend_from_slice(&buf[..n]);
             }
-            assert!(String::from_utf8(request)
-                .unwrap()
-                .contains("\"after\":\"previous\""));
-            let body = json!({"output":{
+            let request = String::from_utf8(request).unwrap();
+            let input: Value =
+                serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+            assert_eq!(
+                input["input"],
+                json!({"sessions":[{"id":"ses_demo","after":"previous"}]})
+            );
+            let body = json!({"output":{"sessions":[{
+                "id":"ses_demo","title":"Demo","model":"voice","lastAnswerId":"msg_b",
                 "after":"next","owners":[],"busy":false,
                 "answers":[
                     {"id":"msg_a","model":"voice","seconds":1,"text":"<view>broken"},
                     {"id":"msg_b","model":"voice","seconds":2,"text":"<rename title=\"Example\"/><resume sessionId=\"ses_a\"/><p>OK</p>"}
                 ]
-            }}).to_string();
+            }]}}).to_string();
             write!(
                 socket,
                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",

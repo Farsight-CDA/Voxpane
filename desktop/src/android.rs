@@ -268,10 +268,18 @@ impl Connection {
             }
             "resume" => {
                 let id = input["id"].as_str().context("Missing session ID")?;
-                let (title, model, pages, update) = api
-                    .history(id)
-                    .await?
-                    .context("This is not a Voxpane voice conversation")?;
+                ensure!(response::id(id, "ses_"), "Invalid session ID");
+                let mut requests = vec![json!({"id":id,"after":""})];
+                requests.extend(status_requests(&input)?);
+                let mut summaries = api.voice_updates(&requests).await?;
+                let item = summaries.remove(0);
+                if let Some(error) = item["error"].as_str() {
+                    anyhow::bail!("{error}");
+                }
+                let title = item["title"].as_str().context("Missing title")?.to_owned();
+                let model = item["model"].as_str().context("Missing model")?.to_owned();
+                let mut update = serde_json::from_value(item)?;
+                let pages = api.history_pages(id, &mut update).await?;
                 self.session = Some(id.to_owned());
                 self.voice = update;
                 self.failures = 0;
@@ -280,7 +288,7 @@ impl Connection {
                 self.messages = pages.iter().map(|p| p.message.clone()).collect();
                 Ok(json!({
                     "title":title, "model":model,
-                    "pages":pages,
+                    "pages":pages, "summaries":summaries,
                     "busy":self.voice.busy
                 }))
             }
@@ -367,6 +375,17 @@ async fn sync(connection: &Mutex<Connection>) -> Result<Value> {
     )
 }
 
+fn status_requests(input: &Value) -> Result<Vec<Value>> {
+    let ids = input["ids"].as_array().context("Missing session IDs")?;
+    ids.iter()
+        .map(|value| {
+            let id = value.as_str().context("Missing session ID")?;
+            ensure!(response::id(id, "ses_"), "Invalid session ID");
+            Ok(json!({"id":id}))
+        })
+        .collect()
+}
+
 #[tauri::command]
 async fn voice(
     app: tauri::AppHandle,
@@ -378,15 +397,14 @@ async fn voice(
     if op == "updates" {
         return sync(&connection).await.map_err(|e| e.to_string());
     }
-    if op == "sessionInfo" {
-        let id = input["id"].as_str().ok_or("Missing session ID")?;
+    if op == "sessionStatuses" {
+        let requests = status_requests(&input).map_err(|e| e.to_string())?;
         let api = connection.lock().await.api.clone().ok_or("Connect first")?;
-        let (title, model) = api
-            .session_info(id)
+        return api
+            .voice_updates(&requests)
             .await
-            .map_err(|e| e.to_string())?
-            .ok_or("Not a voice conversation")?;
-        return Ok(json!({"title":title,"model":model}));
+            .map(Value::Array)
+            .map_err(|e| e.to_string());
     }
     // Local gestures and system navigation must not wait on a network request.
     if matches!(
