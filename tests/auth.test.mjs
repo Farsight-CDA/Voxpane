@@ -76,6 +76,37 @@ async function enroll(t) {
   return { page, values };
 }
 
+test("before enrollment only health and metrics are available", { timeout: 15000 }, async t => {
+  const base = await localAddress();
+  const metrics = await localAddress();
+  const env = { ...process.env, ASPNETCORE_URLS: base, Instrumentation__MetricsListenUrl: metrics };
+  for (const key of Object.keys(env)) {
+    if (/^WebAuthn(__|:)/i.test(key)) delete env[key];
+  }
+  env.WebAuthn__Origin = origin;
+  const start = settings => {
+    const child = spawn("dotnet", ["bin/Debug/net11.0/Voxpane.Auth.dll"], {
+      cwd: new URL("../auth/", import.meta.url), env: { ...env, ...settings }, stdio: "ignore"
+    });
+    t.after(() => child.kill());
+    return child;
+  };
+  const partial = start({ WebAuthn__CredentialId: id });
+  const [code, signal] = await once(partial, "exit");
+  assert.ok(code !== 0 || signal);
+  const child = start({});
+  for (let i = 0; i < 100; i++) {
+    assert.equal(child.exitCode, null);
+    if ((await fetch(`${base}/api/health`).catch(() => null))?.ok) break;
+    await delay(50);
+  }
+  assert.equal((await fetch(`${base}/api/health`)).status, 200);
+  for (const route of ["challenge", "verify"]) {
+    assert.equal((await fetch(`${base}/voxpane/auth/${route}`, { method: "POST" })).status, 404);
+  }
+  assert.match(await (await fetch(`${metrics}/metrics`)).text(), /http_server_request_duration/);
+});
+
 test("WebAuthn gates OpenCode pairing", { timeout: 20000 }, async t => {
   const enrollment = process.env.TEST_ENROLLMENT === "1" ? await enroll(t) : null;
   const dir = await mkdtemp(join(tmpdir(), "voxpane-"));
@@ -115,7 +146,7 @@ test("WebAuthn gates OpenCode pairing", { timeout: 20000 }, async t => {
       Instrumentation__MetricsListenUrl: metrics, WebAuthn__Origin: origin,
       WebAuthn__CredentialId: enrollment?.values.webauthn_credential_id ?? id,
       WebAuthn__PublicKey: enrollment?.values.webauthn_public_key ?? encode(cose),
-      ...(enrollment && { WebAuthn__UserHandle: enrollment.values.webauthn_user_handle })
+      WebAuthn__UserHandle: enrollment?.values.webauthn_user_handle ?? encode(randomBytes(32))
     }
   });
   let output = "";

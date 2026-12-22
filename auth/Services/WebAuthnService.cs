@@ -12,23 +12,33 @@ public sealed class WebAuthnService
     private readonly string _origin;
     private readonly byte[] _id;
     private readonly byte[] _key;
-    private readonly byte[]? _userHandle;
+    private readonly byte[] _userHandle;
     private readonly Dictionary<string, (AssertionOptions Options, long Deadline)> _pending = [];
 
-    public WebAuthnService(IConfigurationSection configuration)
+    public static WebAuthnService? Create(IConfigurationSection configuration)
     {
-        _origin = configuration["Origin"] ?? "";
-        if(!Uri.TryCreate(_origin, UriKind.Absolute, out var uri) || uri.Scheme != "https"
-            || uri.HostNameType != UriHostNameType.Dns || _origin != uri.GetLeftPart(UriPartial.Authority)
+        string origin = configuration["Origin"] ?? "";
+        if(!Uri.TryCreate(origin, UriKind.Absolute, out var uri) || uri.Scheme != "https"
+            || uri.HostNameType != UriHostNameType.Dns || origin != uri.GetLeftPart(UriPartial.Authority)
             || uri.UserInfo.Length != 0)
         {
             throw new InvalidOperationException("WebAuthn:Origin must be a canonical HTTPS origin.");
         }
 
+        if(configuration["CredentialId"] is null && configuration["PublicKey"] is null && configuration["UserHandle"] is null)
+        {
+            return null;
+        }
+        return new WebAuthnService(uri, configuration);
+    }
+
+    private WebAuthnService(Uri uri, IConfigurationSection configuration)
+    {
+        _origin = uri.GetLeftPart(UriPartial.Authority);
         _id = Decode(configuration["CredentialId"]);
         _key = Decode(configuration["PublicKey"]);
         _ = new CredentialPublicKey(_key);
-        _userHandle = configuration["UserHandle"] is string handle ? Decode(handle) : null;
+        _userHandle = Decode(configuration["UserHandle"]);
         _fido = new Fido2(new Fido2Configuration
         {
             RPID = uri.Host,
@@ -105,7 +115,7 @@ public sealed class WebAuthnService
                 StoredPublicKey = _key,
                 StoredSignatureCounter = 0,
                 IsUserHandleOwnerOfCredentialIdCallback = (args, _) =>
-                    Task.FromResult(_userHandle is not null && _userHandle.AsSpan().SequenceEqual(args.UserHandle))
+                    Task.FromResult(_userHandle.AsSpan().SequenceEqual(args.UserHandle))
             }, ct);
             return true;
         }

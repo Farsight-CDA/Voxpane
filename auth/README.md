@@ -65,10 +65,14 @@ Provide environment variables at deployment time:
 | `WebAuthn__Origin` | Exact trusted HTTPS origin, e.g. `https://login.example.org` (no trailing slash). Its hostname is the RP ID. |
 | `WebAuthn__CredentialId` | Registered credential ID, base64url. |
 | `WebAuthn__PublicKey` | Registered COSE public key, base64url. |
-| `WebAuthn__UserHandle` | Registration user ID, base64url. Set this if the authenticator returns a user handle. |
+| `WebAuthn__UserHandle` | Registration user ID, base64url. |
 | `OpenCode__RegistrationPath` | Local service registration file, default `/run/opencode/service.json`. |
 | `Instrumentation__MetricsListenUrl` | Optional private Prometheus listener, e.g. `http://127.0.0.1:9090` (`/metrics`). |
 | `Instrumentation__LogsOTLPUrl` | Optional OTLP log collector. |
+
+Before enrollment, set the origin and omit all three credential fields. Health
+and metrics stay available; both login routes return 404. Partial credentials
+fail startup. Set all three fields together and restart to enable login.
 
 Provision one credential from a trusted registration for this RP. To require a
 hardware YubiKey, verify that policy at enrollment. Protect configuration against
