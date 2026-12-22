@@ -36,11 +36,29 @@ try {
     window.busy = true
     window.responses = []
     window.background = {}
+    window.profiles = [{ id: "one", server: "https://example.org", name: "Devbox", mode: "device" }]
     window.__TAURI_INTERNALS__ = {
       async invoke(_, { op, input }) {
         window.calls.push(op)
         if (op === "settingsVisible") window.settingsBackEnabled = input.visible
-        if (op === "connect") return { server: "https://example.org", models: [
+        if (op === "profiles") return { profiles: window.profiles }
+        if (op === "protect") {
+          if (window.cancelUnlock) throw Error("Cancelled")
+          Object.assign(window.profiles.find(p => p.id === input.id), input)
+          return { profiles: window.profiles }
+        }
+        if (op === "forget") {
+          window.profiles = window.profiles.filter(p => p.id !== input.id)
+          return { profiles: window.profiles }
+        }
+        if (op === "pair") {
+          window.paired = input
+          window.profiles.push({ id: "two", name: input.name, mode: "session", server: "https://other.example" })
+        }
+        if (op === "connect" || op === "pair") return {
+          id: op === "pair" ? "two" : input.id || "one", profiles: window.profiles,
+          warning: op === "pair" ? "Provider unavailable. Session only. Retry in Settings." : "",
+          server: op === "pair" ? "https://other.example" : "https://example.org", models: [
           { id: "voice/a", name: "A", variants: ["high"] },
           { id: "voice/b", name: "B", variants: ["low", "max"] },
           { id: "voice/c", name: "C", variants: [] },
@@ -134,7 +152,7 @@ try {
   await page.locator("#switcher[aria-busy=true]").waitFor()
   await page.tap("#switcher")
   await page.locator("#sessions [aria-current=true][aria-busy=true]").waitFor()
-  assert.ok(await page.locator(".edit-session").isDisabled())
+  assert.ok(await page.locator("#sessions .edit-session").isDisabled())
   await page.tap("#close")
   await page.click("#talk", { delay: 250 })
   await page.waitForFunction(() => window.calls.filter(c => c === "send").length === 2)
@@ -319,7 +337,58 @@ try {
   await page.reload()
   await page.getByText("Hold to talk", { exact: true }).waitFor()
   assert.ok(await radio(defaults,"voice/a").isChecked())
-  console.log("Passed: settings tabs, first hold, quiet recordings, steering, stop, reconnect, resources, swipe, page count, mic position, session menu")
+  await settings.tap()
+  await page.tap("#connectionTab")
+  await page.tap("#addProfile")
+  assert.equal(await page.locator("#pairStorage input").count(), 4)
+  await page.fill("#profileName", "Other server")
+  await page.fill("input[type=password]", "https://other.example/auth/connect/test")
+  await page.tap("#pairStorage input[value=session]")
+  assert.equal(await page.textContent("#connect"), "Connect")
+  await page.tap("#pairStorage input[value=passkey]")
+  await page.tap("#connect")
+  await page.getByText(/Provider unavailable/).waitFor()
+  assert.equal(await page.evaluate(() => window.paired.mode), "passkey")
+  await settings.tap()
+  await page.getByText("https://other.example · Session only").waitFor()
+  assert.equal(await page.locator("#editStorage").isVisible(), false)
+  const configure = name => page.getByRole("button", { name: `Connection settings: ${name}` }).tap()
+  await configure("Other server")
+  await page.evaluate(() => { window.cancelUnlock = true })
+  await page.tap("#editStorage input[value=yubikey]")
+  await page.getByText(/Cancelled/).waitFor()
+  assert.ok(await page.locator("#editStorage input[value=session]").isChecked())
+  assert.equal(await page.evaluate(() => window.profiles[1].mode), "session")
+  await page.evaluate(() => { window.cancelUnlock = false })
+  await page.tap("#editStorage input[value=yubikey]")
+  await page.getByText("Connection updated").waitFor()
+  await page.evaluate(() => window.dispatchEvent(new Event("settings-back")))
+  await page.locator("#profileEditor").waitFor({ state: "hidden" })
+  await page.getByText("https://other.example · YubiKey").waitFor()
+  await page.locator("#otherProfiles button").first().tap()
+  await page.getByText("Hold to talk", { exact: true }).waitFor()
+  await settings.tap()
+  await page.getByText("https://example.org · Device unlock").waitFor()
+  await configure("Other server")
+  await page.tap("#editStorage input[value=device]")
+  await page.getByText("Connection updated").waitFor()
+  await page.fill("#editName", "Staging")
+  await page.tap("#closeProfile")
+  await page.getByText("https://other.example · Device unlock").waitFor()
+  assert.match(await page.locator("#otherProfiles [aria-current]").innerText(), /Devbox/)
+  await configure("Staging")
+  await page.tap("#forget")
+  await page.locator("#removeProfile button[value=cancel]").tap()
+  assert.equal(await page.evaluate(() => window.profiles.length), 2)
+  await page.tap("#forget")
+  await page.locator("#removeProfile button[value=remove]").tap()
+  await page.waitForFunction(() => window.profiles.length === 1)
+  await configure("Devbox")
+  await page.tap("#forget")
+  await page.locator("#removeProfile button[value=remove]").tap()
+  await page.locator("#pairing").waitFor()
+  assert.equal(await page.locator("#savedProfiles button").count(), 0)
+  console.log("Passed: recording, sessions, settings, profile switching, protection changes and removal")
 } finally {
   await browser.close()
 }

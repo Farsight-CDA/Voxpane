@@ -11,12 +11,14 @@
 <body>
   <main>
     <section id="pairing" hidden>
-      <h1>Connect to OpenCode</h1>
+      <header><h1>Connect to OpenCode</h1><button id="cancelPair" hidden>Cancel</button></header>
+      <div id="savedProfiles" class="profiles"></div>
       <p>Run <code>opencode pair</code> on your server and paste its one-time HTTPS link.</p>
       <form>
         <input aria-label="Pairing link" type="password" placeholder="https://…/auth/connect/…" autocomplete="off" required>
-        <label><input id="remember" type="checkbox" checked> Remember on this device</label>
-        <button id="connect">Connect</button>
+        <input id="profileName" aria-label="Connection name" maxlength="64" placeholder="Connection name (optional)">
+        <div id="pairStorage"></div>
+        <button id="connect">Connect &amp; save</button>
       </form>
     </section>
     <section id="preferences" hidden>
@@ -30,9 +32,9 @@
         </button>
       </div>
       <div id="connection" role="tabpanel" aria-labelledby="connectionTab">
-        <h2>OpenCode server</h2>
-        <p id="host"></p>
-        <button id="forget">Forget connection</button>
+        <h2>Connections</h2>
+        <div id="otherProfiles" class="profiles"></div>
+        <button id="addProfile">＋ Add connection</button>
       </div>
       <div id="modelPanel" role="tabpanel" aria-labelledby="modelTab" hidden>
         <div id="defaultPreview">New conversations<div id="defaultModel" class="model-summary"></div></div>
@@ -41,6 +43,15 @@
         <div id="defaultError" role="alert"></div>
       </div>
     </section>
+    <template id="storage">
+      <fieldset>
+        <legend>Connection storage</legend>
+        <label><input type="radio" value="session"><span>Session only<small>Keep in memory until the app exits</small></span></label>
+        <label><input type="radio" value="device" checked><span>Device unlock<small>Strong biometrics or Android 11+ screen lock</small></span></label>
+        <label><input type="radio" value="passkey"><span>Passkey<small>Requires a linked domain and a provider with PRF</small></span></label>
+        <label><input type="radio" value="yubikey"><span>YubiKey<small>NFC or USB-C · FIDO2 PIN and PRF required</small></span></label>
+      </fieldset>
+    </template>
     <section id="conversation" hidden>
       <header>
         <button id="switcher" aria-haspopup="dialog" aria-controls="menu">
@@ -67,6 +78,22 @@
       </div>
     </section>
   </main>
+  <dialog id="profileEditor" aria-labelledby="profileTitle">
+    <header><h2 id="profileTitle">Connection settings</h2><button id="closeProfile" aria-label="Close connection settings" autofocus>×</button></header>
+    <div id="profileHost"></div>
+    <input id="editName" aria-label="Connection name" maxlength="64" placeholder="Connection name" enterkeyhint="done" autocomplete="off">
+    <div id="editStorage"></div>
+    <div id="profileStatus" role="status"></div>
+    <button id="forget">Remove connection</button>
+  </dialog>
+  <dialog id="removeProfile" aria-labelledby="removeTitle">
+    <h2 id="removeTitle">Remove connection?</h2>
+    <p id="removeInfo"></p>
+    <form method="dialog">
+      <button value="cancel">Cancel</button>
+      <button value="remove">Remove from this device</button>
+    </form>
+  </dialog>
   <dialog id="menu" aria-labelledby="menu-title">
     <header id="menuHeader">
       <h2 id="menu-title">Conversations</h2>

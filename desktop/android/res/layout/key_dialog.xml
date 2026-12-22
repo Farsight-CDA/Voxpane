@@ -1,0 +1,44 @@
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:background="@drawable/key_panel" android:overScrollMode="never">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="vertical" android:gravity="center_horizontal"
+        android:paddingStart="24dp" android:paddingEnd="24dp" android:paddingTop="24dp" android:paddingBottom="10dp">
+        <ImageView android:layout_width="128dp" android:layout_height="86dp"
+            android:src="@drawable/key_art" android:importantForAccessibility="no"/>
+        <TextView android:id="@+id/key_title" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:layout_marginTop="14dp"
+            android:textSize="21sp" android:fontFamily="sans-serif-medium"
+            android:textColor="#f4f6ff" android:gravity="center"/>
+        <TextView android:id="@+id/key_hint" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:layout_marginTop="8dp"
+            android:textSize="15sp" android:lineSpacingExtra="3dp" android:gravity="center"
+            android:textColor="#bec4d7" android:accessibilityLiveRegion="polite"/>
+        <EditText android:id="@+id/key_pin" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:minHeight="54dp" android:layout_marginTop="20dp"
+            android:gravity="center" android:padding="12dp" android:singleLine="true"
+            android:textSize="18sp" android:textColor="#f4f6ff" android:textColorHint="#a7b6c8"
+            android:hint="FIDO2 PIN" android:background="@drawable/key_input"
+            android:saveEnabled="false" android:inputType="textPassword|textNoSuggestions"
+            android:visibility="gone"/>
+        <Button android:id="@+id/key_continue" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:minHeight="52dp" android:layout_marginTop="14dp"
+            android:background="@drawable/key_input" android:backgroundTint="#a4eff0"
+            android:text="Continue" android:textSize="16sp" android:textAllCaps="false"
+            android:textColor="#07252d" android:visibility="gone"/>
+        <LinearLayout android:id="@+id/key_progress" android:layout_width="wrap_content"
+            android:layout_height="wrap_content" android:layout_marginTop="20dp"
+            android:gravity="center_vertical" android:orientation="horizontal">
+            <ProgressBar style="?android:attr/progressBarStyleSmall" android:layout_width="18dp"
+                android:layout_height="18dp" android:indeterminateTint="#a4eff0"/>
+            <TextView android:id="@+id/key_stage" android:layout_width="wrap_content"
+                android:layout_height="wrap_content" android:layout_marginStart="10dp"
+                android:textSize="14sp" android:textColor="#a4eff0" android:text="Waiting for key…"
+                android:accessibilityLiveRegion="polite"/>
+        </LinearLayout>
+        <Button android:id="@+id/key_cancel" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:minHeight="48dp" android:layout_marginTop="6dp"
+            android:background="?android:attr/selectableItemBackground" android:textColor="#bec4d7"
+            android:text="Cancel" android:textAllCaps="false" android:textSize="15sp"/>
+    </LinearLayout>
+</ScrollView>

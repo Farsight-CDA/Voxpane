@@ -18,6 +18,7 @@ use tokio::sync::Mutex;
 #[derive(Default)]
 struct Connection {
     api: Option<Client>,
+    profile: String,
     server: String,
     models: Vec<Model>,
     session: Option<String>,
@@ -120,70 +121,108 @@ impl Connection {
         input: Value,
     ) -> Result<Value> {
         match op {
-            "permission" | "warmup" | "forget" => {
+            "permission" | "warmup" => {
                 native
                     .run_mobile_plugin_async::<Value>(op, json!({}))
                     .await?;
-                if op == "forget" {
-                    *self = Self::default();
-                }
                 return Ok(Value::Null);
             }
-            "pair" => {
-                let (server, token) =
-                    client::redeem(input["link"].as_str().unwrap_or_default()).await?;
-                let api = Client::authenticated(server.clone(), &token, false)?;
-                native
-                    .run_mobile_plugin_async::<Value>("forget", json!({}))
-                    .await?;
-                *self = Self {
-                    api: Some(api),
-                    server,
-                    ..Self::default()
+            "profiles" | "protect" | "forget" => {
+                let action = match op {
+                    "protect" => "change",
+                    "forget" => "remove",
+                    _ => "list",
                 };
-                if input["remember"] == true {
-                    native
-                        .run_mobile_plugin_async::<Value>(
-                            "store",
-                            json!({"server":self.server,"token":token.as_str()}),
+                let id = input["id"].as_str().unwrap_or_default();
+                if op != "profiles" {
+                    ensure!(!id.is_empty(), "Missing profile");
+                }
+                let result = native
+                    .run_mobile_plugin_async(
+                        "profile",
+                        json!({
+                            "action":action,"id":id,"name":input["name"],"mode":input["mode"],
+                            "active":id == self.profile
+                        }),
+                    )
+                    .await?;
+                if op == "forget" && id == self.profile {
+                    *self = Self::default();
+                }
+                return Ok(result);
+            }
+            "pair" | "connect" => {
+                let (profile, server, api, catalog) = if op == "pair" {
+                    let (server, token) =
+                        client::redeem(input["link"].as_str().unwrap_or_default()).await?;
+                    let api = Client::authenticated(server.clone(), &token, false)?;
+                    let id = uuid::Uuid::new_v4().to_string();
+                    let catalog: Value = native
+                        .run_mobile_plugin_async(
+                            "profile",
+                            json!({
+                                "action":"pair","id":id,"server":server,"token":token.as_str(),
+                                "mode":input["mode"].as_str().unwrap_or("session"),
+                                "name":input["name"].as_str().unwrap_or_default()
+                            }),
                         )
                         .await?;
-                }
-            }
-            "connect" if self.api.is_none() => {
-                let saved: Value = native
-                    .run_mobile_plugin_async("loadConnection", json!({}))
-                    .await?;
-                let Some(server) = saved["server"].as_str() else {
-                    return Ok(Value::Null);
+                    (id, server, api, catalog)
+                } else {
+                    let mut catalog: Value = native
+                        .run_mobile_plugin_async(
+                            "profile",
+                            json!({
+                                "action":"open","id":input["id"].as_str().unwrap_or_default()
+                            }),
+                        )
+                        .await?;
+                    let saved = catalog["connection"].take();
+                    let Some(server) = saved["server"].as_str() else {
+                        return Ok(Value::Null);
+                    };
+                    let id = saved["id"].as_str().context("Missing connection")?;
+                    let api = Client::authenticated(
+                        server.into(),
+                        saved["token"].as_str().context("Pair again")?,
+                        false,
+                    )?;
+                    (id.to_owned(), server.to_owned(), api, catalog)
                 };
-                self.api = Some(Client::authenticated(
-                    server.into(),
-                    saved["token"].as_str().context("Pair again")?,
-                    false,
-                )?);
-                self.server = server.into();
-            }
-            _ => {}
-        }
-        let api = self.api.as_ref().context("Connect first")?;
-        match op {
-            "pair" | "connect" => {
-                self.models = api
+                // Keep the previous connection intact until the destination is usable.
+                let models = api
                     .models()
                     .await?
                     .into_iter()
                     .filter(|m| m.audio)
                     .collect();
-                self.feed = Some(Feed(tauri::async_runtime::spawn(observe(
+                let settings: Value = native
+                    .run_mobile_plugin_async(
+                        "loadSettings",
+                        json!({"server":profile,"legacyServer":server}),
+                    )
+                    .await?;
+                let feed = Feed(tauri::async_runtime::spawn(observe(
                     app.clone(),
                     api.clone(),
-                ))));
-                let settings: Value = native
-                    .run_mobile_plugin_async("loadSettings", json!({"server":self.server}))
-                    .await?;
-                Ok(json!({"server":self.server,"models":self.models,"settings":settings}))
+                )));
+                *self = Self {
+                    api: Some(api),
+                    server,
+                    profile,
+                    models,
+                    feed: Some(feed),
+                    ..Self::default()
+                };
+                return Ok(
+                    json!({"server":self.server,"models":self.models,"settings":settings,
+                    "id":self.profile,"profiles":catalog["profiles"],"warning":catalog["warning"]}),
+                );
             }
+            _ => {}
+        }
+        let api = self.api.as_ref().context("Connect first")?;
+        match op {
             "saveModel" => {
                 let model = input["model"].as_str().context("Missing model")?;
                 ensure!(
@@ -193,7 +232,7 @@ impl Connection {
                 Ok(native
                     .run_mobile_plugin_async(
                         "saveModel",
-                        json!({"server":self.server,"model":model}),
+                        json!({"server":self.profile,"model":model}),
                     )
                     .await?)
             }
@@ -331,10 +370,11 @@ impl Connection {
 
 // Do network reads outside the command lock so they cannot delay microphone release or Stop.
 async fn sync(connection: &Mutex<Connection>) -> Result<Value> {
-    let (api, session, after, failures) = {
+    let (api, profile, session, after, failures) = {
         let c = connection.lock().await;
         (
             c.api.clone().context("Connect first")?,
+            c.profile.clone(),
             c.session.clone().context("No conversation")?,
             c.voice.after.clone(),
             c.failures,
@@ -342,7 +382,7 @@ async fn sync(connection: &Mutex<Connection>) -> Result<Value> {
     };
     let result = api.changes(&session, &after, failures >= 3).await;
     let mut c = connection.lock().await;
-    if c.session.as_ref() != Some(&session) || c.voice.after != after {
+    if c.profile != profile || c.session.as_ref() != Some(&session) || c.voice.after != after {
         return Ok(Value::Null);
     }
     let conversation::Changes {

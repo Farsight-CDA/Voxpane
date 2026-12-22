@@ -7,7 +7,7 @@ const el = (id: string) => document.getElementById(id)!
 const button = (id: string) => el(id) as HTMLButtonElement
 type Snapshot = { title: string; model: string; busy: boolean; owners: string[]; lastAnswerId: string }
 type Session = { title: string; busy: boolean; owners: string[]; lastAnswerId?: string; unread: boolean }
-const sessions = new Map<string, Session>()
+let sessions = new Map<string, Session>()
 let recent: string[] = []
 const menu = el("menu") as HTMLDialogElement
 let current = ""
@@ -28,10 +28,15 @@ let pointer: number | undefined
 let deadline: number
 let started: Promise<void>
 type Dock = { x: number; y: number }
-type Connection = { server: string; models: Model[]; settings: { model?: string; dock?: Dock } }
+type Profile = { id: string; name: string; mode: string; server?: string }
+type Catalog = { profiles: Profile[]; warning?: string }
+type Connection = Catalog & { id: string; server: string; models: Model[]; settings: { model?: string; dock?: Dock } }
 let defaultModel = ""
 let models: Model[] = []
-const choices = new Map<string, string>()
+let choices = new Map<string, string>()
+const conversations = new Map<string, { sessions: typeof sessions; choices: typeof choices; recent: string[]; current: string }>()
+let profile = ""
+let profiles: Profile[] = []
 
 function available(choice = "") {
   const [id, variant] = choice.split("#")
@@ -45,7 +50,7 @@ function selectModel(choice: string) {
   el("currentModel").textContent = level ? `${name} · ${level}` : name
 }
 
-let server = "", editing = ""
+let editing = ""
 let pendingChanges = 0
 let writes = Promise.resolve()
 const defaults = modelPicker(el("defaultPicker"), el("defaultModel"), value => saveChoice("", value))
@@ -76,7 +81,7 @@ function saveChoice(id: string, value: string) {
       if (pendingChanges === 1) {
         error.textContent = String(e)
         if (id) sessionPicker.render(models, choices.get(id) || "", "", id)
-        else defaults.render(models, defaultModel, "", server)
+        else defaults.render(models, defaultModel, "", profile)
       }
     } finally {
       if (--pendingChanges === 0) lock(false)
@@ -123,6 +128,7 @@ function screen(id: string) {
 
 function lock(value: boolean) {
   busy = value
+  for (const id of ["pairing", "connection", "editStorage", "editName", "closeProfile"]) el(id).inert = value
   button("switcher").disabled = value
   for (const id of ["settings", "new", "connect", "forget", "done", "doneModels", "backModels"]) button(id).disabled = value
   talk.disabled = value && pointer === undefined
@@ -130,27 +136,97 @@ function lock(value: boolean) {
   if (!busy && (dirty || deferred)) schedule()
 }
 
-async function connect(pair?: object) {
+const storageNames: Record<string, string> = { session: "Session only", device: "Device unlock", passkey: "Passkey", yubikey: "YubiKey" }
+const input = (id: string) => el(id) as HTMLInputElement
+function storage(id: string) {
+  const container = el(id)
+  container.append((el("storage") as HTMLTemplateElement).content.cloneNode(true))
+  const radios = Array.from(container.querySelectorAll("input"))
+  for (const radio of radios) radio.name = id
+  return {
+    get mode() { return radios.find(r => r.checked)!.value },
+    set mode(value: string) { for (const r of radios) r.checked = r.value === value },
+  }
+}
+const pairStorage = storage("pairStorage")
+const editStorage = storage("editStorage")
+el("pairStorage").onchange = () => {
+  button("connect").textContent = pairStorage.mode === "session" ? "Connect" : "Connect & save"
+}
+
+function showProfiles(catalog: Catalog) {
+  profiles = catalog.profiles
+  const pairing = !el("pairing").hidden
+  button("cancelPair").hidden = !profile
+  const rows = profiles.filter(p => !pairing || p.id !== profile).map(p => {
+    const row = document.createElement("div")
+    const open = document.createElement("button")
+    open.textContent = p.name
+    const active = p.id === profile
+    if (active) {
+      row.className = "active"
+      open.setAttribute("aria-current", "true")
+      open.disabled = true
+    }
+    const detail = document.createElement("small")
+    detail.textContent = [active && "Active", p.name !== p.server && p.server, storageNames[p.mode]].filter(Boolean).join(" · ")
+    open.append(detail)
+    open.onclick = () => connect(undefined, p.id)
+    const edit = document.createElement("button")
+    edit.className = "edit-session"
+    edit.setAttribute("aria-label", `Connection settings: ${p.name}`)
+    edit.append(button("settings").querySelector("svg")!.cloneNode(true))
+    edit.onclick = () => editProfile(p)
+    row.append(open, edit)
+    return row
+  })
+  el(el("pairing").hidden ? "otherProfiles" : "savedProfiles").replaceChildren(...rows)
+}
+
+function changeProfile(id: string) {
+  if (profile) conversations.set(profile, { sessions, choices, recent, current })
+  profile = id
+  current = ""
+  clearPages()
+  queued.clear()
+  const previous = conversations.get(id)
+  sessions = previous?.sessions ?? new Map()
+  choices = previous?.choices ?? new Map()
+  recent = previous?.recent ?? []
+  ready = false
+  updateBadge()
+  return previous?.current
+}
+
+async function connect(pair?: object, id = "") {
   lock(true)
   retry.hidden = true
   status("Connecting…")
   try {
-    const info = await invoke<Connection | null>(pair ? "pair" : "connect", pair)
-    if (!info) return screen("pairing")
-    el("host").textContent = info.server
+    const info = await invoke<Connection | null>(pair ? "pair" : "connect", pair ?? { id })
+    if (!info) {
+      screen("pairing")
+      showProfiles(await invoke<Catalog>("profiles"))
+      return
+    }
+    const reopen = changeProfile(info.id)
     models = info.models
-    server = info.server
     defaultModel = available(info.settings.model) || models[0]?.id || ""
-    defaults.render(models, defaultModel, "", server)
+    defaults.render(models, defaultModel, "", profile)
     selectModel(defaultModel)
     restoreDock(info.settings.dock)
     screen("conversation")
+    showProfiles(info)
     await enableMic()
+    if (reopen) await resume(reopen)
+    for (const other of sessions.keys()) if (other !== current) queueStatus(other)
+    if (info.warning) status(info.warning)
   } catch (e) {
-    screen("pairing")
+    screen(profile ? "preferences" : "pairing")
+    showProfiles(await invoke<Catalog>("profiles").catch(() => ({ profiles })))
     status(String(e))
     retry.hidden = false
-    retry.onclick = () => connect()
+    retry.onclick = () => connect(undefined, id)
   } finally { lock(false) }
 }
 
@@ -160,7 +236,89 @@ document.querySelector("form")!.onsubmit = event => {
   const field = document.querySelector<HTMLInputElement>("input[type=password]")!
   const link = field.value
   field.value = ""
-  void connect({ link, remember: (el("remember") as HTMLInputElement).checked })
+  void connect({ link, mode: pairStorage.mode, name: input("profileName").value })
+}
+button("addProfile").onclick = () => {
+  input("profileName").value = ""
+  screen("pairing")
+  showProfiles({ profiles })
+}
+button("cancelPair").onclick = () => {
+  document.querySelector<HTMLInputElement>("input[type=password]")!.value = ""
+  screen("preferences")
+  showProfiles({ profiles })
+}
+const editor = el("profileEditor") as HTMLDialogElement
+const feedback = el("profileStatus")
+let selectedProfile: Profile
+function editProfile(p: Profile) {
+  selectedProfile = p
+  el("profileHost").textContent = p.server ?? p.name
+  input("editName").value = p.name
+  input("editName").hidden = el("editStorage").hidden = !p.server
+  editStorage.mode = p.mode
+  feedback.textContent = ""
+  editor.showModal()
+}
+async function updateProfile(close = false) {
+  if (busy) return
+  const p = selectedProfile
+  const name = input("editName").value.trim() || p.server || p.name
+  const mode = editStorage.mode
+  if (name === p.name && mode === p.mode) {
+    if (close) editor.close()
+    return
+  }
+  lock(true)
+  feedback.classList.remove("error")
+  feedback.textContent = "Confirm connection protection…"
+  try {
+    showProfiles(await invoke<Catalog>("protect", { id: p.id, name, mode }))
+    selectedProfile = profiles.find(item => item.id === p.id)!
+    input("editName").value = selectedProfile.name
+    feedback.textContent = "Connection updated"
+    if (close) editor.close()
+  } catch (e) {
+    editStorage.mode = p.mode
+    input("editName").value = p.name
+    feedback.classList.add("error")
+    feedback.textContent = String(e)
+  }
+  finally { lock(false) }
+}
+el("editStorage").onchange = () => updateProfile()
+input("editName").onkeydown = event => {
+  if (event.key === "Enter") {
+    input("editName").blur()
+    void updateProfile()
+  }
+}
+button("closeProfile").onclick = () => updateProfile(true)
+editor.oncancel = event => { event.preventDefault(); void updateProfile(true) }
+editor.onclick = event => {
+  if (event.target === editor && event.clientY < editor.getBoundingClientRect().top) void updateProfile(true)
+}
+
+async function forget(p: Profile) {
+  if (busy) return
+  const dialog = el("removeProfile") as HTMLDialogElement
+  dialog.returnValue = ""
+  el("removeInfo").textContent = `You will need a new pairing link to reconnect to ${p.name}.`
+  dialog.showModal()
+  await new Promise<void>(resolve => { dialog.onclose = () => resolve() })
+  if (dialog.returnValue !== "remove") return
+  lock(true)
+  try {
+    const catalog = await invoke<Catalog>("forget", { id: p.id })
+    editor.close()
+    if (p.id === profile) {
+      changeProfile("")
+      screen("pairing")
+    }
+    conversations.delete(p.id)
+    showProfiles(catalog)
+  } catch (e) { feedback.textContent = String(e) }
+  finally { lock(false) }
 }
 async function enableMic() {
   try {
@@ -344,7 +502,7 @@ function renderSessions() {
       if (current !== id) return
       menu.close()
       const next = recent[0] ?? sessions.keys().next().value
-      await reset(false)
+      await reset()
       if (next && !current) await switchTo(next)
     }
     return item
@@ -363,6 +521,7 @@ button("close").onclick = () => menu.close()
 settingsTabs(tab => { if (tab.id === "modelTab") defaults.reveal() })
 button("settings").onclick = () => {
   screen("preferences")
+  showProfiles({ profiles })
   defaultSearch.value = ""
   defaults.filter("")
 }
@@ -371,7 +530,10 @@ function closeSettings() {
 }
 button("done").onclick = closeSettings
 window.addEventListener("settings-back", () => {
-  if (editing && !pendingChanges) leavePicker()
+  const remove = el("removeProfile") as HTMLDialogElement
+  if (remove.open) remove.close()
+  else if (editor.open) void updateProfile(true)
+  else if (editing && !pendingChanges) leavePicker()
   else closeSettings()
 })
 
@@ -388,28 +550,20 @@ function clearPages() {
   el("title").textContent = "New conversation"
 }
 
-async function reset(forget: boolean) {
+async function reset() {
   lock(true)
   try {
-    await invoke(forget ? "forget" : "new")
+    await invoke("new")
     current = ""
     clearPages()
     selectModel(defaultModel)
-    if (forget) {
-      sessions.clear()
-      choices.clear()
-      recent = []
-      queued.clear()
-      updateBadge()
-      ready = false
-    }
     pollWorking()
-    screen(forget ? "pairing" : "conversation")
+    screen("conversation")
   } catch (e) { status(String(e)) }
   finally { lock(false) }
 }
-button("forget").onclick = () => reset(true)
-button("new").onclick = () => { menu.close(); void reset(false) }
+button("forget").onclick = () => forget(selectedProfile)
+button("new").onclick = () => { menu.close(); void reset() }
 
 async function follow(href: string, page: Page, i: number) {
   if (busy) return

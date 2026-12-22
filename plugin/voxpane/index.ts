@@ -33,8 +33,10 @@ const rpc = Rpc.define({
     voice_update: {
       input: object({ sessions: { type: "array", minItems: 1, maxItems: 64,
         items: { ...object({ id: text, after: string }), required: ["id"] } } }),
+      // OpenCode projects onto the first matching branch. Match full updates
+      // before status summaries so answers and the checkpoint survive.
       output: object({ sessions: { type: "array",
-        items: { anyOf: [object(status), update, object({ id: text, error: text })] } } }),
+        items: { anyOf: [update, object(status), object({ id: text, error: text })] } } }),
     },
     artifact_file: { input: object({ ...snapshot, path: text }), output: object({ data: { type: "string" } }) },
     list_models: { input: object({}), output: object({

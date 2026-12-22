@@ -32,7 +32,7 @@ else process.env.XDG_DATA_HOME = original
 const context = { signal: new AbortController().signal }
 
 test("voice_update mixes status, history and isolated errors in request order", async () => {
-  const { handlers, dispose } = await location()
+  const { handlers, methods, dispose } = await location()
   const model = { providerID: "test", id: "audio", variant: "high" }
   service.session = {
     get: async ({ sessionID }) => ({ ...voiceInfo(sessionID), model, title: sessionID, time: {} }),
@@ -55,6 +55,12 @@ test("voice_update mixes status, history and isolated errors in request order", 
     expect(sessions[2]).toMatchObject({ id: "ses_c", after: "msg_done", answers: [{ text: "Hello" }] })
     expect(sessions[3]).toMatchObject({ id: "ses_d", answers: [], lastAnswerId: "msg_answer" })
     expect(sessions[4].id).toBe("ses_e")
+    // OpenCode's RPC encoder keeps only the first matching branch's fields.
+    const branches = methods.voice_update.output.properties.sessions.items.anyOf
+    for (const item of sessions) {
+      const branch = branches.find(schema => schema.required.every(key => key in item))
+      expect(Object.keys(branch.properties).sort()).toEqual(Object.keys(item).sort())
+    }
   } finally {
     dispose()
     listMessages.mockReset()
@@ -227,6 +233,7 @@ async function location(options = {}, session = {}, model = {}, directory = "/wo
   let visible = false
   let transform
   let handlers
+  let methods
   const reload = async () => {
     visible = false
     transform({ add: skill => { visible = skill.id === "voxpane" } })
@@ -240,10 +247,10 @@ async function location(options = {}, session = {}, model = {}, directory = "/wo
     permission: { hook: (name, callback) => { hooks[name] = callback } },
     tool: { transform: callback => callback({ add: tool => { tools[tool.name] = tool } }) },
     skill: { reload, transform: callback => { transform = callback } },
-    rpc: { register: (_, methods) => { handlers = methods; return { events: { emit } } } },
+    rpc: { register: (rpc, callbacks) => { methods = rpc.methods; handlers = callbacks; return { events: { emit } } } },
   })
   await reload()
-  return { visible: () => visible, handlers, emit, tools, hooks, dispose }
+  return { visible: () => visible, handlers, methods, emit, tools, hooks, dispose }
 }
 
 const capabilities = { input: ["audio"], output: ["text"], tools: true }

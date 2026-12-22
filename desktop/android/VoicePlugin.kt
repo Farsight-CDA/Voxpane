@@ -15,8 +15,8 @@ import android.content.pm.PackageManager
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 import android.util.Base64
 import android.view.HapticFeedbackConstants
 import androidx.appcompat.app.AppCompatActivity
@@ -28,11 +28,6 @@ import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import java.io.ByteArrayOutputStream
-import java.security.KeyStore
-import javax.crypto.Cipher
-import javax.crypto.KeyGenerator
-import javax.crypto.SecretKey
-import javax.crypto.spec.GCMParameterSpec
 import kotlin.concurrent.thread
 
 @TauriPlugin(permissions = [Permission(alias = "mic", strings = [Manifest.permission.RECORD_AUDIO])])
@@ -128,15 +123,15 @@ class VoicePlugin(private val host: Activity) : Plugin(host) {
         }
     }
 
-    private val prefs = host.getSharedPreferences("voxpane", Activity.MODE_PRIVATE)
-    // Pairing clears the credential store. Device and server preferences survive it.
+    private val vault by lazy { ConnectionVault(host as MainActivity) }
     private val settings = host.getSharedPreferences("voxpane.settings", Activity.MODE_PRIVATE)
 
     @Command
     fun loadSettings(invoke: Invoke) {
         val server = invoke.getArgs().getString("server")
         val result = JSObject()
-        result.put("model", settings.getString("model:$server", ""))
+        val previous = if (server == "legacy") settings.getString("model:${invoke.getArgs().getString("legacyServer")}", "") else ""
+        result.put("model", settings.getString("model:$server", previous))
         if (settings.contains("micX") && settings.contains("micY")) {
             result.put("dock", JSObject().put("x", settings.getFloat("micX", 1f))
                 .put("y", settings.getFloat("micY", 1f)))
@@ -158,7 +153,6 @@ class VoicePlugin(private val host: Activity) : Plugin(host) {
             .putFloat("micY", args.getDouble("y").toFloat().coerceIn(0f, 1f)).apply()
         invoke.resolve()
     }
-    private val alias = "voxpane.pairing"
     private var active: Capture? = null
     private var prepared: AudioRecord? = null
 
@@ -307,51 +301,15 @@ class VoicePlugin(private val host: Activity) : Plugin(host) {
     }
 
     @Command
-    fun store(invoke: Invoke) {
-        try {
-            val key = KeyGenerator.getInstance("AES", "AndroidKeyStore").apply {
-                init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
-                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                    .setKeySize(256).build())
-            }.generateKey()
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.ENCRYPT_MODE, key)
-            val data = cipher.iv + cipher.doFinal(invoke.getRawArgs().toByteArray())
-            check(prefs.edit().putString("connection", Base64.encodeToString(data, Base64.NO_WRAP)).commit())
-            invoke.resolve()
-        } catch (_: Exception) {
-            invoke.reject("Could not save this connection securely.")
-        }
-    }
-
-    @Command
-    fun loadConnection(invoke: Invoke) {
-        val saved = prefs.getString("connection", null)
-        if (saved == null) {
-            invoke.resolve(JSObject())
-            return
-        }
-        try {
-            val bytes = Base64.decode(saved, Base64.NO_WRAP)
-            val key = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.getKey(alias, null) as SecretKey
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, bytes, 0, 12))
-            invoke.resolve(JSObject(String(cipher.doFinal(bytes, 12, bytes.size - 12))))
-        } catch (_: Exception) {
-            invoke.reject("Cannot unlock this connection. Pair again.")
-        }
-    }
-
-    @Command
-    fun forget(invoke: Invoke) {
-        release()
-        try {
-            check(prefs.edit().clear().commit())
-            KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(alias)
-            invoke.resolve()
-        } catch (_: Exception) {
-            invoke.reject("Could not clear the saved connection.")
+    fun profile(invoke: Invoke) {
+        (host as MainActivity).lifecycleScope.launch {
+            try {
+                val args = invoke.getArgs()
+                if (args.getString("action") == "remove") release()
+                invoke.resolve(JSObject(vault.execute(args).toString()))
+            } catch (e: Exception) {
+                invoke.reject(vault.failure(e))
+            }
         }
     }
 }

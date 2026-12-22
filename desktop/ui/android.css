@@ -37,6 +37,32 @@ input[type=checkbox] { vertical-align: middle; min-height: 0; width: 18px; heigh
 input[type=password], select { width: 100%; margin-top: 6px }
 #connect, #done, #talk { background: #a4eff0; color: #07252d }
 #forget { color: #ffb1b1 }
+#pairing { margin-top: 6px; padding-bottom: 24px }
+#pairing form { grid-template-columns: minmax(0, 1fr); gap: 10px }
+#editName, #addProfile { width: 100% }
+#closeProfile, #cancelPair { color: #a4eff0 }
+#closeProfile { font-size: 24px }
+#profileEditor { overflow-y: auto }
+#profileHost, #profileStatus { font-size: 14px; color: #bec4d7; overflow-wrap: anywhere }
+#profileStatus { color: #a4eff0 }
+#profileStatus.error { color: #ffb1b1 }
+#profileStatus:empty { display: none }
+#addProfile { border: 1px dashed #517477; background: transparent; margin-top: 12px }
+fieldset { margin: 14px 0; border: 1px solid #343c49; border-radius: 14px; padding: 4px 14px; min-width: 0 }
+legend { padding: 0 6px; font-size: 13px; color: #a4eff0 }
+fieldset label { padding: 10px 0; display: flex; align-items: center; gap: 12px }
+fieldset label + label { border-top: 1px solid #343c49 }
+fieldset input { accent-color: #a4eff0; min-height: 18px; width: 18px; flex: none; margin: 0 }
+fieldset label:has(:checked) { color: #a4eff0 }
+fieldset small, .profiles small { display: block; color: #a7b6c8; font-size: 12px; font-weight: 400 }
+.profiles > div { display: flex; align-items: center; margin-top: 8px; background: #222634; border-radius: 14px }
+.profiles > .active { background: #29373f; color: #a4eff0 }
+.profiles button { background: transparent }
+.profiles button:first-child { flex: 1; min-width: 0; text-align: left; overflow-wrap: anywhere }
+.profiles button[aria-current] { opacity: 1 }
+.profiles small { margin-top: 4px }
+.profiles .edit-session { width: 48px; height: 48px; flex: none }
+#preferences .profiles svg { margin: auto }
 #conversation { height: 100%; margin: 0; max-width: none; padding: 0; display: flex; flex-direction: column; position: relative }
 body.in-chat { background: #193438 }
 #conversation { background: #101218 }

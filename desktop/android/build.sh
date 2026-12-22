@@ -11,12 +11,32 @@ cp assets/icon.png "$main/res/mipmap-nodpi/voxpane.png"
 cp assets/icon.png "$main/res/drawable-nodpi/voxpane_artwork.png"
 cp android/launcher.xml "$main/res/mipmap-anydpi-v26/voxpane.xml"
 cp android/voxpane_mark.xml "$main/res/drawable/"
+cp -r android/res/. "$main/res/"
 sed -i -E 's|@mipmap/ic_launcher(_round)?"|@mipmap/voxpane"|g' "$main/AndroidManifest.xml"
 if ! grep -q REQUEST_INSTALL_PACKAGES "$main/AndroidManifest.xml"; then
   sed -i '/android.permission.INTERNET/a\    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />' "$main/AndroidManifest.xml"
 fi
-sed -i -E 's/(compileSdk|targetSdk) = 37$/\1 = 36/' gen/android/app/build.gradle.kts
-cp android/VoicePlugin.kt "$main/java/de/farsightcda/voxpane/"
+gradle=gen/android/app/build.gradle.kts
+sed -i -E 's/compileSdk = 36$/compileSdk = 37/;s/targetSdk = 37$/targetSdk = 36/' "$gradle"
+sed -i '/com.yubico.yubikit:fido-android-ui:/d' "$gradle"
+if ! grep -q androidx.biometric "$gradle"; then
+  sed -i '/^dependencies {/a\
+    implementation("androidx.biometric:biometric:1.1.0")\
+    implementation("androidx.credentials:credentials:1.6.0")\
+    implementation("androidx.credentials:credentials-play-services-auth:1.6.0")' "$gradle"
+fi
+if ! grep -q 'com.yubico.yubikit:fido:' "$gradle"; then
+  sed -i '/^dependencies {/a\
+    implementation("com.yubico.yubikit:android:3.4.0")\
+    implementation("com.yubico.yubikit:fido:3.4.0")' "$gradle"
+fi
+cp android/*.kt "$main/java/de/farsightcda/voxpane/"
+if ! grep -q android.permission.NFC "$main/AndroidManifest.xml"; then
+  sed -i '/android.permission.INTERNET/a\
+    <uses-permission android:name="android.permission.NFC" />\
+    <uses-feature android:name="android.hardware.nfc" android:required="false" />\
+    <uses-feature android:name="android.hardware.usb.host" android:required="false" />' "$main/AndroidManifest.xml"
+fi
 if ! grep -q RECORD_AUDIO "$main/AndroidManifest.xml"; then
   sed -i '/android.permission.INTERNET/a\    <uses-permission android:name="android.permission.RECORD_AUDIO" />' "$main/AndroidManifest.xml"
 fi
