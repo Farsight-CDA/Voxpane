@@ -343,6 +343,12 @@ aside {
   background: url("providers/generic.svg") center / contain no-repeat;
   flex: none;
 }
+.modelPicker [data-provider="opencode"]:before {
+  background-image: url("providers/opencode.svg");
+}
+.modelPicker [data-provider="opencode-go"]:before {
+  background-image: url("providers/opencode-go.svg");
+}
 .modelPicker [data-provider="openai"]:before {
   background-image: url("providers/openai.svg");
   width: 36px;
