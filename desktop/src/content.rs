@@ -1,13 +1,13 @@
 //! A single child view per card. Each navigation gets a fresh URL prefix,
 //! bound to that card and the selected answer's immutable snapshot.
+use crate::resources;
 use crate::{connected, state};
 use anyhow::{ensure, Context, Result};
-use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::Value;
 use tauri::{
     http::Response,
     webview::{NewWindowResponse, PageLoadEvent, WebviewBuilder},
-    AppHandle, LogicalPosition, LogicalSize, Manager, Rect, Url, Webview, WebviewUrl, Window, Wry,
+    AppHandle, LogicalPosition, LogicalSize, Manager, Rect, Url, Webview, WebviewUrl, Window,
 };
 use uuid::Uuid;
 
@@ -33,33 +33,8 @@ struct Document {
     hash: String,
 }
 
-fn origin() -> &'static str {
-    if cfg!(windows) {
-        "http://answer.localhost"
-    } else {
-        "answer://localhost"
-    }
-}
-
-fn mime(path: &str) -> Option<&'static str> {
-    Some(
-        match path.rsplit_once('.')?.1.to_ascii_lowercase().as_str() {
-            "css" => "text/css",
-            "png" => "image/png",
-            "jpg" | "jpeg" => "image/jpeg",
-            "gif" => "image/gif",
-            "webp" => "image/webp",
-            "avif" => "image/avif",
-            "svg" => "image/svg+xml",
-            "woff" => "font/woff",
-            "woff2" => "font/woff2",
-            _ => return None,
-        },
-    )
-}
-
-async fn resource(app: AppHandle, label: String, path: String) -> Result<Response<Vec<u8>>> {
-    let (session, message, file, kind) = {
+pub async fn resource(app: AppHandle, label: String, path: String) -> Result<Response<Vec<u8>>> {
+    let (session, message, id) = {
         let s = state(&app);
         let card = s
             .cards
@@ -74,44 +49,14 @@ async fn resource(app: AppHandle, label: String, path: String) -> Result<Respons
                 .header("Content-Security-Policy", POLICY)
                 .body(doc.html.as_bytes().to_vec())?);
         }
-        let file = path
-            .strip_prefix(&format!("/{}/", doc.id))
-            .context("Wrong document")?;
-        let kind = mime(file).context("Unsupported resource")?;
         let page = card.pages.get(doc.index).context("Missing answer")?;
         (
             card.session.clone().context("No session")?,
             page.message.clone(),
-            file.to_owned(),
-            kind,
+            doc.id,
         )
     };
-    let data = connected(&app)?.file(&session, &message, &file).await?;
-    Ok(Response::builder()
-        .header("Content-Type", kind)
-        .header("X-Content-Type-Options", "nosniff")
-        .header(
-            "Content-Security-Policy",
-            "default-src 'none'; style-src 'unsafe-inline'",
-        )
-        .body(STANDARD.decode(data)?)?)
-}
-
-pub fn register(builder: tauri::Builder<Wry>) -> tauri::Builder<Wry> {
-    builder.register_asynchronous_uri_scheme_protocol("answer", |ctx, req, responder| {
-        let request = resource(
-            ctx.app_handle().clone(),
-            ctx.webview_label().to_owned(),
-            req.uri().path().to_owned(),
-        );
-        tauri::async_runtime::spawn(async move {
-            responder.respond(
-                request
-                    .await
-                    .unwrap_or_else(|_| Response::builder().status(404).body(vec![]).unwrap()),
-            );
-        });
-    })
+    resources::serve(&connected(&app)?, &session, &message, id, &path).await
 }
 
 pub fn resize(window: &Window) -> Result<()> {
@@ -157,11 +102,7 @@ pub fn display(window: &Window, value: &Value) -> Result<()> {
     let revision = value["revision"].as_u64().context("Missing revision")?;
     let id = Uuid::new_v4();
     let file = value["source"].as_str().unwrap_or("inline.html");
-    ensure!(
-        crate::response::path(file) && file.ends_with(".html"),
-        "Invalid page path"
-    );
-    let url = Url::parse(&format!("{}/{id}/{file}", origin()))?;
+    let url = resources::document_url(id, file)?;
     let label = window.label().to_owned();
     {
         let mut s = state(window.app_handle());
@@ -246,20 +187,4 @@ pub fn event(view: &Webview, op: &str, value: Value) -> Result<Value> {
         view.eval(format!("requestAnimationFrame(()=>{{scrollTo(0,{y}); if ({anchor}) document.getElementById({anchor})?.scrollIntoView()}})"))?;
     }
     Ok(Value::Null)
-}
-
-#[test]
-fn subresources_are_not_documents() {
-    assert_eq!(mime("sub/style.css"), Some("text/css"));
-    assert_eq!(mime("assets/Chart.PNG"), Some("image/png"));
-    assert_eq!(mime("font.woff2"), Some("font/woff2"));
-    for path in [
-        "index.html",
-        "sub/other.html",
-        "script.js",
-        "image.png.exe",
-        "data",
-    ] {
-        assert_eq!(mime(path), None);
-    }
 }

@@ -5,6 +5,13 @@ if [[ ! -f gen/android/gradlew ]]; then
   tauri android init --ci --skip-targets-install
 fi
 main=gen/android/app/src/main
+# Use the desktop artwork for legacy launchers and the adaptive foreground.
+mkdir -p "$main/res/mipmap-nodpi" "$main/res/mipmap-anydpi-v26" "$main/res/drawable-nodpi"
+cp assets/icon.png "$main/res/mipmap-nodpi/voxpane.png"
+cp assets/icon.png "$main/res/drawable-nodpi/voxpane_artwork.png"
+cp android/launcher.xml "$main/res/mipmap-anydpi-v26/voxpane.xml"
+cp android/voxpane_mark.xml "$main/res/drawable/"
+sed -i -E 's|@mipmap/ic_launcher(_round)?"|@mipmap/voxpane"|g' "$main/AndroidManifest.xml"
 if ! grep -q REQUEST_INSTALL_PACKAGES "$main/AndroidManifest.xml"; then
   sed -i '/android.permission.INTERNET/a\    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />' "$main/AndroidManifest.xml"
 fi

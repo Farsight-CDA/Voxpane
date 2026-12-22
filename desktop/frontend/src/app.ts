@@ -1,6 +1,7 @@
 import { action, asset, snapshot, type Page, type Preferences, type Settings } from "./ipc"
 import { modelPicker } from "./modelPicker"
-import { utilities } from "./tailwind"
+import { answerDocument } from "./answer"
+import { settingsTabs } from "./tabs"
 
 function $(id: "delay" | "link" | "launch" | "alwaysOnTop" | "newName" | "profileName"): HTMLInputElement
 function $(id: "mic" | "activation" | "forward"): HTMLSelectElement
@@ -39,30 +40,9 @@ const defaults = modelPicker($("defaultPicker"), $("defaultModel"), (model) => {
   prefs.model = model
   save()
 }, selectListener)
-const tabs = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="tab"]'))
-function showTab(tab: HTMLButtonElement) {
+settingsTabs(tab => {
   if (picking) picked()
-  for (const item of tabs) {
-    item.tabIndex = item === tab ? 0 : -1
-    item.setAttribute("aria-selected", String(item === tab))
-    $(item.getAttribute("aria-controls")!).hidden = item !== tab
-  }
-  tab.focus()
   if (tab.id === "modelTab") defaults.reveal()
-}
-tabs.forEach((tab, index) => {
-  tab.onclick = () => showTab(tab)
-  tab.onkeydown = (event) => {
-    const next = {
-      ArrowDown: (index + 1) % tabs.length,
-      ArrowUp: (index + tabs.length - 1) % tabs.length,
-      Home: 0,
-      End: tabs.length - 1,
-    }[event.key]
-    if (next === undefined) return
-    event.preventDefault()
-    showTab(tabs[next])
-  }
 })
 function gestures() {
   const available = isWindows && /^(Middle|Mouse[45]|F(?:[1-9]|1\d|2[0-4]))$/.test(prefs.shortcut)
@@ -258,21 +238,6 @@ function configure(s: Settings, opened = false) {
   }
 }
 
-function wrap(html: string, css: string) {
-  const base = `
-    :root{color-scheme:dark;--paper:light-dark(#fff,#191c23);--ink:light-dark(#202531,#eef1f7);--accent:light-dark(#1756b7,#92bcff);--tint:light-dark(#edf4ff,#243652);--line:light-dark(#dce3ed,#383f4e)}
-    :root[data-voxpane-focused]{--paper:#1e2430}
-    *{box-sizing:border-box}body{margin:0;padding:22px 26px;font:16px/1.5 "Segoe UI Variable","Segoe UI",system-ui,sans-serif;background:var(--paper);color:var(--ink);overflow-wrap:anywhere}
-    img,svg{max-width:100%}pre{white-space:pre-wrap}pre,blockquote{background:var(--tint);padding:.75em 1em;border-radius:8px}
-    h1,h2,h3{line-height:1.25;font-weight:650;margin:1em 0 .45em}h1{font-size:1.65em;letter-spacing:-.025em}h2{font-size:1.2em}h3{font-size:1em}
-    p,ul,ol,blockquote,pre,table{margin:.75em 0}ul,ol{padding-left:1.4em}li+li{margin-top:.3em}blockquote{border-left:3px solid var(--accent)}
-    table{width:100%;border-collapse:collapse;font-size:.94em;font-variant-numeric:tabular-nums}th,td{text-align:left;padding:.5em .7em;border-bottom:1px solid var(--line)}th{background:var(--tint)}
-    a,h3,code,li::marker{color:var(--accent)}a{text-underline-offset:.15em}mark,code{background:var(--tint);padding:.08em .3em;border-radius:4px}body>:first-child{margin-top:0}body>:last-child{margin-bottom:0}
-  `
-  const styles = css ? `@layer theme, base, utilities; @layer base {${base}}${css}` : base
-  return `<!doctype html><meta charset="utf-8"><style>${styles}</style><body>${html}</body>`
-}
-
 const scroll = new Map<string, number>()
 let clock: number, resize: number
 let displayed: { index: number; request: number; source: string | null; height: number; y: number } | null = null
@@ -354,12 +319,12 @@ function insets() {
   }
 }
 async function display(page: Page, index: number, request: number, hash: string | null = null) {
-  const css = await utilities(page.html)
+  const html = await answerDocument(page.html)
   if (request !== revision) return
   const y = hash === null ? scroll.get(String(index)) || 0 : 0
   displayed = { index, request, source: page.source, height: 64, y }
   return action("display", {
-    index, revision: request, source: page.source, html: wrap(page.html, css), y, hash, ...insets(),
+    index, revision: request, source: page.source, html, y, hash, ...insets(),
   })
 }
 window.contentEvent = async (request, event) => {

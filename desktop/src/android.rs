@@ -1,13 +1,17 @@
 #![cfg(target_os = "android")]
 
 mod client;
+mod conversation;
+mod recording;
+mod resources;
 mod response;
 
 use anyhow::{ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use client::{Client, Model};
+use futures_util::StreamExt;
 use serde_json::{json, Value};
-use std::io::Cursor;
+use std::time::Duration;
 use tauri::{plugin::PluginHandle, Manager, State, Wry};
 use tokio::sync::Mutex;
 
@@ -17,31 +21,89 @@ struct Connection {
     server: String,
     models: Vec<Model>,
     session: Option<String>,
-    after: String,
+    voice: client::VoiceUpdate,
+    feed: Option<Feed>,
+    failures: u32,
+    selected: String,
     messages: Vec<String>,
+    document: Option<(uuid::Uuid, usize)>,
 }
 
-fn wav(pcm: &str) -> Result<Vec<u8>> {
+async fn resource(
+    app: tauri::AppHandle,
+    label: String,
+    path: String,
+) -> Result<tauri::http::Response<Vec<u8>>> {
+    ensure!(label == "main", "Unknown view");
+    let (api, session, message, id) = {
+        let state = app.state::<Mutex<Connection>>();
+        let c = state.lock().await;
+        let (id, index) = c.document.context("No document")?;
+        (
+            c.api.clone().context("Disconnected")?,
+            c.session.clone().context("No session")?,
+            c.messages.get(index).context("Unknown page")?.clone(),
+            id,
+        )
+    };
+    resources::serve(&api, &session, &message, id, &path).await
+}
+
+struct Feed(tauri::async_runtime::JoinHandle<()>);
+impl Drop for Feed {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+fn wake(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.eval("window.dispatchEvent(new Event('voice-refresh'))");
+    }
+}
+
+// Mobile observes sessions without claiming the desktop's show_card registration.
+async fn observe(app: tauri::AppHandle, api: Client) {
+    let mut attempt = 0;
+    loop {
+        match api.subscribe().await {
+            Ok(mut stream) => {
+                wake(&app);
+                while let Ok(Some(Ok(event))) =
+                    tokio::time::timeout(Duration::from_secs(60), stream.next()).await
+                {
+                    attempt = 0;
+                    if let Some(id) = conversation::changed_session(&event) {
+                        let state = app.state::<Mutex<Connection>>();
+                        let c = state.lock().await;
+                        if c.session.as_deref().is_some_and(|s| c.voice.tracks(s, id)) {
+                            wake(&app);
+                        }
+                    }
+                }
+            }
+            Err(e) if conversation::permanent(&e) => {
+                wake(&app);
+                return;
+            }
+            Err(_) => {}
+        }
+        tokio::time::sleep(conversation::reconnect_delay(attempt)).await;
+        attempt = attempt.saturating_add(1);
+    }
+}
+
+fn wav(pcm: &str) -> Result<Option<Vec<u8>>> {
     let data = STANDARD.decode(pcm)?;
     ensure!(
         (6400..=3840000).contains(&data.len()) && data.len() % 2 == 0,
         "Invalid recording"
     );
-    let mut buffer = Cursor::new(Vec::new());
-    let mut writer = hound::WavWriter::new(
-        &mut buffer,
-        hound::WavSpec {
-            channels: 1,
-            sample_rate: 16000,
-            bits_per_sample: 16,
-            sample_format: hound::SampleFormat::Int,
-        },
-    )?;
-    for pair in data.chunks_exact(2) {
-        writer.write_sample(i16::from_le_bytes([pair[0], pair[1]]))?;
-    }
-    writer.finalize()?;
-    Ok(buffer.into_inner())
+    let samples: Vec<_> = data
+        .chunks_exact(2)
+        .map(|p| i16::from_le_bytes([p[0], p[1]]))
+        .collect();
+    recording::encode(&samples)
 }
 
 impl Connection {
@@ -108,12 +170,35 @@ impl Connection {
                     .into_iter()
                     .filter(|m| m.audio)
                     .collect();
-                Ok(json!({"server":self.server,"models":self.models}))
+                self.feed = Some(Feed(tauri::async_runtime::spawn(observe(
+                    app.clone(),
+                    api.clone(),
+                ))));
+                let settings: Value = native
+                    .run_mobile_plugin_async("loadSettings", json!({"server":self.server}))
+                    .await?;
+                Ok(json!({"server":self.server,"models":self.models,"settings":settings}))
+            }
+            "saveModel" => {
+                let model = input["model"].as_str().context("Missing model")?;
+                ensure!(
+                    self.models.iter().any(|m| m.supports(model)),
+                    "Invalid voice model"
+                );
+                Ok(native
+                    .run_mobile_plugin_async(
+                        "saveModel",
+                        json!({"server":self.server,"model":model}),
+                    )
+                    .await?)
             }
             "new" => {
                 self.session = None;
-                self.after.clear();
+                self.voice = Default::default();
+                self.failures = 0;
+                self.selected.clear();
                 self.messages.clear();
+                self.document = None;
                 Ok(Value::Null)
             }
             "link" => {
@@ -128,6 +213,15 @@ impl Connection {
                 Ok(native
                     .run_mobile_plugin_async("browser", json!({"url":url.as_str()}))
                     .await?)
+            }
+            "document" => {
+                let index = input["index"].as_u64().context("Missing page")? as usize;
+                ensure!(index < self.messages.len(), "Unknown page");
+                let file = input["source"].as_str().unwrap_or("inline.html");
+                let id = uuid::Uuid::new_v4();
+                let url = resources::document_url(id, file)?;
+                self.document = Some((id, index));
+                Ok(json!(url.as_str()))
             }
             "download" => {
                 let session = self.session.as_deref().context("No conversation")?;
@@ -151,6 +245,27 @@ impl Connection {
                 let _ = std::fs::remove_file(file);
                 Ok(result?)
             }
+            "sessionModel" => {
+                let id = input["id"].as_str().context("Missing session ID")?;
+                let model = input["model"].as_str().context("Missing model")?;
+                ensure!(
+                    self.models.iter().any(|m| m.supports(model)),
+                    "Invalid voice model"
+                );
+                let active = self.session.as_deref() == Some(id);
+                if active {
+                    ensure!(!self.voice.busy, "Wait for the current response");
+                } else {
+                    api.session_info(id)
+                        .await?
+                        .context("Not a voice conversation")?;
+                }
+                tokio::time::timeout(Duration::from_secs(10), api.set_model(id, model)).await??;
+                if active {
+                    self.selected = model.to_owned();
+                }
+                Ok(Value::Null)
+            }
             "resume" => {
                 let id = input["id"].as_str().context("Missing session ID")?;
                 let (title, model, pages, update) = api
@@ -158,58 +273,98 @@ impl Connection {
                     .await?
                     .context("This is not a Voxpane voice conversation")?;
                 self.session = Some(id.to_owned());
-                self.after = update.after;
+                self.voice = update;
+                self.failures = 0;
+                self.selected = model.clone();
+                self.document = None;
                 self.messages = pages.iter().map(|p| p.message.clone()).collect();
                 Ok(json!({
                     "title":title, "model":model,
                     "pages":pages,
-                    "busy":update.busy || !update.owners.is_empty()
+                    "busy":self.voice.busy
                 }))
             }
             "send" => {
                 let capture: Value = native.run_mobile_plugin_async("finish", json!({})).await?;
-                let audio = wav(capture["pcm"].as_str().context("Missing recording")?)?;
+                let Some(audio) = wav(capture["pcm"].as_str().context("Missing recording")?)?
+                else {
+                    return Ok(Value::Null);
+                };
                 let model = input["model"].as_str().context("Select a model")?;
                 ensure!(
                     self.models.iter().any(|m| m.supports(model)),
                     "Invalid voice model"
                 );
                 if let Some(session) = &self.session {
-                    api.set_model(session, model).await?;
+                    if self.selected != model {
+                        api.set_model(session, model).await?;
+                    }
                 } else {
                     self.session = Some(api.create(model).await?);
                 }
+                self.selected = model.to_owned();
                 api.send(self.session.as_deref().unwrap(), audio, None)
                     .await?;
-                Ok(Value::Null)
+                Ok(json!(self.session))
             }
-            "updates" => {
+            "stop" => {
                 let session = self.session.as_deref().context("No conversation")?;
-                let update = api.voice_update(session, &self.after).await?;
-                let mut pages = Vec::new();
-                let mut resume = Vec::new();
-                let mut title = None;
-                for item in update.answers {
-                    let mut answer = response::parse(&item.text)?;
-                    resume.append(&mut answer.resume);
-                    if let Some(name) = answer.rename.take() {
-                        let _ = api.rename(session, &name).await;
-                        title = Some(name);
-                    }
-                    if let Some(page) = api.page(session, &item.id, answer).await? {
-                        pages.push(page);
-                    }
-                }
-                self.after = update.after;
-                self.messages
-                    .extend(pages.iter().map(|p| p.message.clone()));
-                Ok(
-                    json!({"session":session,"resume":resume,"pages":pages,"title":title,"busy":update.busy || !update.owners.is_empty()}),
-                )
+                tokio::time::timeout(Duration::from_secs(5), api.interrupt(session)).await??;
+                Ok(Value::Null)
             }
             _ => anyhow::bail!("Unknown action"),
         }
     }
+}
+
+// Do network reads outside the command lock so they cannot delay microphone release or Stop.
+async fn sync(connection: &Mutex<Connection>) -> Result<Value> {
+    let (api, session, after, failures) = {
+        let c = connection.lock().await;
+        (
+            c.api.clone().context("Connect first")?,
+            c.session.clone().context("No conversation")?,
+            c.voice.after.clone(),
+            c.failures,
+        )
+    };
+    let result = api.changes(&session, &after, failures >= 3).await;
+    let mut c = connection.lock().await;
+    if c.session.as_ref() != Some(&session) || c.voice.after != after {
+        return Ok(Value::Null);
+    }
+    let conversation::Changes {
+        update,
+        pages,
+        title,
+        resume,
+        errors,
+    } = match result {
+        Ok(batch) => batch,
+        Err(e) => {
+            c.failures = failures.saturating_add(1);
+            return Ok(
+                json!({"error":e.to_string(), "retry":!conversation::permanent(&e),
+                "delay":conversation::reconnect_delay(failures).as_millis()}),
+            );
+        }
+    };
+    c.failures = 0;
+    let refresh = update.discovered_owner(&session, &c.voice);
+    c.voice = update;
+    c.messages.extend(pages.iter().map(|p| p.message.clone()));
+    let busy = c.voice.busy;
+    drop(c);
+    if let Some(name) = title.clone() {
+        let id = session.clone();
+        tauri::async_runtime::spawn(async move {
+            let _ = api.rename(&id, &name).await;
+        });
+    }
+    Ok(
+        json!({"session":session,"resume":resume,"pages":pages,"title":title,"busy":busy,
+        "refresh":refresh,"errors":errors}),
+    )
 }
 
 #[tauri::command]
@@ -220,10 +375,26 @@ async fn voice(
     op: String,
     input: Value,
 ) -> Result<Value, String> {
-    // A cancelled gesture must be able to interrupt a pending first audio read.
-    if matches!(op.as_str(), "start" | "cancel") {
+    if op == "updates" {
+        return sync(&connection).await.map_err(|e| e.to_string());
+    }
+    if op == "sessionInfo" {
+        let id = input["id"].as_str().ok_or("Missing session ID")?;
+        let api = connection.lock().await.api.clone().ok_or("Connect first")?;
+        let (title, model) = api
+            .session_info(id)
+            .await
+            .map_err(|e| e.to_string())?
+            .ok_or("Not a voice conversation")?;
+        return Ok(json!({"title":title,"model":model}));
+    }
+    // Local gestures and system navigation must not wait on a network request.
+    if matches!(
+        op.as_str(),
+        "start" | "cancel" | "settingsVisible" | "saveDock"
+    ) {
         return native
-            .run_mobile_plugin_async::<Value>(op, json!({}))
+            .run_mobile_plugin_async::<Value>(op, input)
             .await
             .map_err(|e| e.to_string());
     }
@@ -237,7 +408,7 @@ async fn voice(
 
 #[tauri::mobile_entry_point]
 pub fn run() {
-    tauri::Builder::default()
+    resources::register(tauri::Builder::default())
         .manage(Mutex::new(Connection::default()))
         .plugin(
             tauri::plugin::Builder::<Wry>::new("voice")

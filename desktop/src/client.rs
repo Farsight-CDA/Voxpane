@@ -59,6 +59,15 @@ pub async fn redeem(link: &str) -> Result<(String, Zeroizing<String>)> {
     Ok((server, Zeroizing::new(pair.token)))
 }
 
+#[derive(Debug)]
+pub struct PresenceConflict;
+impl std::fmt::Display for PresenceConflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Another Voxpane client is connected. Exit it first.")
+    }
+}
+impl std::error::Error for PresenceConflict {}
+
 #[derive(Clone)]
 pub struct Client {
     http: reqwest::Client,
@@ -200,10 +209,7 @@ impl Client {
             ),
         )
         .await??;
-        ensure!(
-            result["ok"] == true,
-            "Another Voxpane client is connected. Exit it first."
-        );
+        ensure!(result["ok"] == true, PresenceConflict);
         Ok(())
     }
     pub async fn models(&self) -> Result<Vec<Model>> {
@@ -300,10 +306,7 @@ impl Client {
             .error_for_status()?;
         Ok(())
     }
-    pub async fn history(
-        &self,
-        session: &str,
-    ) -> Result<Option<(String, String, Vec<Page>, VoiceUpdate)>> {
+    pub async fn session_info(&self, session: &str) -> Result<Option<(String, String)>> {
         ensure!(response::id(session, "ses_"), "Invalid session ID");
         let info = self
             .http
@@ -324,6 +327,16 @@ impl Client {
             selection.push('#');
             selection.push_str(v)
         }
+        Ok(Some((field(&info, "title")?.into(), selection)))
+    }
+
+    pub async fn history(
+        &self,
+        session: &str,
+    ) -> Result<Option<(String, String, Vec<Page>, VoiceUpdate)>> {
+        let Some((title, selection)) = self.session_info(session).await? else {
+            return Ok(None);
+        };
         let mut pages = Vec::new();
         let mut update = self.voice_update(session, "").await?;
         for item in update.answers.drain(..) {
@@ -339,12 +352,7 @@ impl Client {
             update.busy || !pages.is_empty(),
             "No completed voice answers"
         );
-        Ok(Some((
-            field(&info, "title")?.into(),
-            selection,
-            pages,
-            update,
-        )))
+        Ok(Some((title, selection, pages, update)))
     }
     pub async fn page(&self, session: &str, message: &str, answer: Answer) -> Result<Option<Page>> {
         let mut page = Page {

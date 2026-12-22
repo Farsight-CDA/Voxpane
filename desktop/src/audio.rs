@@ -4,12 +4,11 @@ use cpal::{
     FromSample, SampleFormat, SizedSample,
 };
 use std::{
-    io::Cursor,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
-const RATE: u32 = 16000;
+use crate::recording::{encode, RATE};
 pub const LIMIT: Duration = Duration::from_secs(300);
 
 pub fn devices() -> Result<Vec<String>> {
@@ -109,46 +108,4 @@ where
         move |e| errors.lock().unwrap().error = Some(e.to_string()),
         None,
     )?)
-}
-
-fn encode(samples: &[i16]) -> Result<Option<Vec<u8>>> {
-    let active = samples
-        .as_chunks::<320>()
-        .0
-        .iter()
-        .filter(|frame| {
-            frame.iter().map(|&v| i64::from(v).pow(2)).sum::<i64>() as f64
-                > 10f64.powf(-4.5) * 32768. * 32768. * 320.
-        })
-        .take(3)
-        .count();
-    if active < 3 {
-        return Ok(None);
-    }
-    let mut wav = Cursor::new(Vec::new());
-    let mut writer = hound::WavWriter::new(
-        &mut wav,
-        hound::WavSpec {
-            channels: 1,
-            sample_rate: RATE,
-            bits_per_sample: 16,
-            sample_format: hound::SampleFormat::Int,
-        },
-    )?;
-    for &s in samples {
-        writer.write_sample(s)?
-    }
-    writer.finalize()?;
-    Ok(Some(wav.into_inner()))
-}
-
-#[test]
-fn activity_and_wav() {
-    assert!(encode(&[]).unwrap().is_none());
-    assert!(encode(&[0; 16000]).unwrap().is_none());
-    assert!(encode(&[400; 959]).unwrap().is_none());
-    let bytes = encode(&[400; 960]).unwrap().unwrap();
-    let reader = hound::WavReader::new(Cursor::new(bytes)).unwrap();
-    assert_eq!(reader.duration(), 960);
-    assert_eq!(reader.spec().sample_rate, 16000);
 }

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Silhouette for Android 13+ themed icons, aligned with the full-color asset. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="128" android:viewportHeight="128">
+    <group android:pivotX="64" android:pivotY="64" android:scaleX="0.62" android:scaleY="0.62">
+        <path android:fillColor="#ffffff" android:pathData="M15,27H43L62,70L82,27H113L78,100H49Z" />
+    </group>
+</vector>

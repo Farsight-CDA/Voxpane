@@ -1,0 +1,284 @@
+// Run with Node and Playwright after building the frontend. The native bridge
+// is simulated so a test can control the exact order of network events.
+import assert from "node:assert/strict"
+import { readFile } from "node:fs/promises"
+import { chromium } from "@playwright/test"
+
+const browser = await chromium.launch()
+try {
+  const page = await browser.newPage({ viewport: { width: 412, height: 915 }, hasTouch: true })
+  const saved = {}
+  await page.exposeFunction("preferences", (op, input) => {
+    if (op === "saveDock") saved.dock = input
+    if (op === "saveModel") saved.model = input.model
+    return saved
+  })
+  page.setDefaultTimeout(5000)
+  const config = JSON.parse(await readFile(new URL("../tauri.android.conf.json", import.meta.url)))
+  await page.route("https://tauri.localhost/**", route => {
+    const path = new URL(route.request().url()).pathname
+    return route.fulfill({
+      path: new URL(`../ui${path}`, import.meta.url).pathname,
+      headers: { "Content-Security-Policy": config.app.security.csp },
+    })
+  })
+  const assets = []
+  await page.route("https://answer.localhost/**", route => {
+    const path = new URL(route.request().url()).pathname
+    assets.push(path)
+    if (path.endsWith(".css")) return route.fulfill({
+      contentType: "text/css", body: `b { background-image:url(../../tile.svg); color:rgb(1,2,3) }`,
+    })
+    return route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="7" height="7"/>' })
+  })
+  await page.addInitScript(() => {
+    window.calls = []
+    window.busy = true
+    window.responses = []
+    window.__TAURI_INTERNALS__ = {
+      async invoke(_, { op, input }) {
+        window.calls.push(op)
+        if (op === "settingsVisible") window.settingsBackEnabled = input.visible
+        if (op === "connect") return { server: "https://example.org", models: [
+          { id: "voice/a", name: "A", variants: ["high"] },
+          { id: "voice/b", name: "B", variants: ["low", "max"] },
+          { id: "voice/c", name: "C", variants: [] },
+          ...Array.from({ length: 15 }, (_, i) => ({ id: `openai/demo${i}`, name: `Example ${i}`, variants: [] })),
+        ], settings: await window.preferences(op, input) }
+        if (op === "sessionInfo") return { title: "Third", model: "voice/b#low" }
+        if (op === "sessionModel") {
+          if (window.rejectSave) throw Error("Server unavailable")
+          if (window.saving) throw Error("Overlapping writes")
+          window.saving = true
+          await new Promise(resolve => setTimeout(resolve, 100))
+          window.saving = false
+          window.lastChange = input
+        }
+        if (op === "saveDock" || op === "saveModel") return window.preferences(op, input)
+        if (op === "send") return window.silent ? null : "ses_a"
+        if (op === "document") return `https://answer.localhost/doc${input.index}/${input.source ?? "inline.html"}`
+        if (op === "download") {
+          window.download = input
+          return { saved: true }
+        }
+        if (op === "resume") return { title: input.id === "ses_a" ? "Back again" : "Other",
+          model: window.lastChange?.id === input.id ? window.lastChange.model : "voice/a",
+          pages: [{ html: "Session restored" }], busy: false }
+        if (op === "stop") window.busy = false
+        if (op === "updates") return window.responses.shift() ?? {
+          session: "ses_a", busy: window.busy, pages: [], resume: [], errors: [],
+        }
+      },
+    }
+  })
+  await page.goto("https://tauri.localhost/android.html")
+  await page.getByText("Hold to talk", { exact: true }).waitFor()
+  assert.deepEqual(await page.evaluate(() => calls), ["connect","permission"])
+  const settings = page.getByRole("button", { name: "Settings" })
+  const subtitle = page.locator("#currentModel")
+  assert.equal(await subtitle.textContent(), "A")
+  const title = await page.locator("#title").boundingBox()
+  assert.ok((await subtitle.boundingBox()).y >= title.y + title.height)
+  assert.equal((await page.locator("#conversation header").boundingBox()).height, 50)
+  const gear = await settings.boundingBox()
+  assert.ok(gear.x + gear.width >= 395 && gear.y < 60 && gear.width >= 44)
+  await settings.tap()
+  await page.locator("#preferences").waitFor()
+  assert.equal(await page.evaluate(() => window.settingsBackEnabled), true)
+  await page.getByRole("tabpanel", { name: "Connection" }).waitFor()
+  await page.tap("#modelTab")
+  const defaults = page.locator("#defaultPicker")
+  const picker = page.locator("#sessionPicker")
+  const radio = (panel, value) => panel.locator(`input[value="${value}"]`)
+  async function checkLayout(panel) {
+    const list = panel.getByRole("radiogroup", {name: "Model", exact: true})
+    assert.ok(await list.evaluate(node => node.scrollHeight > node.clientHeight))
+    const levels = await panel.getByRole("radiogroup", {name: "Reasoning"}).boundingBox()
+    assert.ok(levels.y + levels.height <= page.viewportSize().height)
+  }
+  await checkLayout(defaults)
+  await page.fill("#defaultSearch", "openai example 12")
+  assert.equal(await defaults.locator("label[data-provider]:visible").count(), 1)
+  await page.fill("#defaultSearch", "voice/b")
+  assert.equal(await defaults.locator("label[data-provider]:visible").count(), 1)
+  await page.fill("#defaultSearch", "nothing")
+  await defaults.getByText("No matching models").waitFor()
+  await page.fill("#defaultSearch", "")
+  await radio(defaults,"high").tap()
+  await page.focus("#modelTab")
+  await page.keyboard.press("ArrowRight")
+  await page.getByRole("tabpanel", { name: "Connection" }).waitFor()
+  assert.equal(await page.getByRole("tab").count(), 2)
+  assert.equal(await page.getByRole("tabpanel").count(), 1)
+  assert.equal(await page.locator("#menu").isVisible(), false)
+  await page.tap("#done")
+  assert.equal(await subtitle.textContent(), "A · high")
+  assert.equal(await page.evaluate(() => window.settingsBackEnabled), false)
+  await page.hover("#talk")
+  await page.mouse.down()
+  await page.locator("#talk.live").waitFor()
+  assert.equal(await page.locator("footer").textContent(), "")
+  await page.mouse.up()
+  await page.waitForFunction(() => window.calls.includes("updates"))
+  await page.locator("#switcher[aria-busy=true]").waitFor()
+  await page.tap("#switcher")
+  await page.locator("#sessions [aria-current=true][aria-busy=true]").waitFor()
+  assert.ok(await page.locator(".edit-session").isDisabled())
+  await page.tap("#close")
+  await page.click("#talk", { delay: 250 })
+  await page.waitForFunction(() => window.calls.filter(c => c === "send").length === 2)
+  await page.tap("#stop")
+  await page.locator("#stop").waitFor({ state: "hidden" })
+  assert.equal(await page.locator("#switcher").getAttribute("aria-busy"), "false")
+  await page.evaluate(() => {
+    window.responses.push(
+      { error: "Offline", retry: true, delay: 200 },
+      { session: "ses_a", busy: false, pages: [{ html: 'First answer<img src="inline.svg">' }, {
+        source: "sub/page.html",
+        html: `<link rel="stylesheet" href="css/theme.css"><b>Background result</b>
+          <img src="preview.svg"><input type="range" style="width:90%"><a href="../file.apk">Download</a>`,
+      }], resume: [], errors: [] },
+    )
+    window.dispatchEvent(new Event("voice-refresh"))
+  })
+  await page.getByText("Reconnecting…").waitFor()
+  await page.frameLocator("iframe").getByText("Background result").waitFor()
+  await page.waitForFunction(() => {
+    const doc = document.querySelector("iframe").contentDocument
+    return doc.readyState === "complete" && doc.querySelector("img")?.naturalWidth === 7
+  })
+  assert.deepEqual(assets.sort(), ["/doc1/sub/css/theme.css", "/doc1/sub/preview.svg", "/doc1/tile.svg"])
+  await page.frameLocator("iframe").getByText("Download").tap()
+  assert.deepEqual(await page.evaluate(() => window.download), { index: 1, path: "file.apk" })
+  await settings.tap()
+  await page.tap("#modelTab")
+  await page.evaluate(() => window.dispatchEvent(new Event("settings-back")))
+  await page.locator("#preferences").waitFor({ state: "hidden" })
+  assert.equal(await page.evaluate(() => window.settingsBackEnabled), false)
+  await page.frameLocator("iframe").getByText("Background result").waitFor()
+  const bounds = await page.locator("iframe").boundingBox()
+  assert.equal(await page.locator("#prev,#next,header #position").count(), 0)
+  const counter = await page.locator("#position").boundingBox()
+  assert.equal(counter.x + counter.width, page.viewportSize().width - 8)
+  assert.equal(counter.y + counter.height, page.viewportSize().height - 6)
+  assert.equal(bounds.y + bounds.height, 915)
+  const cdp = await page.context().newCDPSession(page)
+  async function swipe(from, to, y = 300) {
+    for (const [type, x] of [["touchStart", from], ["touchMove", to], ["touchEnd", null]]) {
+      await cdp.send("Input.dispatchTouchEvent", { type, touchPoints: x ? [{ x, y }] : [] })
+    }
+  }
+  const slider = await page.frameLocator("iframe").locator("input").boundingBox()
+  await swipe(110, 305, slider.y + slider.height / 2)
+  await page.getByText("2/2").waitFor()
+  await swipe(110, 305)
+  await page.frameLocator("iframe").getByText("First answer").waitFor()
+  await page.getByText("1/2").waitFor()
+  await page.waitForFunction(() => document.querySelector("iframe").contentDocument.querySelector("img")?.naturalWidth === 7)
+  assert.ok(assets.includes("/doc0/inline.svg"))
+  await swipe(305, 110)
+  await page.frameLocator("iframe").getByText("Background result").waitFor()
+  const mic = await page.locator("#talk").boundingBox()
+  assert.ok(mic.y + mic.height < counter.y)
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{x: mic.x + 32, y: mic.y + 32}] })
+  for (let i = 1; i <= 16; i++) {
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{
+      x: mic.x + 32 - i * 19, y: mic.y + 32 - i * 24,
+    }] })
+  }
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] })
+  await page.waitForFunction(() => window.calls.includes("cancel"))
+  assert.ok((await page.locator("#talk").boundingBox()).x < 20)
+  assert.deepEqual(await page.locator("#position").boundingBox(), counter)
+  await page.evaluate(() => { window.silent = true })
+  await page.click("#talk", { delay: 250 })
+  await page.getByText("Recording too quiet · Nothing sent").waitFor()
+  await page.frameLocator("iframe").getByText("Background result").waitFor()
+  await page.getByText("2/2").waitFor()
+  assert.equal(await page.locator("#stop").isVisible(), false)
+  await page.tap("#switcher")
+  await page.tap("#new")
+  await page.tap("#switcher")
+  await page.getByRole("button", { name: "Conversation 1", exact: true }).tap()
+  await page.frameLocator("iframe").getByText("Session restored").waitFor()
+  assert.equal(await subtitle.textContent(), "A")
+  await page.evaluate(() => {
+    window.responses.push({ session: "ses_a", busy: false, pages: [], resume: ["ses_b", "ses_c"], errors: [] })
+    window.dispatchEvent(new Event("voice-refresh"))
+  })
+  await page.getByText("Other", { exact: true }).waitFor()
+  await page.tap("#switcher")
+  const third = page.locator(".session-row").filter({hasText: "Conversation 3"})
+  await third.getByText("Low").waitFor()
+  const active = page.locator(".session-row.active")
+  await active.locator(".edit-session").tap()
+  await checkLayout(picker)
+  await page.fill("#sessionSearch", "voice")
+  assert.equal(await picker.locator("label[data-provider]:visible").count(), 3)
+  await page.fill("#sessionSearch", "")
+  await radio(picker,"voice/c").tap()
+  assert.equal(await picker.getByRole("radiogroup", { name: "Reasoning" }).isVisible(), false)
+  await radio(picker,"voice/a").tap()
+  await page.locator("#backModels:enabled").waitFor()
+  await page.evaluate(() => { window.rejectSave = true })
+  await radio(picker,"voice/b").tap()
+  await page.getByText("Error: Server unavailable").waitFor()
+  assert.ok(await radio(picker,"voice/a").isChecked())
+  assert.equal(await subtitle.textContent(), "A")
+  await page.evaluate(() => { window.rejectSave = false })
+  await radio(picker,"voice/b").tap()
+  await radio(picker,"max").tap()
+  await radio(picker,"voice/c").tap()
+  await radio(picker,"voice/b").tap()
+  assert.ok(await radio(picker,"max").isChecked())
+  await page.tap("#backModels")
+  await active.getByText("Max").waitFor()
+  assert.equal(await subtitle.textContent(), "B · max")
+  assert.deepEqual(await page.evaluate(() => window.lastChange), {id: "ses_b", model: "voice/b#max"})
+  const other = page.locator(".session-row").filter({hasText: "Back again"})
+  await other.locator(".edit-session").tap()
+  await radio(picker,"high").tap()
+  await page.locator("#backModels:enabled").waitFor()
+  await page.evaluate(() => window.dispatchEvent(new Event("settings-back")))
+  await other.getByText("High").waitFor()
+  await other.locator(".edit-session").tap()
+  await page.tap("#doneModels")
+  await page.locator("#menu").waitFor({state:"hidden"})
+  await page.tap("#switcher")
+  assert.deepEqual(await page.evaluate(() => window.lastChange), {id: "ses_a", model: "voice/a#high"})
+  assert.equal(await subtitle.textContent(), "B · max")
+  assert.ok(await radio(defaults,"high").isChecked())
+  assert.equal(await page.evaluate(() => calls.filter(c => c === "saveModel").length), 1)
+  await page.getByRole("button", { name: "Close conversation: Conversation 3" }).tap()
+  await page.getByRole("button", { name: "Close conversation: Other" }).tap()
+  await page.locator("#title").getByText("Back again", { exact: true }).waitFor()
+  assert.equal(await subtitle.textContent(), "A · high")
+  await page.tap("#switcher")
+  await page.getByRole("button", { name: "Close conversation: Back again" }).tap()
+  await page.getByText("Hold to talk", { exact: true }).waitFor()
+  await page.tap("#switcher")
+  assert.equal(await page.locator("#sessions button").count(), 0)
+  await page.tap("#close")
+  assert.deepEqual(await page.evaluate(() => window.calls.filter(c => ["send", "stop"].includes(c))),
+    ["send", "send", "stop", "send"])
+  assert.equal(saved.model, "voice/a#high")
+  assert.equal(saved.dock.x, 0)
+  await page.evaluate(() => localStorage.clear())
+  await page.reload()
+  await page.getByText("Hold to talk", { exact: true }).waitFor()
+  assert.ok(await radio(defaults,"high").isChecked())
+  assert.equal(await subtitle.textContent(), "A · high")
+  await page.waitForFunction(() => document.getElementById("talk").getBoundingClientRect().left < 20)
+  await page.evaluate(() => { window.silent = true })
+  await page.click("#talk", { delay: 250 })
+  await page.getByText("Recording too quiet · Nothing sent").waitFor()
+  assert.equal(await page.locator("#stop").isVisible(), false)
+  assert.equal(await page.evaluate(() => calls.includes("updates")), false)
+  saved.model = "unavailable"
+  await page.reload()
+  await page.getByText("Hold to talk", { exact: true }).waitFor()
+  assert.ok(await radio(defaults,"voice/a").isChecked())
+  console.log("Passed: settings tabs, first hold, quiet recordings, steering, stop, reconnect, resources, swipe, page count, mic position, session menu")
+} finally {
+  await browser.close()
+}

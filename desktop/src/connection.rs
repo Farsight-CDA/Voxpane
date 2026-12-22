@@ -1,6 +1,7 @@
+use crate::profiles::{name, Profile, Profiles};
 use crate::{client::Client, feedback, state, status, update, windows, windows::settings};
 use anyhow::{bail, ensure, Context, Result};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::Value;
 use std::{fs, path::PathBuf, time::Duration};
 use tauri::{AppHandle, Manager, Url};
@@ -24,30 +25,7 @@ pub struct Session {
     token: Option<Zeroizing<String>>,
 }
 
-#[derive(Clone, Default, Serialize, Deserialize)]
-pub struct Profiles {
-    pub entries: Vec<Profile>,
-    pub selected: String,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-pub struct Profile {
-    pub id: String,
-    pub name: String,
-    pub local: bool,
-    pub model: String,
-    #[serde(default)]
-    pub listening_model: String,
-}
-
 impl Profiles {
-    fn get(&self, id: &str) -> Result<&Profile> {
-        self.entries
-            .iter()
-            .find(|p| p.id == id)
-            .context("Unknown connection")
-    }
-
     fn store(&self, config: &Connections) -> Result<()> {
         save(
             &config.path.with_file_name("profiles.json"),
@@ -81,21 +59,9 @@ pub fn save_model(app: &AppHandle, model: &str, listening: bool) -> Result<()> {
         );
     }
     let mut profiles = s.profiles.clone();
-    if let Some(p) = profiles
-        .entries
-        .iter_mut()
-        .find(|p| p.id == s.connection.id)
-    {
-        let field = if listening {
-            &mut p.listening_model
-        } else {
-            &mut p.model
-        };
-        if field != model {
-            *field = model.to_owned();
-            profiles.store(&config)?;
-            s.profiles = profiles;
-        }
+    if profiles.set_model(&s.connection.id, model, listening) {
+        profiles.store(&config)?;
+        s.profiles = profiles;
     }
     if listening {
         s.listening_model = model.to_owned();
@@ -247,16 +213,6 @@ impl Drop for Switch {
     }
 }
 
-fn name(value: &Value, fallback: &str) -> Result<String> {
-    let text = value["name"].as_str().unwrap_or_default().trim();
-    let text = if text.is_empty() { fallback } else { text };
-    ensure!(
-        !text.is_empty() && text.chars().count() <= 80 && !text.chars().any(char::is_control),
-        "Enter a connection name of up to 80 characters"
-    );
-    Ok(text.to_owned())
-}
-
 pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<()> {
     let config = app.state::<Connections>();
     let _guard = config
@@ -264,6 +220,7 @@ pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<()> {
         .try_lock()
         .context("Connection setup in progress")?;
     let id = value["id"].as_str().unwrap_or_default();
+    let input_name = value["name"].as_str().unwrap_or_default();
     let mut profiles = state(app).profiles.clone();
     if op == "sessionOnly" {
         let mut s = state(app);
@@ -287,18 +244,9 @@ pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<()> {
                     fs::remove_file(path)?;
                 }
             }
-            profiles.entries.retain(|p| p.id != id);
-            if profiles.selected == id {
-                profiles.selected.clear();
-            }
+            profiles.remove(id)?;
         } else {
-            let label = name(value, "")?;
-            profiles
-                .entries
-                .iter_mut()
-                .find(|p| p.id == id)
-                .unwrap()
-                .name = label;
+            profiles.rename(id, input_name)?;
         }
         profiles.store(&config)?;
         {
@@ -337,17 +285,20 @@ pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<()> {
             let mut s = state(app);
             ensure!(s.connection.active, "Connection expired");
             let id = s.connection.id.clone();
-            let label = name(value, s.connection.server.as_deref().unwrap_or("Remote"))?;
+            let label = name(
+                input_name,
+                s.connection.server.as_deref().unwrap_or("Remote"),
+            )?;
             let path = config.slot(&id)?;
-            save(&path, &serde_json::to_vec(&vault)?)?;
-            profiles.entries.push(Profile {
+            profiles.add(Profile {
                 id: id.clone(),
                 name: label,
                 local: false,
                 model: s.prefs.model.clone(),
                 listening_model: s.listening_model.clone(),
-            });
-            profiles.selected = id;
+            })?;
+            profiles.select(Some(&id))?;
+            save(&path, &serde_json::to_vec(&vault)?)?;
             if let Err(e) = profiles.store(&config) {
                 let _ = fs::remove_file(path);
                 return Err(e);
@@ -364,18 +315,14 @@ pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<()> {
     let target = match op {
         "select" => Some(profiles.get(id)?.clone()),
         "local" => {
-            ensure!(
-                !profiles.entries.iter().any(|p| p.local),
-                "Local is already saved"
-            );
             let p = Profile {
                 id: uuid::Uuid::new_v4().to_string(),
-                name: name(value, "Local")?,
+                name: name(input_name, "Local")?,
                 local: true,
                 model: String::new(),
                 listening_model: String::new(),
             };
-            profiles.entries.push(p.clone());
+            profiles.add(p.clone())?;
             Some(p)
         }
         "pair" | "disconnect" => None,
@@ -434,7 +381,7 @@ pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<()> {
         ))
     };
     let old_cards = update::snapshot(app)?;
-    profiles.selected = target.as_ref().map(|p| p.id.clone()).unwrap_or_default();
+    profiles.select(target.as_ref().map(|p| p.id.as_str()))?;
     profiles.store(&config)?;
     let listener = state(app).listener.take();
     if let Some(task) = listener {
@@ -489,8 +436,8 @@ pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<()> {
     Ok(())
 }
 
-pub fn disconnected(app: &AppHandle) {
-    {
+pub fn offline(app: &AppHandle) {
+    let labels = {
         let mut s = state(app);
         s.client = None;
         // A live subscription cannot clear the clock once the stream is gone.
@@ -499,6 +446,17 @@ pub fn disconnected(app: &AppHandle) {
             card.activity(false);
             card.status = "Disconnected".into();
         }
+        s.cards.keys().cloned().collect::<Vec<_>>()
+    };
+    for label in labels {
+        crate::notify(app, &label);
+    }
+}
+
+pub fn disconnected(app: &AppHandle) {
+    offline(app);
+    {
+        let mut s = state(app);
         s.models.clear();
         s.connection.active = false;
         #[cfg(windows)]

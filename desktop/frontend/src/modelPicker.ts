@@ -35,9 +35,33 @@ function column(title: string) {
   return group
 }
 
-export function modelPicker(root: HTMLElement, summary: HTMLElement, change: (value: string) => void, listen: (value: string) => void) {
+export function modelSummary(summary: HTMLElement, catalog: Model[], selection: string) {
+  const [id, variant = ""] = selection.split("#")
+  const current = catalog.find(m => m.id === id)
+  summary.replaceChildren(span("modelName", current?.name || id || "Choose model"))
+  summary.dataset.provider = id.split("/")[0]
+  if (id && (!current || (variant && !current.variants.includes(variant)))) summary.append(span("missing", "(unavailable)"))
+  else if (current?.variants.length) summary.append(effort(variant))
+}
+
+export function modelPicker(root: HTMLElement, summary: HTMLElement | null, change: (value: string) => void, listen?: (value: string) => void) {
   const models = column("Model")
   const levels = column("Reasoning")
+  const empty = span("emptyModels", "No matching models")
+  let query = ""
+  function filter(text: string) {
+    query = text
+    const terms = text.toLowerCase().trim().split(/\s+/)
+    let matches = 0
+    for (const row of models.querySelectorAll("label")) {
+      const key = `${row.title} ${row.textContent} ${row.dataset.provider || ""}`.toLowerCase()
+      row.hidden = !terms.every(term => key.includes(term))
+      if (!row.hidden) matches++
+    }
+    empty.hidden = matches > 0
+    models.scrollTop = 0
+    reveal()
+  }
   const nav = document.createElement("button")
   nav.type = "button"
   nav.className = "listeningNav"
@@ -81,7 +105,7 @@ export function modelPicker(root: HTMLElement, summary: HTMLElement, change: (va
 
   function render(all: Model[], primary: string, audio: string, scope = "") {
     const primaryId = primary.split("#")[0]
-    const external = all.find(m => m.id === primaryId)?.audio === false
+    const external = !!listen && all.find(m => m.id === primaryId)?.audio === false
     if (!external || scope !== connection) listening = false
     const key = JSON.stringify([all, primary, audio, scope, listening])
     if (key === last) return
@@ -122,7 +146,7 @@ export function modelPicker(root: HTMLElement, summary: HTMLElement, change: (va
       const next = model.id + (value ? "#" + value : "")
       if (listening) {
         render(all, main, next, scope)
-        listen(next)
+        listen?.(next)
       } else {
         render(all, next, listener, scope)
         change(next)
@@ -149,22 +173,19 @@ export function modelPicker(root: HTMLElement, summary: HTMLElement, change: (va
     } else {
       levels.append(span("noLevels", "No reasoning levels"))
     }
-    if (!listening) {
-      summary.replaceChildren(span("modelName", current?.name || id || "Choose model"))
-      if (missing && id) summary.append(span("missing", "(unavailable)"))
-      else if (variants.length) summary.append(effort(variant))
-    }
+    if (!listening && summary) modelSummary(summary, all, main)
+    models.append(empty)
+    filter(query)
     if (focused === models || focused === levels) {
       focused.querySelector<HTMLInputElement>("input:checked")?.focus({ preventScroll: true })
     }
-    reveal()
   }
 
   function reveal() {
     for (const group of [models, levels]) {
-      const row = group.querySelector("input:checked")?.parentElement
+      const row = group.querySelector("label:not([hidden]) input:checked")?.parentElement
       group.scrollTop = row ? row.offsetTop - (group.clientHeight - row.offsetHeight) / 2 : 0
     }
   }
-  return { render, reveal, back }
+  return { render, reveal, back, filter }
 }

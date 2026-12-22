@@ -280,7 +280,19 @@ try:
     assert not pinned(window)
     toggle_pin(window)
     assert pinned(window)
+    # Lose the idle event during an SSE outage. Reconnect must recover the
+    # background answer from the checkpoint, without replaying the prompt.
+    previous_stream = events
+    previous_stream.put(None)
     background_done.set()
+    for _ in range(100):
+        if events is not previous_stream:
+            break
+        time.sleep(.1)
+    assert events is not previous_stream, "Event stream was not reconnected"
+    time.sleep(1)
+    color_region(screenshot("reconnected"), (18,120,171))
+    assert calls.count("prompt") == 1
     for _ in range(2):
         events.put({"type":"session.idle","data":{"sessionID":session}})
     time.sleep(1)

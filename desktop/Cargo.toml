@@ -16,6 +16,9 @@ tauri-build = { version = "2", features = [] }
 anyhow = "1"
 base64 = "0.22"
 hound = "3"
+uuid = { version = "1", features = ["v4"] }
+eventsource-stream = "0.2"
+futures-util = "0.3"
 regex = "1"
 ring = "0.17"
 zeroize = "1"
@@ -32,8 +35,6 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-
 cpal = "0.16"
 dirs = "7"
 semver = "1"
-eventsource-stream = "0.2"
-futures-util = "0.3"
 interprocess = "2.4.11"
 open = { version = "5", features = ["shellexecute-on-windows"] }
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
@@ -43,8 +44,6 @@ tauri-plugin-autostart = "2"
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-single-instance = "2"
 tokio = { version = "1", features = ["process", "time", "sync", "macros"] }
-uuid = { version = "1", features = ["v4"] }
-
 [target.'cfg(target_os = "linux")'.dependencies]
 raw-window-handle = "0.6"
 x11rb = "0.13"

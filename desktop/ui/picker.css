@@ -1,0 +1,30 @@
+:is(.modelPicker label, .model-summary)[data-provider]::before {
+  content: "";
+  width: var(--logo, 18px);
+  height: var(--logo, 18px);
+  background: url("providers/generic.svg") center / contain no-repeat;
+  flex: none;
+}
+:is(.modelPicker label, .model-summary)[data-provider="opencode"]::before { background-image: url("providers/opencode.svg") }
+:is(.modelPicker label, .model-summary)[data-provider="opencode-go"]::before { background-image: url("providers/opencode-go.svg") }
+:is(.modelPicker label, .model-summary)[data-provider="openai"]::before {
+  background-image: url("providers/openai.svg");
+  transform: scale(2);
+}
+:is(.modelPicker label, .model-summary):is([data-provider="claude-agent"], [data-provider="anthropic"])::before {
+  background-image: url("providers/claude.svg");
+}
+:is(.modelPicker label, .model-summary)[data-provider="antigravity-acp"]::before {
+  background-image: url("providers/antigravity.png");
+  transform: scale(1.44);
+}
+.bars, .automatic {
+  display: inline-flex;
+  flex: none;
+  align-items: end;
+  gap: 2px;
+  width: 16px;
+  height: 13px;
+}
+.bars i { width: 2.5px; background: currentColor; border-radius: 1px }
+.automatic { width: 13px; margin-right: 3px; border: 1.5px dashed; border-radius: 50% }

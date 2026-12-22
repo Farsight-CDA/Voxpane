@@ -6,6 +6,8 @@ import android.app.AlertDialog
 import android.content.Intent
 import android.net.Uri
 import android.webkit.MimeTypeMap
+import android.webkit.WebView
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.ActivityResult
 import app.tauri.annotation.ActivityCallback
 import java.io.File
@@ -35,6 +37,30 @@ import kotlin.concurrent.thread
 
 @TauriPlugin(permissions = [Permission(alias = "mic", strings = [Manifest.permission.RECORD_AUDIO])])
 class VoicePlugin(private val host: Activity) : Plugin(host) {
+    private lateinit var settingsBack: OnBackPressedCallback
+
+    override fun load(webView: WebView) {
+        settingsBack = object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                webView.evaluateJavascript("window.dispatchEvent(new Event('settings-back'))", null)
+            }
+        }
+    }
+
+    @Command
+    fun settingsVisible(invoke: Invoke) {
+        val visible = invoke.getArgs().getBoolean("visible")
+        host.runOnUiThread {
+            // Register last, ahead of Tauri's WebView history handler, only in Settings.
+            settingsBack.remove()
+            if (visible) {
+                val activity = host as AppCompatActivity
+                activity.onBackPressedDispatcher.addCallback(activity, settingsBack)
+            }
+            invoke.resolve()
+        }
+    }
+
     @Command
     fun browser(invoke: Invoke) {
         val uri = Uri.parse(invoke.getArgs().getString("url"))
@@ -103,6 +129,35 @@ class VoicePlugin(private val host: Activity) : Plugin(host) {
     }
 
     private val prefs = host.getSharedPreferences("voxpane", Activity.MODE_PRIVATE)
+    // Pairing clears the credential store. Device and server preferences survive it.
+    private val settings = host.getSharedPreferences("voxpane.settings", Activity.MODE_PRIVATE)
+
+    @Command
+    fun loadSettings(invoke: Invoke) {
+        val server = invoke.getArgs().getString("server")
+        val result = JSObject()
+        result.put("model", settings.getString("model:$server", ""))
+        if (settings.contains("micX") && settings.contains("micY")) {
+            result.put("dock", JSObject().put("x", settings.getFloat("micX", 1f))
+                .put("y", settings.getFloat("micY", 1f)))
+        }
+        invoke.resolve(result)
+    }
+
+    @Command
+    fun saveModel(invoke: Invoke) {
+        val args = invoke.getArgs()
+        settings.edit().putString("model:" + args.getString("server"), args.getString("model")).apply()
+        invoke.resolve()
+    }
+
+    @Command
+    fun saveDock(invoke: Invoke) {
+        val args = invoke.getArgs()
+        settings.edit().putFloat("micX", args.getDouble("x").toFloat().coerceIn(0f, 1f))
+            .putFloat("micY", args.getDouble("y").toFloat().coerceIn(0f, 1f)).apply()
+        invoke.resolve()
+    }
     private val alias = "voxpane.pairing"
     private var active: Capture? = null
     private var prepared: AudioRecord? = null

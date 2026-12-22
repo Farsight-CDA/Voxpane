@@ -336,34 +336,6 @@ aside {
   height: 1px;
   padding: 0;
 }
-.modelPicker [data-provider]:before {
-  content: "";
-  width: 18px;
-  height: 18px;
-  background: url("providers/generic.svg") center / contain no-repeat;
-  flex: none;
-}
-.modelPicker [data-provider="opencode"]:before {
-  background-image: url("providers/opencode.svg");
-}
-.modelPicker [data-provider="opencode-go"]:before {
-  background-image: url("providers/opencode-go.svg");
-}
-.modelPicker [data-provider="openai"]:before {
-  background-image: url("providers/openai.svg");
-  width: 36px;
-  height: 36px;
-  margin: 0 -9px;
-}
-.modelPicker :is([data-provider="claude-agent"], [data-provider="anthropic"]):before {
-  background-image: url("providers/claude.svg");
-}
-.modelPicker [data-provider="antigravity-acp"]:before {
-  background-image: url("providers/antigravity.png");
-  width: 26px;
-  height: 26px;
-  margin: 0 -4px;
-}
 .modelPicker label:hover { background: #ffffff0b }
 .modelPicker label:has(:checked) { background: #314665; color: #e3efff }
 .modelPicker label:has(:focus-visible) { outline: 2px solid var(--accent) }
@@ -393,16 +365,6 @@ aside {
 #defaultPreview { margin-top: 16px; font-size: 12px; color: var(--secondary) }
 #defaultModel { margin-left: auto; font-size: 13px; color: var(--ink) }
 #defaultModel .effort, #sessionModel .effort { color: #a8cafe; flex: none; max-width: 110px }
-.bars, .automatic {
-  display: inline-flex;
-  flex: none;
-  align-items: end;
-  gap: 2px;
-  width: 16px;
-  height: 13px;
-}
-.bars i { width: 2.5px; background: currentColor; border-radius: 1px }
-.automatic { width: 13px; margin-right: 3px; border: 1.5px dashed; border-radius: 50% }
 @media (max-height: 150px) {
   #sessionPicker .columnTitle { display: none }
 }

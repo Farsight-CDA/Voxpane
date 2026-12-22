@@ -4,11 +4,15 @@ mod audio;
 mod client;
 mod connection;
 mod content;
+mod conversation;
 mod feedback;
 #[cfg(any(windows, test))]
 mod gesture;
 #[cfg(windows)]
 mod passkey;
+mod profiles;
+mod recording;
+mod resources;
 mod response;
 mod update;
 #[cfg(any(windows, test))]
@@ -19,10 +23,9 @@ mod windows;
 
 use anyhow::{ensure, Context, Result};
 use client::{Client, Model, Page};
-use eventsource_stream::Eventsource;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::json;
 use std::{
     collections::HashMap,
     sync::{mpsc, Mutex},
@@ -98,7 +101,7 @@ struct Card {
 #[derive(Default)]
 struct State {
     connection: connection::Session,
-    profiles: connection::Profiles,
+    profiles: profiles::Profiles,
     switching: bool,
     parked: HashMap<String, Vec<(update::Bounds, update::Popup)>>,
     listener: Option<tauri::async_runtime::JoinHandle<()>>,
@@ -155,15 +158,7 @@ fn status(app: &AppHandle, message: &str) {
 }
 
 async fn listen(app: &AppHandle, api: &Client, client: &str) -> Result<()> {
-    let response = timeout(Duration::from_secs(15), api.events()).await??;
-    let mut stream = response.bytes_stream().eventsource();
-    let first = timeout(Duration::from_secs(15), stream.next())
-        .await?
-        .context("No server event")??;
-    ensure!(
-        serde_json::from_str::<Value>(&first.data)?["type"] == "server.connected",
-        "Unexpected server event"
-    );
+    let mut stream = api.subscribe().await?;
     let mut beat = interval(Duration::from_secs(5));
     let mut pulse = tokio::time::Instant::now();
     let mut ready = false;
@@ -172,8 +167,16 @@ async fn listen(app: &AppHandle, api: &Client, client: &str) -> Result<()> {
             _=beat.tick()=>{if !state(app).updating {api.presence(client,true).await?;}}
             _=tokio::time::sleep_until(pulse+Duration::from_secs(12))=>anyhow::bail!("Lost heartbeat"),
             next=stream.next()=>{
-                let event:Value=serde_json::from_str(&next.context("Stream closed")??.data)?;
+                let event=next.context("Stream closed")??;
                 let data=&event["data"];
+                if let Some(id)=conversation::changed_session(&event){
+                    for c in state(app).cards.values(){
+                        if c.session.as_deref().is_some_and(|s| c.voice.tracks(s,id)){
+                            c.refresh();
+                        }
+                    }
+                    continue;
+                }
                 match event["type"].as_str(){
                     Some("rpc.voxpane.pulse")=>{
                         pulse=tokio::time::Instant::now();
@@ -188,16 +191,6 @@ async fn listen(app: &AppHandle, api: &Client, client: &str) -> Result<()> {
                                 label.clone()
                             }).collect();
                             for label in labels{notify(app,&label)}
-                        }
-                    }
-                    Some("session.status" | "session.idle" | "experimental.job.updated"
-                        | "session.execution.succeeded" | "session.execution.failed" | "session.execution.interrupted")=>{
-                        if let Some(id)=data["sessionID"].as_str().or_else(||data["info"]["sessionID"].as_str()){
-                            for c in state(app).cards.values(){
-                                if c.session.as_deref()==Some(id) || c.voice.owners.iter().any(|owner|owner==id){
-                                    c.refresh();
-                                }
-                            }
                         }
                     }
                     Some("session.renamed")=>{
@@ -223,9 +216,20 @@ async fn listen(app: &AppHandle, api: &Client, client: &str) -> Result<()> {
 }
 
 async fn network(app: AppHandle, client: String, connection: Client) {
-    if let Err(e) = listen(&app, &connection, &client).await {
-        connection::disconnected(&app);
-        notice(&app, &format!("Disconnected: {e}"));
+    let mut attempt = 0;
+    while let Err(e) = listen(&app, &connection, &client).await {
+        if conversation::permanent(&e) || e.is::<client::PresenceConflict>() {
+            connection::disconnected(&app);
+            notice(&app, &format!("Disconnected: {e}"));
+            break;
+        }
+        if state(&app).client.is_some() {
+            attempt = 0;
+        }
+        connection::offline(&app);
+        status(&app, "Reconnecting…");
+        tokio::time::sleep(conversation::reconnect_delay(attempt)).await;
+        attempt = attempt.saturating_add(1);
     }
 }
 
@@ -312,37 +316,13 @@ async fn sync_voice(app: &AppHandle, label: &str, last_attempt: bool) -> Result<
             c.voice.after.clone(),
         )
     };
-    let mut update = api.voice_update(&session, &after).await?;
-    let mut pages = Vec::new();
-    let mut errors = Vec::new();
-    let mut title = None;
-    let mut resume = Vec::new();
-    for item in update.answers.drain(..) {
-        if item.text.is_empty() {
-            errors.push("OpenCode did not finish this turn".to_string());
-            continue;
-        }
-        let mut answer = match response::parse(&item.text) {
-            Ok(answer) => answer,
-            Err(e) => {
-                errors.push(e.to_string());
-                continue;
-            }
-        };
-        title = answer.rename.take().or(title);
-        resume.append(&mut answer.resume);
-        match api.page(&session, &item.id, answer).await {
-            Ok(Some(mut page)) => {
-                page.seconds = item.seconds;
-                page.model = item.model;
-                pages.push(page);
-            }
-            Ok(None) => {}
-            // A missing artifact must not block all subsequent updates.
-            Err(e) if last_attempt => errors.push(e.to_string()),
-            Err(e) => return Err(e),
-        }
-    }
+    let conversation::Changes {
+        update,
+        pages,
+        mut errors,
+        title,
+        resume,
+    } = api.changes(&session, &after, last_attempt).await?;
     if connected(app).is_err() || !state(app).cards.contains_key(label) {
         return Ok(());
     }
@@ -373,11 +353,7 @@ async fn sync_voice(app: &AppHandle, label: &str, last_attempt: bool) -> Result<
         }
         // A newly discovered descendant may have finished while loading files,
         // before its events could be routed to this card.
-        if update
-            .owners
-            .iter()
-            .any(|id| id != &session && !c.voice.owners.contains(id))
-        {
+        if update.discovered_owner(&session, &c.voice) {
             c.refresh();
         }
         let queued = c
@@ -665,7 +641,7 @@ fn main() {
         }
     };
     let (tx, rx) = mpsc::channel();
-    content::register(tauri::Builder::default())
+    resources::register(tauri::Builder::default())
         .manage(tx.clone())
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             settings(app)

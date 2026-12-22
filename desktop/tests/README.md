@@ -6,6 +6,20 @@ arrives. The test updates the app while a reply is pending, then checks
 that the first and final answers are available in the restored session.
 It also verifies that a failed update rolls back without losing a recording.
 Build numbers are simulated only in the integration-test binary.
+The fixture also closes the event stream while a background answer becomes
+available. The restored stream must recover the answer without another prompt.
+
+## Android UI
+
+After building the frontend, run `node tests/android.mjs` from `desktop/` with
+`@playwright/test` and Chromium installed. The test simulates the native bridge
+and checks settings tabs, system back, model and microphone preferences
+after a reload with cleared WebView storage, first-press recording, discarded quiet takes,
+swiping, page counter placement, dragging the microphone, switching
+conversations, follow-ups, cancellation and reconnection. It loads a nested
+HTML answer with relative images and external CSS under the Android CSP.
+On a device, check the same resources through the native protocol, switch
+networks mid-answer and return from the background to check the native stream.
 
 ## Windows checks
 
