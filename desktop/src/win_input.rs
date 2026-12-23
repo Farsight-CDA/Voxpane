@@ -3,9 +3,16 @@ use crate::{
     Input, Preferences,
 };
 use anyhow::{ensure, Result};
-use std::{cell::RefCell, collections::HashMap, ptr::null_mut, sync::mpsc::Sender, time::Instant};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    ptr::null_mut,
+    sync::mpsc::{self, Sender},
+    time::Instant,
+};
 use windows_sys::Win32::{
     System::LibraryLoader::GetModuleHandleW,
+    System::Threading::GetCurrentThreadId,
     UI::{
         Input::KeyboardAndMouse::{
             keybd_event, GetAsyncKeyState, GetDoubleClickTime, KEYEVENTF_KEYUP,
@@ -15,8 +22,9 @@ use windows_sys::Win32::{
 };
 
 const MARKER: usize = u32::from_be_bytes(*b"VOXP") as usize;
+
 struct Binding {
-    key: u32,
+    shortcut: crate::shortcut::Shortcut,
     tap: bool,
     forward: u8,
     delay: u64,
@@ -39,7 +47,88 @@ thread_local! {
     static CARDS:RefCell<HashMap<isize,String>>=RefCell::new(HashMap::new());
 }
 
-pub fn track(hwnd: isize, label: Option<String>) {
+enum Command {
+    Bind(Preferences, Sender<Result<()>>),
+    Track(isize, Option<String>),
+    Stop(Sender<()>),
+}
+
+pub struct Hooks {
+    thread: u32,
+    commands: Sender<Command>,
+}
+
+impl Hooks {
+    // Windows silently removes low-level hooks if their message pump stalls.
+    // Keep webview creation and all other UI work off this thread.
+    pub fn start(tx: Sender<Input>) -> Result<Self> {
+        let (ready, id) = mpsc::channel();
+        let (commands, rx) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("voxpane-input".into())
+            .spawn(move || unsafe {
+                let mut msg = MSG::default();
+                PeekMessageW(&mut msg, null_mut(), 0, 0, PM_NOREMOVE);
+                if ready.send(GetCurrentThreadId()).is_err() {
+                    return;
+                }
+                while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+                    if msg.message == WM_APP {
+                        for command in rx.try_iter() {
+                            match command {
+                                Command::Bind(prefs, reply) => {
+                                    let _ = reply.send(install(&prefs, tx.clone()));
+                                }
+                                Command::Track(hwnd, label) => track(hwnd, label),
+                                Command::Stop(reply) => {
+                                    clear();
+                                    let _ = reply.send(());
+                                    return;
+                                }
+                            }
+                        }
+                    } else {
+                        DispatchMessageW(&msg);
+                    }
+                }
+                clear();
+            })?;
+        Ok(Self {
+            thread: id.recv()?,
+            commands,
+        })
+    }
+
+    fn send(&self, command: Command) -> Result<()> {
+        self.commands
+            .send(command)
+            .map_err(|_| anyhow::anyhow!("Input thread stopped"))?;
+        ensure!(
+            unsafe { PostThreadMessageW(self.thread, WM_APP, 0, 0) } != 0,
+            "Cannot wake input thread"
+        );
+        Ok(())
+    }
+
+    pub fn bind(&self, prefs: &Preferences) -> Result<()> {
+        let (reply, result) = mpsc::channel();
+        self.send(Command::Bind(prefs.clone(), reply))?;
+        result.recv()?
+    }
+
+    pub fn track(&self, hwnd: isize, label: Option<String>) {
+        let _ = self.send(Command::Track(hwnd, label));
+    }
+
+    pub fn stop(&self) {
+        let (reply, done) = mpsc::channel();
+        if self.send(Command::Stop(reply)).is_ok() {
+            let _ = done.recv();
+        }
+    }
+}
+
+fn track(hwnd: isize, label: Option<String>) {
     CARDS.with_borrow_mut(|cards| {
         if let Some(label) = label {
             cards.insert(hwnd, label);
@@ -49,37 +138,21 @@ pub fn track(hwnd: isize, label: Option<String>) {
     });
 }
 
-pub fn key(value: &str) -> Option<u32> {
-    match value {
-        "Middle" => Some(4),
-        "Mouse4" => Some(5),
-        "Mouse5" => Some(6),
-        "ContextMenu" => Some(0x5D),
-        "ShiftLeft" => Some(0xA0),
-        "ShiftRight" => Some(0xA1),
-        "ControlLeft" => Some(0xA2),
-        "ControlRight" => Some(0xA3),
-        "AltLeft" => Some(0xA4),
-        "AltRight" => Some(0xA5),
-        _ => value
-            .strip_prefix('F')?
-            .parse::<u32>()
-            .ok()
-            .filter(|n| (1..=24).contains(n))
-            .map(|n| 111 + n),
-    }
-}
-
-pub fn install(prefs: &Preferences, tx: Sender<Input>) -> Result<()> {
-    ensure!(prefs.modifier_delay <= 1000, "Recording delay must be 0–1000 ms");
-    let Some(key) = key(&prefs.shortcut) else {
-        ensure!(
-            !prefs.tap && prefs.forward == 0,
-            "Click then hold requires a mouse button, F-key, context menu key or modifier"
-        );
+fn install(prefs: &Preferences, tx: Sender<Input>) -> Result<()> {
+    ensure!(
+        prefs.modifier_delay <= 1000,
+        "Recording delay must be 0–1000 ms"
+    );
+    if prefs.shortcut.is_empty() {
         clear();
         return Ok(());
-    };
+    }
+    let shortcut = crate::shortcut::parse(&prefs.shortcut)?;
+    let key = shortcut.key;
+    ensure!(
+        !prefs.tap || (shortcut.modifiers == 0 && matches!(key, 4..=6 | 0x5D | 112..=135)),
+        "Choose a mouse button, context menu key or F-key for click then hold"
+    );
     ensure!(
         prefs.forward == 0
             || (prefs.tap
@@ -103,7 +176,7 @@ pub fn install(prefs: &Preferences, tx: Sender<Input>) -> Result<()> {
         }
         clear();
         BINDING.set(Some(Binding {
-            key,
+            shortcut,
             tap: prefs.tap && !(0xA0..=0xA5).contains(&key),
             forward: prefs.forward,
             delay: prefs.delay,
@@ -121,7 +194,7 @@ pub fn install(prefs: &Preferences, tx: Sender<Input>) -> Result<()> {
     }
     Ok(())
 }
-pub fn clear() {
+fn clear() {
     if let Some(mut b) = BINDING.take() {
         unsafe {
             UnhookWindowsHookEx(b.mouse);
@@ -140,7 +213,7 @@ fn forward(key: u8, down: bool) {
 }
 impl Binding {
     fn start_modifier(&mut self, target: Option<String>) {
-        if matches!(self.key, 0xA4 | 0xA5) {
+        if matches!(self.shortcut.key, 0xA4 | 0xA5) {
             // An unused VK prevents a held Alt from opening the menu.
             forward(0xE8, true);
             forward(0xE8, false);
@@ -161,10 +234,10 @@ impl Binding {
         // Let Windows see both edges of a modifier. A second key or mouse
         // button during the initial hold belongs to the foreground app.
         if self.pending.is_some() {
-            if key == self.key && down {
+            if key == self.shortcut.key && down {
                 return false;
             }
-            if down || key == self.key {
+            if down || key == self.shortcut.key {
                 self.pending = None;
                 self.stop_timer();
                 self.gesture.cancel();
@@ -185,7 +258,7 @@ impl Binding {
             let a = self.gesture.cancel();
             self.escape = a != Action::Pass;
             a
-        } else if key != self.key {
+        } else if key != self.shortcut.key {
             if down {
                 self.gesture.disarm()
             }
@@ -195,10 +268,9 @@ impl Binding {
             return false;
         } else if down {
             if !self.gesture.held() {
-                // Generic VK_MENU/CONTROL/SHIFT also include the bound side.
-                if (0xA0..=0xA5).chain([91, 92]).any(|v| {
-                    v != key && unsafe { GetAsyncKeyState(v as i32) < 0 }
-                })
+                if !self
+                    .shortcut
+                    .matches(|v| unsafe { GetAsyncKeyState(v as i32) < 0 })
                 {
                     self.modified = true;
                     self.gesture.disarm();
@@ -264,6 +336,7 @@ unsafe extern "system" fn tick(_: *mut std::ffi::c_void, _: u32, id: usize, _: u
 unsafe extern "system" fn keyboard_proc(code: i32, msg: usize, data: isize) -> isize {
     if code >= 0 {
         let info = &*(data as *const KBDLLHOOKSTRUCT);
+        let down = matches!(msg as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
         // Some input sources supply an unsided virtual key.
         let extended = u32::from(info.flags & LLKHF_EXTENDED != 0);
         let key = match info.vkCode {
@@ -272,9 +345,7 @@ unsafe extern "system" fn keyboard_proc(code: i32, msg: usize, data: isize) -> i
             18 => 0xA4 + extended,
             vk => vk,
         };
-        if info.dwExtraInfo != MARKER
-            && handle(key, matches!(msg as u32, WM_KEYDOWN | WM_SYSKEYDOWN))
-        {
+        if info.dwExtraInfo != MARKER && handle(key, down) {
             return 1;
         }
     }
@@ -303,4 +374,42 @@ fn handle(key: u32, down: bool) -> bool {
             .and_then(|mut b| b.as_mut().map(|b| b.event(key, down)))
             .unwrap_or(false)
     })
+}
+
+#[test]
+#[ignore = "Injects system-wide keys; run on an unlocked, idle Windows desktop with Voxpane closed"]
+fn windows_hold_and_rebind() {
+    use std::time::Duration;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_F14, VK_LCONTROL};
+
+    let (tx, rx) = mpsc::channel();
+    let hooks = Hooks::start(tx).unwrap();
+    for (name, ctrl) in [("F14", false), ("Ctrl+F14", true)] {
+        hooks
+            .bind(&Preferences {
+                shortcut: name.into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let send = |key: u16, down| unsafe {
+            keybd_event(key as u8, 0, if down { 0 } else { KEYEVENTF_KEYUP }, 0)
+        };
+        if ctrl {
+            send(VK_LCONTROL, true);
+        }
+        send(VK_F14, true);
+        let start = rx.recv_timeout(Duration::from_secs(2));
+        if ctrl {
+            // Releasing the modifier first must still finish on F14 up.
+            send(VK_LCONTROL, false);
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        send(VK_F14, false);
+        assert!(matches!(start, Ok(Input::Native(None))), "{name} down");
+        assert!(
+            matches!(rx.recv_timeout(Duration::from_secs(2)), Ok(Input::Release)),
+            "{name} up"
+        );
+    }
+    hooks.stop();
 }

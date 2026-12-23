@@ -1,8 +1,9 @@
-use crate::{audio, connected, native, response::ViewSize, state, Card, Input, Preferences};
+use crate::{audio, connected, response::ViewSize, state, Card, Input, Preferences};
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_autostart::ManagerExt;
+#[cfg(not(windows))]
 use tauri_plugin_global_shortcut::GlobalShortcutExt;
 use uuid::Uuid;
 
@@ -203,6 +204,7 @@ async fn download(w: &Popup, value: &Value) -> Result<()> {
     Ok(())
 }
 
+#[cfg(not(windows))]
 pub fn focused(app: &AppHandle) -> Option<String> {
     let windows = all(app);
     // XGrabKey temporarily removes GTK's active flag while the shortcut is held.
@@ -400,8 +402,8 @@ pub fn reopen(
     let hwnd = w.hwnd()?.0 as isize;
     #[cfg(windows)]
     if conversation {
-        let key = key.clone();
-        app.run_on_main_thread(move || crate::win_input::track(hwnd, Some(key)))?;
+        app.state::<crate::win_input::Hooks>()
+            .track(hwnd, Some(key.clone()));
     }
     w.on_window_event(move |event| {
         if let tauri::WindowEvent::Focused(focused) = event {
@@ -426,7 +428,7 @@ pub fn reopen(
         }
         if matches!(event, tauri::WindowEvent::Destroyed) {
             #[cfg(windows)]
-            crate::win_input::track(hwnd, None);
+            handle.state::<crate::win_input::Hooks>().track(hwnd, None);
             let mut s = state(&handle);
             if s.recording_target.as_ref() == Some(&key) {
                 let _ = handle
@@ -546,9 +548,15 @@ pub async fn asset(
         .map_err(|e| e.to_string())
 }
 
+#[cfg(windows)]
+pub fn bind(app: &AppHandle, _: Option<&Preferences>, prefs: &Preferences) -> Result<()> {
+    app.state::<crate::win_input::Hooks>().bind(prefs)
+}
+
+#[cfg(not(windows))]
 pub fn bind(app: &AppHandle, old: Option<&Preferences>, prefs: &Preferences) -> Result<()> {
     let keys = app.global_shortcut();
-    let register = !prefs.shortcut.is_empty() && !native(&prefs.shortcut);
+    let register = !prefs.shortcut.is_empty();
     let changed = old.is_none_or(|o| o.shortcut != prefs.shortcut);
     if register && (changed || !keys.is_registered(prefs.shortcut.as_str())) {
         let key = prefs
@@ -564,24 +572,7 @@ pub fn bind(app: &AppHandle, old: Option<&Preferences>, prefs: &Preferences) -> 
         );
         keys.register(key).context("Shortcut invalid or in use")?;
     }
-    #[cfg(windows)]
-    {
-        let tx = app
-            .state::<std::sync::mpsc::Sender<Input>>()
-            .inner()
-            .clone();
-        let prefs = prefs.clone();
-        if old.is_none() {
-            crate::win_input::install(&prefs, tx)?;
-        } else {
-            let (reply, rx) = std::sync::mpsc::channel();
-            app.run_on_main_thread(move || {
-                let _ = reply.send(crate::win_input::install(&prefs, tx));
-            })?;
-            rx.recv()??;
-        }
-    }
-    if let Some(prev) = old.filter(|o| changed && !native(&o.shortcut) && !o.shortcut.is_empty()) {
+    if let Some(prev) = old.filter(|o| changed && !o.shortcut.is_empty()) {
         let _ = keys.unregister(prev.shortcut.as_str());
     }
     Ok(())

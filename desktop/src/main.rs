@@ -14,6 +14,8 @@ mod profiles;
 mod recording;
 mod resources;
 mod response;
+#[cfg(any(windows, test))]
+mod shortcut;
 mod update;
 #[cfg(any(windows, test))]
 mod vault;
@@ -36,6 +38,7 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Manager,
 };
+#[cfg(not(windows))]
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Shortcut, ShortcutState};
 use tokio::time::{interval, timeout};
 use uuid::Uuid;
@@ -506,6 +509,7 @@ fn submit(app: &AppHandle, target: Option<String>, model: String, wav: Vec<u8>) 
 }
 
 enum Input {
+    #[cfg(not(windows))]
     Press,
     #[cfg(windows)]
     Native(Option<String>),
@@ -546,8 +550,9 @@ fn record(app: &AppHandle, rx: &mpsc::Receiver<Input>, target: Option<String>) -
         s.recording = true;
         s.recording_target = target.clone();
     }
-    let mut escapes = Vec::new();
-    if !native(&prefs.shortcut) {
+    #[cfg(not(windows))]
+    let escapes = {
+        let mut escapes = Vec::new();
         // Global shortcuts match modifiers exactly, including those still held to record.
         let plain = Shortcut::new(None, Code::Escape);
         let held = prefs
@@ -560,11 +565,13 @@ fn record(app: &AppHandle, rx: &mpsc::Receiver<Input>, target: Option<String>) -
                 escapes.push(key);
             }
         }
-    }
-    indicator.started(
-        target.is_some(),
-        !escapes.is_empty() || native(&prefs.shortcut),
-    );
+        escapes
+    };
+    #[cfg(windows)]
+    let cancelable = true;
+    #[cfg(not(windows))]
+    let cancelable = !escapes.is_empty();
+    indicator.started(target.is_some(), cancelable);
     if prefs.sounds {
         feedback::sound(true)
     }
@@ -575,6 +582,7 @@ fn record(app: &AppHandle, rx: &mpsc::Receiver<Input>, target: Option<String>) -
     let deadline = std::time::Instant::now() + audio::LIMIT;
     let end = loop {
         match rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
+            #[cfg(not(windows))]
             Ok(Input::Press) => continue,
             #[cfg(windows)]
             Ok(Input::Native(_)) => continue,
@@ -588,6 +596,7 @@ fn record(app: &AppHandle, rx: &mpsc::Receiver<Input>, target: Option<String>) -
         drop(capture);
         Ok(None)
     };
+    #[cfg(not(windows))]
     for key in escapes {
         let _ = app.global_shortcut().unregister(key);
     }
@@ -614,16 +623,6 @@ fn record(app: &AppHandle, rx: &mpsc::Receiver<Input>, target: Option<String>) -
     Ok(())
 }
 
-fn native(key: &str) -> bool {
-    #[cfg(windows)]
-    return win_input::key(key).is_some();
-    #[cfg(not(windows))]
-    {
-        let _ = key;
-        false
-    }
-}
-
 #[tauri::command]
 fn recording_caption(window: tauri::WebviewWindow) -> Option<String> {
     if window.label() != "recording" {
@@ -647,7 +646,7 @@ fn main() {
         }
     };
     let (tx, rx) = mpsc::channel();
-    resources::register(tauri::Builder::default())
+    let builder = resources::register(tauri::Builder::default())
         .manage(tx.clone())
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             settings(app)
@@ -656,20 +655,27 @@ fn main() {
             tauri_plugin_autostart::Builder::new()
                 .app_name("Voxpane")
                 .build(),
-        )
-        .plugin(
-            tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(move |_, key, event| {
-                    let input = match (key.key, event.state()) {
-                        (Code::Escape, ShortcutState::Pressed) => Input::Cancel,
-                        (Code::Escape, _) => return,
-                        (_, ShortcutState::Pressed) => Input::Press,
-                        _ => Input::Release,
-                    };
-                    let _ = tx.send(input);
-                })
-                .build(),
-        )
+        );
+    // Tao's default foreground Raw Input registration can prevent Windows
+    // from delivering WH_KEYBOARD_LL while our own windows have focus.
+    // Voxpane only needs normal window events and the low-level hooks.
+    #[cfg(windows)]
+    let builder = builder.device_event_filter(tauri::DeviceEventFilter::Always);
+    #[cfg(not(windows))]
+    let builder = builder.plugin(
+        tauri_plugin_global_shortcut::Builder::new()
+            .with_handler(move |_, key, event| {
+                let input = match (key.key, event.state()) {
+                    (Code::Escape, ShortcutState::Pressed) => Input::Cancel,
+                    (Code::Escape, _) => return,
+                    (_, ShortcutState::Pressed) => Input::Press,
+                    _ => Input::Release,
+                };
+                let _ = tx.send(input);
+            })
+            .build(),
+    );
+    builder
         .invoke_handler(tauri::generate_handler![
             recording_caption,
             windows::snapshot,
@@ -678,6 +684,8 @@ fn main() {
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
+            #[cfg(windows)]
+            app.manage(win_input::Hooks::start(tx)?);
             let config = app.path().app_config_dir()?.join("settings.json");
             let prefs: Option<Preferences> = std::fs::read(config)
                 .ok()
@@ -752,6 +760,7 @@ fn main() {
             std::thread::spawn(move || {
                 while let Ok(pressed) = rx.recv() {
                     let target = match pressed {
+                        #[cfg(not(windows))]
                         Input::Press => windows::focused(&handle),
                         #[cfg(windows)]
                         Input::Native(id) => {
@@ -785,10 +794,10 @@ fn main() {
         })
         .build(tauri::generate_context!())
         .expect("Cannot start Voxpane")
-        .run(|_, e| {
+        .run(|_app, e| {
             #[cfg(windows)]
             if matches!(e, tauri::RunEvent::Exit) {
-                win_input::clear()
+                _app.state::<win_input::Hooks>().stop()
             }
             if let tauri::RunEvent::ExitRequested {
                 code: None, api, ..
