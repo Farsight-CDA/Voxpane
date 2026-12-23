@@ -1,5 +1,5 @@
 import { afterAll, expect, mock, test } from "bun:test"
-import { mkdir, mkdtemp, readdir, rm, stat, symlink, writeFile } from "node:fs/promises"
+import { link, mkdir, mkdtemp, readdir, rm, stat, symlink, truncate, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -26,6 +26,7 @@ const original = process.env.XDG_DATA_HOME
 process.env.XDG_DATA_HOME = data
 const plugin = (await import("../plugin/voxpane/index.ts")).default
 const { artifactSource } = await import("../plugin/voxpane/response.ts")
+const { createSnapshot, download, resource } = await import("../plugin/voxpane/artifacts.ts")
 const { readUpdate } = await import("../plugin/voxpane/voice.ts")
 if (original === undefined) delete process.env.XDG_DATA_HOME
 else process.env.XDG_DATA_HOME = original
@@ -140,6 +141,74 @@ test("only complete artifact responses select a snapshot", async () => {
   for (const { text, src } of await Bun.file(join(import.meta.dir, "responses.json")).json()) {
     expect(artifactSource(text)).toBe(src)
   }
+})
+
+const store = join(data, "voxpane/artifacts")
+const manifest = ({ sessionId, messageId }) =>
+  Bun.file(join(store, "snapshots", sessionId, messageId + ".json")).json()
+
+test("CAS manifests survive edits, deletion, duplicate delivery and cache loss", async () => {
+  const { directory } = await scratch()
+  const a = { sessionId: "ses_cas", messageId: "msg_a" }
+  const b = { ...a, messageId: "msg_b" }
+  const path = "video.bin"
+  const file = join(directory, path)
+  await writeFile(file, "first")
+  await writeFile(join(directory, "__proto__"), "first")
+  await writeFile(join(directory, "empty"), "")
+  await Promise.all([createSnapshot(a, directory), createSnapshot(a, directory)])
+  const original = await manifest(a)
+  expect(original.version).toBe(1)
+  const hash = new Bun.CryptoHasher("sha256").update("first").digest("hex")
+  expect(original.files[path].hash).toBe(hash)
+  expect(original.files.__proto__.hash).toBe(hash)
+  expect((await stat(join(store, "objects", hash.slice(0, 2), hash))).size).toBe(5)
+  expect(await resource({ ...a, path: "empty" })).toEqual({ data: "" })
+  await writeFile(file, "other")
+  await createSnapshot(b, directory)
+  expect((await manifest(b)).files[path].hash).not.toBe(hash)
+  await rm(join(store, "snapshots", a.sessionId, "latest.json"))
+  await createSnapshot({ ...b, messageId: "msg_c" }, directory)
+  await rm(directory, { recursive: true })
+  expect((await resource({ ...a, path })).data).toBe(Buffer.from("first").toString("base64"))
+  expect((await resource({ ...b, path })).data).toBe(Buffer.from("other").toString("base64"))
+  await expect(resource({ ...b, path: "constructor" })).rejects.toThrow()
+})
+
+test("large downloads resolve to immutable objects within the snapshot budget", async () => {
+  const { directory } = await scratch()
+  const id = { sessionId: "ses_range", messageId: "msg_a" }
+  const path = "large.bin"
+  const MiB = 1024 * 1024
+  const bytes = Buffer.alloc(17 * MiB + 3)
+  for (let i = 0; i < bytes.length; i += MiB) bytes[i] = i / MiB
+  await writeFile(join(directory, path), bytes)
+  await createSnapshot(id, directory)
+  const { handlers, dispose } = await location()
+  try {
+    const meta = await handlers.artifact_download({ ...id, path })
+    expect(meta.size).toBe(bytes.length)
+    expect(meta.hash).toBe(new Bun.CryptoHasher("sha256").update(bytes).digest("hex"))
+    expect(meta.directory).toBe(join(store, "objects"))
+    const object = Bun.file(join(meta.directory, meta.hash.slice(0, 2), meta.hash))
+    expect(Buffer.from(await object.arrayBuffer()).equals(bytes)).toBe(true)
+    await expect(handlers.artifact_file({ ...id, path })).rejects.toThrow("download link")
+    for (const path of ["../outside", "missing", "constructor"]) await expect(download({ ...id, path })).rejects.toThrow()
+    await truncate(join(directory, path), 256 * MiB + 1)
+    const next = { ...id, messageId: "msg_b" }
+    await expect(createSnapshot(next, directory)).rejects.toThrow("256 MiB")
+    await expect(manifest(next)).rejects.toThrow()
+    await truncate(join(directory, path), 1)
+    await link(join(directory, path), join(directory, "alias"))
+    await expect(createSnapshot(next, directory)).rejects.toThrow("Linked")
+    await expect(manifest(next)).rejects.toThrow()
+  } finally { dispose() }
+})
+
+test("reads and downloads require a published manifest", async () => {
+  const input = { sessionId: "ses_missing", messageId: "msg_missing", path: "answer.txt" }
+  await expect(resource(input)).rejects.toThrow("Snapshot not found")
+  await expect(download(input)).rejects.toThrow("Snapshot not found")
 })
 
 test("idle publishes immutable voice artifacts and confines reads to the requested tree", async () => {

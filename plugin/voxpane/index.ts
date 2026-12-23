@@ -1,6 +1,6 @@
 import { Plugin, Skill } from "@opencode/plugin"
 import { Rpc } from "@opencode/plugin/rpc"
-import { resource, type Snapshot } from "./artifacts.ts"
+import { download, resource, type Artifact } from "./artifacts.ts"
 import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { cardDesign, createSession, listModels, maxCardBytes, registerVoice, voiceUpdate, type UpdateRequest } from "./voice.ts"
@@ -38,7 +38,11 @@ const rpc = Rpc.define({
       output: object({ sessions: { type: "array",
         items: { anyOf: [update, object(status), object({ id: text, error: text })] } } }),
     },
-    artifact_file: { input: object({ ...snapshot, path: text }), output: object({ data: { type: "string" } }) },
+    artifact_file: { input: object({ ...snapshot, path: text }), output: object({ data: string }) },
+    artifact_download: {
+      input: object({ ...snapshot, path: text }),
+      output: object({ directory: text, hash: text, size: { type: "number", minimum: 0 } }),
+    },
     list_models: { input: object({}), output: object({
       models: { type: "array", items: modelInfo },
       externalModels: { type: "array", items: modelInfo },
@@ -95,7 +99,10 @@ export default Plugin.define({
         return voiceUpdate((input as { sessions: UpdateRequest[] }).sessions, signal)
       },
       async artifact_file(input) {
-        return resource(input as Snapshot & { path: string })
+        return resource(input as Artifact)
+      },
+      async artifact_download(input) {
+        return download(input as Artifact)
       },
       async list_models(_, { signal }) {
         return listModels(ctx, signal)
