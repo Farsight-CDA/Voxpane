@@ -119,21 +119,10 @@ export async function registerVoice(ctx: Plugin.Context) {
         }
       },
     })
-    editor.add({
-      name: "voice_history",
-      description: "List earlier Voxpane voice conversations with their session IDs, titles and last update times.",
-      input: { type: "object", properties: {}, additionalProperties: false },
-      options: { codemode: false },
-      execute: async (_, { signal, sessionID }) => {
-        if (!await voice(sessionID)) throw new Error("Voice history requires a Voxpane session.")
-        return { content: JSON.stringify(await voiceHistory(ctx, signal)) }
-      },
-    })
   })
 
   await ctx.session.hook("context", async event => {
     if (!await voice(event.sessionID)) {
-      delete event.tools.voice_history
       delete event.tools.listen
       return
     }
@@ -236,20 +225,6 @@ export async function registerVoice(ctx: Plugin.Context) {
       ? "Ask for clarification in the popup answer."
       : "Approval is unavailable during voice requests."
   })
-}
-
-async function voiceHistory(ctx: Plugin.Context, signal: AbortSignal) {
-  const sessions: { id: string, title: string, updated: string }[] = []
-  let cursor: string | undefined
-  do {
-    const page = await ctx.session.list(cursor ? { cursor } : { parentID: null, order: "desc" }, { signal })
-    for (const item of page.data) {
-      if (!isVoice(item) || !item.title || !item.time.idle || (item.time.busy ?? 0) > item.time.idle) continue
-      sessions.push({ id: item.id, title: item.title, updated: new Date(item.time.updated).toISOString() })
-    }
-    cursor = page.cursor.next ?? undefined
-  } while (cursor)
-  return { sessions }
 }
 
 // The plugin context exposes compacted context only. Read durable messages and

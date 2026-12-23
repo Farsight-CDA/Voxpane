@@ -499,9 +499,9 @@ test("create_session inherits OpenCode permissions and scopes popup instructions
   }
 })
 
-test("only original Voxpane scratch sessions can use voice history and publish files", async () => {
+test("only original Voxpane scratch sessions can use voice tools and publish files", async () => {
   const regular = await location({}, {}, {}, "/workspace", "regular")
-  expect(regular.tools.voice_history).toBeUndefined()
+  expect(regular.tools.listen).toBeUndefined()
   expect(regular.hooks.prompt).toBeUndefined()
   regular.dispose()
   for (const item of [{ id: "manual", projectID: "scratch-test" }, { ...voiceInfo("parent"), id: "child" },
@@ -510,8 +510,8 @@ test("only original Voxpane scratch sessions can use voice history and publish f
     try {
       const event = { sessionID: item.id, tools: { ...tools } }
       await hooks.context(event)
-      expect(event.tools.voice_history).toBeUndefined()
-      await expect(tools.voice_history.execute({}, event)).rejects.toThrow("Voxpane session")
+      expect(event.tools.listen).toBeUndefined()
+      await expect(tools.listen.execute({ id: "test" }, event)).rejects.toThrow("Voxpane session")
       await hooks["experimental.idle"](event)
     } finally {
       dispose()
@@ -559,28 +559,6 @@ test("voice turns deny approvals and interactive questions without changing manu
     const other = { sessionID: "other", prompt }
     await hooks.prompt(other)
     expect(other.metadata).toBeUndefined()
-  } finally {
-    dispose()
-  }
-})
-
-test("history only exposes completed Voxpane sessions and checks every page", async () => {
-  const item = id => ({
-    ...voiceInfo(id), title: `Title ${id}`, time: { idle: 42, updated: 1000 },
-  })
-  const list = mock(async args => args.cursor
-    ? { data: [item("ses_other"), { ...item("unrelated"), projectID: "regular" }], cursor: { next: null } }
-    : { data: [{ ...item("manual"), metadata: undefined }, item("voice"), { ...item("fork"), fork: {} }, { ...item("busy"), time: { busy: 55, idle: 42 } }], cursor: { next: "page2" } })
-  const { handlers, tools, dispose } = await location({}, { list })
-  try {
-    expect(handlers.history).toBeUndefined()
-    const result = await tools.voice_history.execute({}, { ...context, sessionID: "voice" })
-    const history = JSON.parse(result.content)
-    expect(history).toEqual({ sessions: ["voice", "ses_other"].map(id => ({
-      id, title: `Title ${id}`, updated: "1970-01-01T00:00:01.000Z",
-    })) })
-    expect(list).toHaveBeenCalledWith({ parentID: null, order: "desc" }, context)
-    expect(list).toHaveBeenCalledWith({ cursor: "page2" }, context)
   } finally {
     dispose()
   }
