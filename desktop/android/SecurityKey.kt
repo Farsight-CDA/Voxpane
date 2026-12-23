@@ -6,6 +6,8 @@ import android.graphics.drawable.ColorDrawable
 import android.nfc.NfcAdapter
 import android.nfc.TagLostException
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.view.View
 import android.view.Window
 import android.view.WindowManager
@@ -13,7 +15,9 @@ import android.view.autofill.AutofillManager
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.TextView
+import android.widget.Toast
 import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import com.yubico.yubikit.android.YubiKitManager
 import com.yubico.yubikit.android.transport.nfc.NfcConfiguration
@@ -139,12 +143,77 @@ private suspend fun readPin(host: MainActivity, register: Boolean): CharArray {
     }
 }
 
+// Keep Android from dispatching the key's NDEF link while the connection
+// proceeds. All state, including rediscovery after a brief gap, lives on main.
+internal class KeyReader(
+    private val host: MainActivity,
+    private val manager: YubiKitManager
+) : DefaultLifecycleObserver {
+    private val main = Handler(Looper.getMainLooper())
+    private val stop = Runnable { close() }
+    private var latest: NfcYubiKeyDevice? = null
+    private var finishing = false
+
+    fun start(found: CompletableDeferred<YubiKeyDevice>) {
+        host.keyReader?.close()
+        host.keyReader = this
+        host.lifecycle.addObserver(this)
+        manager.startNfcDiscovery(NfcConfiguration().skipNdefCheck(true).timeout(10000)
+            .handleUnavailableNfc(false), host) { device ->
+            main.post {
+                if (host.keyReader !== this) return@post
+                latest = device
+                if (finishing) awaitRemoval(device) else found.complete(device)
+            }
+        }
+    }
+
+    fun finish() {
+        if (host.keyReader !== this) return
+        val device = latest
+        if (device == null || !host.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            close()
+            return
+        }
+        finishing = true
+        awaitRemoval(device)
+        Toast.makeText(host, "You can remove your YubiKey now.", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun awaitRemoval(device: NfcYubiKeyDevice) {
+        main.removeCallbacks(stop)
+        val removed = Runnable {
+            main.post {
+                // A new detection supersedes callbacks from the previous tag.
+                if (host.keyReader === this && latest === device) main.postDelayed(stop, 1000)
+            }
+        }
+        val ignored = runCatching {
+            NfcAdapter.getDefaultAdapter(host)?.ignore(device.tag, 750, { removed.run() }, main)
+        }.getOrNull()
+        if (ignored != true) device.remove(removed)
+    }
+
+    override fun onPause(owner: LifecycleOwner) {
+        if (finishing) close()
+    }
+
+    private fun close() {
+        if (host.keyReader !== this) return
+        host.keyReader = null
+        main.removeCallbacks(stop)
+        host.lifecycle.removeObserver(this)
+        manager.stopNfcDiscovery(host)
+    }
+}
+
 internal suspend fun <T> withSecurityKey(
     host: MainActivity, register: Boolean, action: suspend (SecurityKey) -> T
 ): T = coroutineScope {
     val operation = coroutineContext.job
     val command = CommandState()
     val manager = YubiKitManager(host)
+    val reader = KeyReader(host, manager)
     var pin = CharArray(0)
     fun cancelRequest() {
         command.cancel()
@@ -164,8 +233,7 @@ internal suspend fun <T> withSecurityKey(
         dialog.show()
         manager.startUsbDiscovery(UsbConfiguration()) { found.complete(it) }
         try {
-            manager.startNfcDiscovery(NfcConfiguration().skipNdefCheck(true).timeout(10000)
-                .handleUnavailableNfc(false), host) { found.complete(it) }
+            reader.start(found)
         } catch (e: NfcNotAvailable) {
             dialog.message.text = if (e.isDisabled) "NFC is off. Enable it and retry, or connect via USB-C."
                 else "NFC unavailable. Connect via USB-C."
@@ -186,7 +254,7 @@ internal suspend fun <T> withSecurityKey(
             }
         }
         progress("Connecting")
-        val result = withContext(Dispatchers.IO) {
+        withContext(Dispatchers.IO) {
             WebAuthnClient.create(device, null).use { client ->
                 if (client !is Ctap2Client) throw StorageError("Enable FIDO2 on this YubiKey.")
                 if (!client.isPinConfigured || client.session.cachedInfo.forcePinChange)
@@ -194,23 +262,6 @@ internal suspend fun <T> withSecurityKey(
                 action(SecurityKey(client, pin, command, ::progress))
             }
         }
-        pin.fill('\u0000')
-        if (device is NfcYubiKeyDevice) {
-            // Keep reader mode until removal so Android won't immediately
-            // dispatch the same key's NDEF link to another application.
-            dialog.findViewById<TextView>(R.id.key_title).text = "YubiKey verified"
-            dialog.message.text = "You can remove your key now."
-            dialog.findViewById<View>(R.id.key_progress).visibility = View.GONE
-            dialog.findViewById<View>(R.id.key_cancel).visibility = View.GONE
-            dialog.setCancelable(false)
-            val removed = CompletableDeferred<Unit>()
-            val ignored = runCatching {
-                NfcAdapter.getDefaultAdapter(host)?.ignore(device.tag, 250, { removed.complete(Unit) }, null)
-            }.getOrNull()
-            if (ignored != true) device.remove { removed.complete(Unit) }
-            withTimeoutOrNull(3000) { removed.await() }
-        }
-        result
     } catch (e: Exception) {
         val ctap = generateSequence<Throwable>(e) { it.cause }.filterIsInstance<CtapException>().firstOrNull()
         val reason = when {
@@ -229,7 +280,7 @@ internal suspend fun <T> withSecurityKey(
         command.cancel()
         pin.fill('\u0000')
         host.lifecycle.removeObserver(lifecycle)
-        manager.stopNfcDiscovery(host)
+        reader.finish()
         manager.stopUsbDiscovery()
         dialog.dismiss()
     }
