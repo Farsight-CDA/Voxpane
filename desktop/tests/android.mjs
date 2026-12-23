@@ -87,6 +87,13 @@ try {
           return window.silent ? null : "ses_a"
         }
         if (op === "document") return `https://answer.localhost/doc${input.index}/${input.source ?? "inline.html"}`
+        if (op === "page") {
+          if (input.index !== 0) throw Error("Wrong snapshot")
+          if (input.path === "sub/details.html") return `<div style="height:1200px"></div>
+            <a id="more" href="../stats.html">Statistics</a><img src="detail.svg">`
+          if (input.path === "stats.html") return `<a href="stats.html" download>Save HTML</a>`
+          throw Error("Missing page")
+        }
         if (op === "download") {
           window.download = input
           return { saved: true }
@@ -256,7 +263,9 @@ try {
   await page.evaluate(() => {
     window.responses.push(
       { error: "Offline", retry: true, delay: 200 },
-      { session: "ses_a", busy: false, title: "Voice dashboard", lastAnswerId: "msg_old", owners: [], pages: [{ html: 'First answer<img src="inline.svg">' }, {
+      { session: "ses_a", busy: false, title: "Voice dashboard", lastAnswerId: "msg_old", owners: [], pages: [{
+        html: '<b>First answer</b><img src="inline.svg"><a href="sub/details.html#more">Details</a>',
+      }, {
         source: "sub/page.html",
         html: `<link rel="stylesheet" href="css/theme.css"><b>Background result</b>
           <img src="preview.svg"><input type="range" style="width:90%"><a href="../file.apk">Download</a>`,
@@ -315,6 +324,21 @@ try {
   await page.getByText("1/2").waitFor()
   await page.waitForFunction(() => document.querySelector("iframe").contentDocument.querySelector("img")?.naturalWidth === 7)
   assert.ok(assets.includes("/doc0/inline.svg"))
+  const answer = page.frameLocator("iframe")
+  await answer.getByText("Details").tap()
+  await answer.getByText("Statistics").waitFor()
+  await page.waitForFunction(() => document.querySelector("iframe").contentWindow.scrollY > 0)
+  assert.ok(assets.includes("/doc0/sub/detail.svg"))
+  await answer.getByText("Statistics").tap()
+  await answer.getByText("Save HTML").tap()
+  assert.deepEqual(await page.evaluate(() => window.download), { index: 0, path: "stats.html" })
+  assert.equal(await page.evaluate(() => window.settingsBackEnabled), true)
+  await page.evaluate(() => window.dispatchEvent(new Event("settings-back")))
+  await answer.getByText("Statistics").waitFor()
+  await page.evaluate(() => window.dispatchEvent(new Event("settings-back")))
+  await answer.getByText("First answer").waitFor()
+  await page.waitForFunction(() => !window.settingsBackEnabled)
+  await page.getByText("1/2").waitFor()
   await swipe(305, 110)
   await page.frameLocator("iframe").getByText("Background result").waitFor()
   const mic = await page.locator("#talk").boundingBox()

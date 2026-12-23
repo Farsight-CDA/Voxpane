@@ -313,6 +313,15 @@ impl Connection {
                 self.document = Some((id, index));
                 Ok(json!(url.as_str()))
             }
+            "page" => {
+                let session = self.session.as_deref().context("No conversation")?;
+                let index = input["index"].as_u64().context("Missing page")? as usize;
+                let message = self.messages.get(index).context("Unknown page")?;
+                let path = input["path"].as_str().context("Missing file")?;
+                ensure!(path.ends_with(".html"), "Expected an HTML page");
+                let html = String::from_utf8(api.file(session, message, path).await?)?;
+                Ok(Value::String(html))
+            }
             "download" => {
                 let session = self.session.as_deref().context("No conversation")?;
                 let index = input["index"].as_u64().context("Missing page")? as usize;

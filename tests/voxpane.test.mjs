@@ -483,6 +483,8 @@ test("create_session inherits OpenCode permissions and scopes popup instructions
     expect(session.create.mock.calls[0][0].permissions).toBeUndefined()
     expect(put).toHaveBeenCalledWith({ sessionID: sessionId, key: "voxpane", value: expect.stringContaining("[Voxpane]") }, context)
     expect(put.mock.calls[0][0].value).toContain("Prefer Tailwind CSS v4 utilities for styling.")
+    expect(put.mock.calls[0][0].value).toContain("Link additional HTML pages")
+    expect(put.mock.calls[0][0].value).not.toContain("<view src=")
     const secondLocation = await scratch()
     const { sessionId: second } = await handlers.create_session({ location: secondLocation, model }, context)
     expect(second).not.toBe(sessionId)

@@ -28,6 +28,9 @@ const status = (text: string) => {
 const invoke = <T = void>(op: string, input = {}) =>
   window.__TAURI_INTERNALS__.invoke<T>("voice", { op, input })
 const pages: Page[] = []
+// Keep only snapshot paths and scroll positions, not another copy of each document.
+type Visit = { path: string | null; y: number }
+let trail: Visit[] = []
 let index = 0
 let generation = 0
 let ready = false
@@ -125,6 +128,7 @@ let sentAt = 0
 let backRegistration = Promise.resolve()
 
 function registerBack(visible: boolean) {
+  visible ||= trail.length > 0
   backRegistration = backRegistration
     .then(() => invoke("settingsVisible", { visible }))
     .catch(e => status(String(e)))
@@ -580,12 +584,22 @@ window.addEventListener("settings-back", () => {
   if (remove.open) remove.close()
   else if (editor.open) void updateProfile(true)
   else if (editing && !pendingChanges) backModels()
+  else if (menu.open) {
+    if (!pendingChanges) menu.close()
+  }
+  else if (!el("conversation").hidden && trail.length) {
+    void withNavigationLock(() => navigate(index, trail.slice(0, -1), trail[trail.length - 1]))
+  }
   else if (!el("modelPanel").hidden && defaults.back()) return
   else closeSettings()
 })
 
 function clearPages() {
   sheet.clear()
+  if (trail.length) {
+    trail = []
+    registerBack(!el("preferences").hidden)
+  }
   epoch++
   clearTimeout(timer)
   dirty = pendingSend = false
@@ -613,23 +627,36 @@ async function reset() {
 button("forget").onclick = () => forget(selectedProfile)
 button("new").onclick = () => { menu.close(); void reset() }
 
-async function follow(href: string, page: Page, i: number) {
+async function withNavigationLock(action: () => Promise<void>) {
   if (busy) return
   lock(true)
   try {
-    if (/^https?:\/\//i.test(href)) {
-      await invoke("link", { url: href })
-      return
-    }
-    if (!href || /^(?:[a-z][\w+.-]*:|\/\/)|\\|[\x00-\x1f]/i.test(href)) throw Error("Unsupported link")
-    const url = new URL(href, "https://snapshot.invalid/" + (page.source ?? ""))
-    if (url.origin !== "https://snapshot.invalid") throw Error("Invalid file path")
-    const path = url.pathname.slice(1)
-    status("Downloading…")
-    const result = await invoke<{ saved: boolean }>("download", { index: i, path })
-    status(result.saved ? "File saved" : "Download cancelled")
+    await action()
   } catch (e) { status(String(e)) }
   finally { lock(false) }
+}
+
+async function navigate(i: number, history: Visit[], visit: Visit, hash = "") {
+  const version = generation
+  const page = visit.path
+    ? { source: visit.path, html: await invoke<string>("page", { index: i, path: visit.path }) }
+    : pages[i]
+  if (version === generation) await show(i, page, history, visit.y, hash)
+}
+
+async function follow(href: string, source: string | null, i: number, download: boolean) {
+  if (/^https?:\/\//i.test(href)) return invoke("link", { url: href })
+  if (!href || /^(?:[a-z][\w+.-]*:|\/\/)|\\|[\x00-\x1f]/i.test(href)) throw Error("Unsupported link")
+  const url = new URL(href, "https://snapshot.invalid/" + (source ?? ""))
+  if (url.origin !== "https://snapshot.invalid") throw Error("Invalid file path")
+  const path = url.pathname.slice(1)
+  if (!download && path.endsWith(".html")) {
+    const previous = { path: trail.length ? source : null, y: frame.contentWindow?.scrollY ?? 0 }
+    return navigate(i, [...trail, previous], { path, y: 0 }, url.hash)
+  }
+  status("Downloading…")
+  const result = await invoke<{ saved: boolean }>("download", { index: i, path })
+  status(result.saved ? "File saved" : "Download cancelled")
 }
 
 function swipe(doc: Document, version: number) {
@@ -660,11 +687,10 @@ function swipe(doc: Document, version: number) {
   }, { passive: false })
 }
 
-async function show(i: number) {
+async function show(i: number, page = pages[i], history: Visit[] = [], y = 0, hash = "") {
   if (!pages[i]) return
   index = i
   const version = ++generation
-  const page = pages[i]
   let html: string
   try {
     const base = await invoke<string>("document", { index: i, source: page.source })
@@ -674,11 +700,21 @@ async function show(i: number) {
     return
   }
   if (version !== generation) return
+  const wasLinked = trail.length > 0
+  trail = history
+  if (wasLinked !== (trail.length > 0)) registerBack(!el("preferences").hidden || sheet.dialog.open || !!editing)
   // Only the parent handles trusted taps. Never allow scripts in this sandbox.
   frame.onload = () => {
     const doc = frame.contentDocument
     if (!doc || version !== generation) return
     swipe(doc, version)
+    const scrollToHash = (fragment: string) => {
+      let id = fragment.slice(1)
+      try { id = decodeURIComponent(id) } catch { /* literal percent sign */ }
+      doc.getElementById(id)?.scrollIntoView()
+    }
+    if (hash) scrollToHash(hash)
+    else if (y) frame.contentWindow?.scrollTo(0, y)
     for (const link of doc.querySelectorAll("a,area")) {
       const href = (link.getAttribute("href") ?? link.getAttribute("xlink:href"))?.trim()
       if (!href) continue
@@ -689,8 +725,8 @@ async function show(i: number) {
       const activate = (event: Event) => {
         event.preventDefault()
         if (!event.isTrusted || version !== generation) return
-        if (href.startsWith("#")) doc.getElementById(href.slice(1))?.scrollIntoView()
-        else void follow(href, page, i)
+        if (href.startsWith("#")) scrollToHash(href)
+        else void withNavigationLock(() => follow(href, page.source, i, link.hasAttribute("download")))
       }
       link.addEventListener("click", activate)
       link.addEventListener("keydown", e => { if ((e as KeyboardEvent).key === "Enter") activate(e) })

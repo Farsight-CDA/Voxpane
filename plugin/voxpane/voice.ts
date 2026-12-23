@@ -12,20 +12,19 @@ const htmlSupport = "Prefer Tailwind CSS v4 utilities for styling. Inline CSS, S
 export const cardDesign = `${htmlSupport} Max ${maxCardBytes / 1024} KiB.`
 
 const instructions = `Use the following response format for ${marker} requests and their subsequent background results. Reply normally to other messages.
-Response = Actions* View? (nonempty, max ${maxCardBytes / 1024} KiB).
+Response = Actions* View? (nonempty).
 
 Actions:
 <rename title="..."/> — Once on first answer, later only to rename.
 <resume sessionId="ses_..."/> — Reopen session. Repeatable.
 
 View:
-HTML — Inline fragment.
+HTML — Inline fragment only.
 <view size="large">HTML</view>
-<view src="index.html"/>
 
-size: Optional on either view tag. small (default) for compact answers, large for tables or diagrams, full for the entire work area.
-Files: Each answer publishes the working directory. Use relative paths and simple ASCII filenames for src and resources, including in inline HTML.
-Prefer files for complex or iterative views; patch existing files when updating.
+size: Optional. small (default) for compact answers, large for tables or diagrams, full for the entire work area.
+Theme: Dark.
+Files: Each answer publishes the working directory. Use relative paths and simple ASCII filenames. Link additional HTML pages for multi-page layouts.
 HTML: ${htmlSupport}`
 
 const scratch = join(process.env.XDG_DATA_HOME || join(homedir(), ".local/share"), "opencode/scratch")
