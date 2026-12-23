@@ -265,31 +265,11 @@ impl Card {
 
 impl State {
     fn listening_choice(&self) -> &str {
-        const FAST: &str = "openai/gpt-6.3-astra-fast#low";
-        if self.listening_model.is_empty()
-            && self.models.iter().any(|m| m.audio && m.supports(FAST))
-        {
-            FAST
-        } else {
-            &self.listening_model
-        }
+        client::listening_choice(&self.models, &self.listening_model)
     }
 
     fn listener_for(&self, choice: &str) -> Result<Option<String>> {
-        let model = self
-            .models
-            .iter()
-            .find(|m| m.supports(choice))
-            .context("Select an available model")?;
-        if model.audio {
-            return Ok(None);
-        }
-        let listener = self.listening_choice();
-        ensure!(
-            self.models.iter().any(|m| m.audio && m.supports(listener)),
-            "Choose an available listening model in the model picker"
-        );
-        Ok(Some(listener.to_owned()))
+        client::listener_for(&self.models, choice, &self.listening_model)
     }
 }
 
@@ -636,7 +616,7 @@ fn record(
         match rx.recv_timeout(remaining) {
             #[cfg(windows)]
             Err(mpsc::RecvTimeoutError::Timeout) if std::time::Instant::now() < deadline => {
-                continue
+                continue;
             }
             #[cfg(windows)]
             Ok(Input::MouseHold(..)) => continue,

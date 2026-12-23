@@ -44,7 +44,8 @@ export function modelSummary(summary: HTMLElement, catalog: Model[], selection: 
   else if (current?.variants.length) summary.append(effort(variant))
 }
 
-export function modelPicker(root: HTMLElement, summary: HTMLElement | null, change: (value: string) => void, listen?: (value: string) => void) {
+export function modelPicker(root: HTMLElement, summary: HTMLElement | null, change: (value: string) => void, listen: (value: string) => void,
+  { confirm = false, header }: { confirm?: boolean; header?: { title: HTMLElement; back: HTMLButtonElement } } = {}) {
   const models = column("Model")
   const levels = column("Reasoning")
   const empty = span("emptyModels", "No matching models")
@@ -59,33 +60,103 @@ export function modelPicker(root: HTMLElement, summary: HTMLElement | null, chan
       if (!row.hidden) matches++
     }
     empty.hidden = matches > 0
+    for (const section of models.querySelectorAll<HTMLElement>(".modelGroup")) {
+      section.hidden = !section.querySelector("label:not([hidden])")
+    }
     models.scrollTop = 0
     reveal()
   }
+  const cards = document.createElement("div")
+  cards.className = "modelCards"
+  const detail = document.createElement("div")
+  detail.className = "modelPicker"
+  const toolbar = document.createElement("div")
+  toolbar.className = "modelTools"
   const nav = document.createElement("button")
   nav.type = "button"
-  nav.className = "listeningNav"
-  nav.hidden = true
+  nav.setAttribute("aria-label", "Back to model cards")
+  const search = document.createElement("input")
+  search.type = "search"
+  search.autocomplete = "off"
+  search.id = root.id.replace("Picker", "Search")
+  search.placeholder = "Search models"
+  search.setAttribute("aria-label", search.placeholder)
+  search.oninput = () => filter(search.value)
+  toolbar.append(nav, search)
+  detail.append(models, levels)
+  function card(label: string, audio: boolean) {
+    const button = document.createElement("button")
+    button.type = "button"
+    button.className = "modelCard model-summary"
+    button.onclick = () => navigate(audio)
+    const text = span("cardText")
+    const name = span("modelName")
+    text.append(span("cardRole", label), name)
+    const level = span("cardLevel")
+    button.append(text, level, span("cardArrow", "›"))
+    cards.append(button)
+    return { button, update(value: string) {
+      const [id, variant = ""] = value.split("#")
+      const model = catalog.find(m => m.id === id && (!audio || m.audio))
+      button.dataset.provider = id.split("/")[0]
+      const missing = id && (!model || (variant && !model.variants.includes(variant)))
+      name.textContent = (model?.name || id || "Choose model") + (missing ? " (unavailable)" : "")
+      level.replaceChildren()
+      if (!missing && model?.variants.length) level.append(effort(variant))
+    } }
+  }
+  const primaryCard = card("Model", false)
+  const audioCard = card("Listening model", true)
+  audioCard.button.title = "Applies to all conversations on this connection"
   const primaryLevels = new Map<string, string>()
   const listeningLevels = new Map<string, string>()
-  root.classList.add("modelPicker")
-  root.append(models, levels, nav)
+  root.classList.add("modelBrowser")
+  root.append(cards, toolbar, detail)
+  let draft: string | undefined
+  const actions = document.createElement("div")
+  if (confirm) {
+    actions.className = "modelActions"
+    const cancel = document.createElement("button")
+    cancel.textContent = "Cancel"
+    cancel.className = "quiet"
+    cancel.onclick = () => back()
+    const done = document.createElement("button")
+    done.textContent = "Done"
+    done.className = "primary"
+    done.onclick = () => {
+      const value = draft
+      const save = listening ? listen : change
+      if (value !== undefined) {
+        if (listening) listener = value
+        else main = value
+      }
+      back()
+      if (value !== undefined) save(value)
+    }
+    actions.append(cancel, done)
+    root.append(actions)
+  }
   let connection = "", last = ""
-  let listening = false
+  let listening = false, open = false
   let catalog: Model[] = [], main = "", listener = ""
 
   function navigate(next: boolean) {
+    open = true
     listening = next
+    search.value = query = ""
     render(catalog, main, listener, connection)
-    if (next) {
-      const active = models.querySelector<HTMLInputElement>("input:checked:enabled") ?? models.querySelector<HTMLInputElement>("input:enabled")
-      active?.focus({ preventScroll: true })
-    } else nav.focus({ preventScroll: true })
+    reveal()
+    ;(header?.back ?? nav).focus({ preventScroll: true })
   }
-  nav.onclick = () => navigate(!listening)
+  nav.onclick = () => back()
   function back() {
-    if (!listening) return false
-    navigate(false)
+    if (!open) return false
+    const target = listening ? audioCard : primaryCard
+    draft = undefined
+    open = listening = false
+    search.value = query = ""
+    render(catalog, main, listener, connection)
+    target.button.focus({ preventScroll: true })
     return true
   }
 
@@ -93,7 +164,7 @@ export function modelPicker(root: HTMLElement, summary: HTMLElement | null, chan
     const row = document.createElement("label")
     const radio = document.createElement("input")
     radio.type = "radio"
-    radio.name = root.id + (group === models ? "Model" : "Effort")
+    radio.name = root.id + (group === levels ? "Effort" : "Model")
     radio.value = value
     radio.disabled = unavailable
     radio.checked = checked
@@ -105,30 +176,33 @@ export function modelPicker(root: HTMLElement, summary: HTMLElement | null, chan
 
   function render(all: Model[], primary: string, audio: string, scope = "") {
     const primaryId = primary.split("#")[0]
-    const external = !!listen && all.find(m => m.id === primaryId)?.audio === false
-    if (!external || scope !== connection) listening = false
-    const key = JSON.stringify([all, primary, audio, scope, listening])
+    const external = all.find(m => m.id === primaryId)?.audio === false
+    if (scope !== connection || (listening && !external)) {
+      draft = undefined
+      open = listening = false
+      search.value = query = ""
+    }
+    const key = JSON.stringify([all, primary, audio, scope, listening, open, draft])
     if (key === last) return
     last = key
     catalog = all
     main = primary
     listener = audio
     const list = listening ? all.filter(m => m.audio) : all
-    const selection = listening ? listener : main
-    root.classList.toggle("external", external)
-    root.classList.toggle("listening", listening)
-    nav.hidden = !external
-    nav.title = "Listening model for this connection. Recordings and recognition hints are sent to this model."
-    nav.replaceChildren()
-    if (listening) nav.append("‹  Listening model", span("providerName", "For this connection"))
-    else if (external) {
-      const [id, variant] = audio.split("#")
-      const selected = all.find(m => m.audio && m.id === id)
-      const valid = selected && (!variant || selected.variants.includes(variant))
-      nav.append(span("navLabel", "Listening"), span("modelName", valid ? selected.name : audio ? "Unavailable" : "Choose model"))
-      if (valid && selected.variants.length) nav.append(effort(variant || ""))
-      nav.append("›")
+    const selection = draft ?? (listening ? listener : main)
+    cards.hidden = open
+    toolbar.hidden = detail.hidden = actions.hidden = !open
+    primaryCard.update(main)
+    audioCard.button.hidden = !external
+    audioCard.update(listener)
+    const title = listening ? "Listening model" : "Model"
+    if (header) {
+      header.title.textContent = open ? title : ""
+      header.back.setAttribute("aria-label", open ? "Back to model cards" : "Back to conversations")
+      nav.hidden = true
     }
+    nav.textContent = (confirm ? "‹ Back   /   " : "‹ ") + title
+    if (listening) nav.append(span("cardRole", "For this connection"))
     if (scope !== connection) {
       connection = scope
       primaryLevels.clear()
@@ -144,19 +218,34 @@ export function modelPicker(root: HTMLElement, summary: HTMLElement | null, chan
     for (const group of [models, levels]) group.replaceChildren(group.firstChild!)
     const choose = (model: Model, value: string) => {
       const next = model.id + (value ? "#" + value : "")
-      if (listening) {
+      if (confirm) {
+        draft = next
+        render(all, main, listener, scope)
+      } else if (listening) {
         render(all, main, next, scope)
-        listen?.(next)
+        listen(next)
       } else {
         render(all, next, listener, scope)
         change(next)
       }
     }
+    function section(title: string, kind: string) {
+      const group = document.createElement("div")
+      group.className = "modelGroup " + kind
+      group.setAttribute("role", "group")
+      group.setAttribute("aria-label", title)
+      group.append(span("groupTitle", title))
+      models.append(group)
+      return group
+    }
+    models.firstElementChild!.toggleAttribute("hidden", !listening)
+    const native = listening ? models : section("Native audio", "nativeAudio")
+    const textOnly = listening ? models : section("Requires listening model", "textOnly")
     for (const model of list) {
       const text = span("modelName", model.name)
       const provider = model.id.split("/")[0]
       text.append(span("providerName", provider))
-      const radio = option(models, model.id, model === current, text)
+      const radio = option(model.audio ? native : textOnly, model.id, model === current, text)
       radio.parentElement!.dataset.provider = provider
       radio.onchange = () => {
         const saved = remembered.get(model.id) || ""
@@ -187,5 +276,5 @@ export function modelPicker(root: HTMLElement, summary: HTMLElement | null, chan
       group.scrollTop = row ? row.offsetTop - (group.clientHeight - row.offsetHeight) / 2 : 0
     }
   }
-  return { render, reveal, back, filter }
+  return { render, reveal, back }
 }

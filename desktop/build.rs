@@ -40,6 +40,8 @@ fn main() {
         "ui/android.css",
         "ui/attachments.css",
         "ui/picker.css",
+        "ui/message.svg",
+        "ui/microphone.svg",
         "ui/providers",
         "ui/recording.html",
         "ui/style.css",
@@ -48,9 +50,9 @@ fn main() {
         "Cargo.toml",
         "Cargo.lock",
         "frontend/src",
+        "frontend/build.mjs",
         "frontend/package.json",
         "frontend/package-lock.json",
-        "frontend/build.mjs",
         "frontend/tsconfig.json",
     ] {
         println!("cargo:rerun-if-changed={path}");

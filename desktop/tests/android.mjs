@@ -11,6 +11,7 @@ try {
   await page.exposeFunction("preferences", (op, input) => {
     if (op === "saveDock") saved.dock = input
     if (op === "saveModel") saved.model = input.model
+    if (op === "saveListener") saved.listeningModel = input.model
     return saved
   })
   page.setDefaultTimeout(5000)
@@ -61,10 +62,10 @@ try {
           id: op === "pair" ? "two" : input.id || "one", profiles: window.profiles,
           warning: op === "pair" ? "Provider unavailable. Session only. Retry in Settings." : "",
           server: op === "pair" ? "https://other.example" : "https://example.org", models: [
-          { id: "voice/a", name: "A", variants: ["high"] },
-          { id: "voice/b", name: "B", variants: ["low", "max"] },
-          { id: "voice/c", name: "C", variants: [] },
-          ...Array.from({ length: 15 }, (_, i) => ({ id: `openai/demo${i}`, name: `Example ${i}`, variants: [] })),
+          { id: "voice/a", name: "A", variants: ["high"], audio: true },
+          { id: "voice/b", name: "B", variants: ["low", "max"], audio: true },
+          { id: "voice/c", name: "C", variants: [], audio: true },
+          ...Array.from({ length: 15 }, (_, i) => ({ id: `openai/demo${i}`, name: `Example ${i}`, variants: [], audio: false })),
         ], settings: await window.preferences(op, input) }
         if (op === "sessionStatuses") {
           window.retried = input.ids
@@ -79,7 +80,7 @@ try {
           window.saving = false
           window.lastChange = input
         }
-        if (op === "saveDock" || op === "saveModel") return window.preferences(op, input)
+        if (op === "saveDock" || op === "saveModel" || op === "saveListener") return window.preferences(op, input)
         if (op === "send") {
           window.sent = input
           return window.silent ? null : "ses_a"
@@ -138,12 +139,21 @@ try {
     const levels = await panel.getByRole("radiogroup", {name: "Reasoning"}).boundingBox()
     assert.ok(levels.y + levels.height <= page.viewportSize().height)
   }
+  const primary = panel => panel.locator(".modelCard").first()
+  const listener = panel => panel.locator(".modelCard").last()
+  assert.equal(await listener(defaults).isVisible(), false)
+  await primary(defaults).tap()
   await checkLayout(defaults)
+  const headings = defaults.locator(".groupTitle:visible")
+  assert.deepEqual(await headings.allTextContents(), ["Native audio", "Requires listening model"])
   await page.fill("#defaultSearch", "openai example 12")
+  assert.deepEqual(await headings.allTextContents(), ["Requires listening model"])
   assert.equal(await defaults.locator("label[data-provider]:visible").count(), 1)
   await page.fill("#defaultSearch", "voice/b")
+  assert.deepEqual(await headings.allTextContents(), ["Native audio"])
   assert.equal(await defaults.locator("label[data-provider]:visible").count(), 1)
   await page.fill("#defaultSearch", "nothing")
+  assert.equal(await headings.count(), 0)
   await defaults.getByText("No matching models").waitFor()
   await page.fill("#defaultSearch", "")
   await radio(defaults,"high").tap()
@@ -360,7 +370,19 @@ try {
   await page.locator("#switcher.unread").waitFor()
   const active = page.locator(".session-row.active")
   await active.locator(".edit-session").tap()
+  await primary(picker).tap()
   await checkLayout(picker)
+  await radio(picker,"openai/demo0").tap()
+  await page.tap("#backModels")
+  await listener(picker).tap()
+  assert.equal(await picker.locator(".groupTitle").count(), 0)
+  assert.equal(await picker.locator("label[data-provider]").count(), 3)
+  await radio(picker,"voice/b").tap()
+  await radio(picker,"low").tap()
+  await page.tap("#backModels")
+  assert.equal(saved.listeningModel, "voice/b#low")
+  await listener(picker).getByText("Low").waitFor()
+  await primary(picker).tap()
   await page.fill("#sessionSearch", "voice")
   assert.equal(await picker.locator("label[data-provider]:visible").count(), 3)
   await page.fill("#sessionSearch", "")
@@ -380,14 +402,19 @@ try {
   await radio(picker,"voice/b").tap()
   assert.ok(await radio(picker,"max").isChecked())
   await page.tap("#backModels")
+  assert.equal(await listener(picker).isVisible(), false)
+  await page.tap("#backModels")
   await active.getByText("Max").waitFor()
   assert.equal(await subtitle.textContent(), "B · max")
   assert.deepEqual(await page.evaluate(() => window.lastChange), {id: "ses_b", model: "voice/b#max"})
   const other = page.locator(".session-row").filter({hasText: "Back again"})
   await other.locator(".edit-session").tap()
+  await primary(picker).tap()
   await radio(picker,"high").tap()
   await page.locator("#backModels:enabled").waitFor()
   await page.evaluate(() => window.dispatchEvent(new Event("settings-back")))
+  await primary(picker).waitFor()
+  await page.tap("#backModels")
   await other.getByText("High").waitFor()
   await other.locator(".edit-session").tap()
   await page.tap("#doneModels")

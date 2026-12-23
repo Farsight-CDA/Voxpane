@@ -244,6 +244,7 @@ class VoicePlugin(private val host: Activity) : Plugin(host) {
         val result = JSObject()
         val previous = if (server == "legacy") settings.getString("model:${invoke.getArgs().getString("legacyServer")}", "") else ""
         result.put("model", settings.getString("model:$server", previous))
+        result.put("listeningModel", settings.getString("listeningModel:$server", ""))
         if (settings.contains("micX") && settings.contains("micY")) {
             result.put("dock", JSObject().put("x", settings.getFloat("micX", 1f))
                 .put("y", settings.getFloat("micY", 1f)))
@@ -254,7 +255,8 @@ class VoicePlugin(private val host: Activity) : Plugin(host) {
     @Command
     fun saveModel(invoke: Invoke) {
         val args = invoke.getArgs()
-        settings.edit().putString("model:" + args.getString("server"), args.getString("model")).apply()
+        val key = if (args.optBoolean("listener")) "listeningModel" else "model"
+        settings.edit().putString("$key:" + args.getString("server"), args.getString("model")).apply()
         invoke.resolve()
     }
 

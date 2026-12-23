@@ -263,7 +263,12 @@ aside small {
   left: 50%;
   transform: translateX(-50%);
   width: min(398px, 100% - 16px);
-  height: min(240px, 100vh - 58px);
+  max-height: min(240px, 100vh - 58px);
+  overflow: auto;
+  background: var(--paper);
+  padding: 12px;
+  border: 1px solid;
+  border-radius: 12px;
   box-shadow: 0 8px 26px #0005;
   border-color: #465269;
 }
@@ -276,36 +281,23 @@ aside small {
   background: #222935;
   font-size: 13px;
 }
-.modelPicker.external { grid-template-rows: minmax(0, 1fr) auto }
-.modelPicker.listening { grid-template-rows: auto minmax(0, 1fr) }
-.modelPicker .listeningNav {
-  grid-column: 1 / -1;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 9px 13px;
-  border: 0;
-  border-top: 1px solid #465269;
-  border-radius: 0;
-  background: #293344;
-  color: #e3efff;
-  font: inherit;
-  min-width: 0;
-}
-.modelPicker.listening .listeningNav {
-  order: -1;
-  border-top: 0;
-  border-bottom: 1px solid #465269;
-}
-.modelPicker .listeningNav:hover { background: #314665 }
-.listeningNav .navLabel { margin-right: auto; color: #abb9ce }
-.listeningNav .providerName { margin-left: auto }
-.listeningNav .effort { flex: none; color: #a8cafe; max-width: 34% }
+#defaultPicker .modelPicker { height: clamp(180px, 100vh - 254px, 460px) }
+.modelActions { display: flex; justify-content: flex-end; gap: 12px; padding-top: 10px; border-top: 1px solid var(--line) }
+.modelActions .primary { color: light-dark(white, #12243e); background: var(--accent); padding-inline: 18px; font-weight: 600 }
+.modelPicker .nativeAudio .groupTitle, .modelCard .cardLevel { color: #a6caff }
+.modelActions .quiet, .modelTools button { border-color: transparent }
+#defaultPicker .modelTools { flex-direction: column; align-items: stretch; margin-top: 12px }
+#defaultPicker .modelTools button { align-self: flex-start }
+#defaultPicker .modelTools input { flex: none }
+#sessionPicker .groupTitle { font-size: 11px; gap: 4px; padding-inline: 2px }
+#modelPanel:has(.modelTools:not([hidden])) > :is(h2, p) { display: none }
+#sessionPicker .modelPicker { height: 165px; min-height: 90px }
+#pickerTitle { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: none }
+#sessionPicker:has(.modelTools:not([hidden])) #pickerTitle { display: none }
 .modelPicker [role="radiogroup"] {
   position: relative;
   overflow: auto;
   scrollbar-width: thin;
-  max-height: 300px;
   padding: 0 7px 7px;
 }
 .modelPicker [role="radiogroup"] + div {
@@ -365,15 +357,13 @@ aside small {
   text-overflow: ellipsis;
 }
 .providerName { display: block; color: var(--secondary); font-size: 11px }
-#defaultPreview, #defaultModel, #sessionModel, .effort {
+#sessionModel, .effort {
   display: flex;
   align-items: center;
   min-width: 0;
   gap: 7px;
 }
-#defaultPreview { margin-top: 16px; font-size: 12px; color: var(--secondary) }
-#defaultModel { margin-left: auto; font-size: 13px; color: var(--ink) }
-#defaultModel .effort, #sessionModel .effort { color: #a8cafe; flex: none; max-width: 110px }
+#sessionModel .effort { color: #a8cafe; flex: none; max-width: 110px }
 @media (max-height: 150px) {
   #sessionPicker .columnTitle { display: none }
 }
@@ -573,7 +563,7 @@ input[type="checkbox"] {
 @media (max-width: 410px) {
   #sessionModel .levelName { display: none }
   #sessionPicker [data-provider]:before { transform: scale(.85) }
-  #sessionPicker { font-size: 12px; grid-template-columns: 56% 44% }
+  #sessionPicker .modelPicker { font-size: 12px; grid-template-columns: 56% 44% }
   #sessionPicker [role="radiogroup"] { padding-inline: 4px }
   #sessionPicker label { padding-inline: 6px }
   header,

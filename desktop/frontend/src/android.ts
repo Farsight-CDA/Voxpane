@@ -38,8 +38,9 @@ let started: Promise<void>
 type Dock = { x: number; y: number }
 type Profile = { id: string; name: string; mode: string; server?: string }
 type Catalog = { profiles: Profile[]; warning?: string }
-type Connection = Catalog & { id: string; server: string; models: Model[]; settings: { model?: string; dock?: Dock } }
+type Connection = Catalog & { id: string; server: string; models: Model[]; settings: { model?: string; listeningModel?: string; dock?: Dock } }
 let defaultModel = ""
+let listener = ""
 let models: Model[] = []
 let choices = new Map<string, string>()
 const conversations = new Map<string, { sessions: typeof sessions; choices: typeof choices; recent: string[]; current: string }>()
@@ -61,22 +62,28 @@ function selectModel(choice: string) {
 let editing = ""
 let pendingChanges = 0
 let writes = Promise.resolve()
-const defaults = modelPicker(el("defaultPicker"), el("defaultModel"), value => saveChoice("", value))
-const sessionPicker = modelPicker(el("sessionPicker"), null, value => saveChoice(editing, value))
-const defaultSearch = el("defaultSearch") as HTMLInputElement
-const sessionSearch = el("sessionSearch") as HTMLInputElement
-defaultSearch.oninput = () => defaults.filter(defaultSearch.value)
-sessionSearch.oninput = () => sessionPicker.filter(sessionSearch.value)
+const defaults = modelPicker(el("defaultPicker"), null, value => saveChoice("", value), value => saveChoice("", value, true))
+const sessionPicker = modelPicker(el("sessionPicker"), null, value => saveChoice(editing, value), value => saveChoice(editing, value, true), {
+  header: { title: el("detailTitle"), back: button("backModels") },
+})
+
+function renderModels() {
+  defaults.render(models, defaultModel, listener, profile)
+  if (editing) sessionPicker.render(models, choices.get(editing) || "", listener, editing)
+}
 
 // Model and reasoning taps can arrive before the first change is acknowledged.
-function saveChoice(id: string, value: string) {
+function saveChoice(id: string, value: string, listening = false) {
   const error = el(id ? "sessionError" : "defaultError")
   error.textContent = ""
   pendingChanges++
   lock(true)
   writes = writes.then(async () => {
     try {
-      if (id) {
+      if (listening) {
+        await invoke("saveListener", { model: value })
+        listener = value
+      } else if (id) {
         await invoke("sessionModel", { id, model: value })
         choices.set(id, value)
         if (id === current) selectModel(value)
@@ -86,13 +93,12 @@ function saveChoice(id: string, value: string) {
         if (!current) selectModel(value)
       }
     } catch (e) {
-      if (pendingChanges === 1) {
-        error.textContent = String(e)
-        if (id) sessionPicker.render(models, choices.get(id) || "", "", id)
-        else defaults.render(models, defaultModel, "", profile)
-      }
+      error.textContent = String(e)
     } finally {
-      if (--pendingChanges === 0) lock(false)
+      if (--pendingChanges === 0) {
+        renderModels()
+        lock(false)
+      }
     }
   })
 }
@@ -220,7 +226,8 @@ async function connect(pair?: object, id = "") {
     const reopen = changeProfile(info.id)
     models = info.models
     defaultModel = available(info.settings.model) || models[0]?.id || ""
-    defaults.render(models, defaultModel, "", profile)
+    listener = info.settings.listeningModel || ""
+    renderModels()
     selectModel(defaultModel)
     restoreDock(info.settings.dock)
     screen("conversation")
@@ -443,15 +450,13 @@ function sessionOptions(item: HTMLElement, id: string, title: string) {
   edit.onclick = () => {
     if (busy) return
     editing = id
-    menu.setAttribute("aria-labelledby", "editingTitle")
+    menu.setAttribute("aria-labelledby", "editorTitle")
     el("editingTitle").textContent = title
     el("menuHeader").hidden = el("new").hidden = el("sessions").hidden = true
     el("editor").hidden = false
     el("sessionError").textContent = ""
     el("sessionPicker").inert = false
-    sessionSearch.value = ""
-    sessionPicker.render(models, choices.get(id) || "", "", id)
-    sessionPicker.filter("")
+    renderModels()
     button("backModels").focus()
     registerBack(true)
   }
@@ -459,6 +464,7 @@ function sessionOptions(item: HTMLElement, id: string, title: string) {
 
 function leavePicker() {
   if (!editing) return
+  sessionPicker.back()
   editing = ""
   registerBack(false)
   menu.setAttribute("aria-labelledby", "menu-title")
@@ -466,7 +472,10 @@ function leavePicker() {
   el("menuHeader").hidden = el("new").hidden = el("sessions").hidden = false
   if (menu.open) renderSessions()
 }
-button("backModels").onclick = leavePicker
+function backModels() {
+  if (!sessionPicker.back()) leavePicker()
+}
+button("backModels").onclick = backModels
 button("doneModels").onclick = () => {
   menu.close()
   leavePicker()
@@ -475,7 +484,7 @@ menu.onclose = leavePicker
 menu.oncancel = e => {
   if (editing) {
     e.preventDefault()
-    if (!pendingChanges) leavePicker()
+    if (!pendingChanges) backModels()
   }
 }
 
@@ -530,8 +539,7 @@ settingsTabs(tab => { if (tab.id === "modelTab") defaults.reveal() })
 button("settings").onclick = () => {
   screen("preferences")
   showProfiles({ profiles })
-  defaultSearch.value = ""
-  defaults.filter("")
+  defaults.back()
 }
 function closeSettings() {
   if (!el("preferences").hidden && !busy) screen("conversation")
@@ -542,7 +550,8 @@ window.addEventListener("settings-back", () => {
   const remove = el("removeProfile") as HTMLDialogElement
   if (remove.open) remove.close()
   else if (editor.open) void updateProfile(true)
-  else if (editing && !pendingChanges) leavePicker()
+  else if (editing && !pendingChanges) backModels()
+  else if (!el("modelPanel").hidden && defaults.back()) return
   else closeSettings()
 })
 

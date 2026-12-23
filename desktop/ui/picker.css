@@ -28,3 +28,44 @@
 }
 .bars i { width: 2.5px; background: currentColor; border-radius: 1px }
 .automatic { width: 13px; margin-right: 3px; border: 1.5px dashed; border-radius: 50% }
+.modelBrowser, .modelCards { display: flex; flex-direction: column; gap: 10px; min-height: 0 }
+.modelCard.model-summary {
+  display: flex;
+  align-items: center;
+  text-align: left;
+  gap: 12px;
+  padding: 13px;
+  border: 1px solid var(--line, #303746);
+  border-radius: 12px;
+  background: #222731;
+  color: #eef1f7;
+  --logo: 23px;
+}
+.modelCard:hover { background: #29354a }
+.cardText { display: grid; flex: 1; min-width: 0; gap: 2px; font-size: 14px; font-weight: 600 }
+.cardRole { display: block; color: #acb7cd; font-size: 12px; font-weight: 400 }
+.cardLevel { color: var(--accent, #a4eff0); font-size: 12px; font-weight: 400 }
+.cardArrow { font-size: 20px; color: #acb7cd }
+.modelTools { display: flex; align-items: center; gap: 8px }
+.modelTools button { background: transparent; padding: 4px; color: var(--accent, #a4eff0); text-align: left }
+.modelTools input { min-width: 0; flex: 1 }
+.groupTitle {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 10px 6px 8px;
+  color: #c1ccdc;
+  font-size: 12px;
+  font-weight: 600;
+}
+.nativeAudio .groupTitle { color: var(--accent, #a4eff0) }
+.groupTitle::before {
+  content: "";
+  flex: none;
+  width: 15px;
+  height: 15px;
+  background: url("microphone.svg") center / contain no-repeat;
+}
+.textOnly .groupTitle::before { background-image: url("message.svg") }
+.modelGroup:not([hidden]) + .modelGroup { border-top: 1px solid #353c4b; margin-top: 8px }
+.emptyModels { display: block; padding: 12px; color: #acb7cd }

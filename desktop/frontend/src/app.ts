@@ -37,10 +37,10 @@ let picking = false,
   isWindows = false,
   prefs: Preferences,
   saving = Promise.resolve()
-const defaults = modelPicker($("defaultPicker"), $("defaultModel"), (model) => {
+const defaults = modelPicker($("defaultPicker"), null, (model) => {
   prefs.model = model
   save()
-}, selectListener)
+}, selectListener, { confirm: true })
 settingsTabs(tab => {
   if (picking) picked()
   if (tab.id === "modelTab") defaults.reveal()
@@ -219,9 +219,9 @@ function configure(s: Settings, opened = false) {
   if (!initialized) prefs = s.settings
   $("alwaysOnTop").checked = prefs.always_on_top
   $("modelHint").textContent = s.models.length
-    ? "Choose the default for new conversations."
+    ? "Defaults for new conversations."
     : "Connect to OpenCode to see available voice models."
-  $("defaultPicker").hidden = $("defaultPreview").hidden = !s.models.length
+  $("defaultPicker").hidden = !s.models.length
   defaults.render(s.models, prefs.model || s.models[0]?.id || "", s.listeningModel, s.connectionId)
   if (!initialized) {
     isWindows = s.windows
@@ -391,8 +391,7 @@ function togglePicker(open: boolean) {
   trigger.setAttribute("aria-expanded", String(open))
   if (open) {
     conversation.reveal()
-    const active = panel.querySelector<HTMLInputElement>("input:checked:enabled")
-      ?? panel.querySelector<HTMLInputElement>("input:enabled")
+    const active = panel.querySelector<HTMLButtonElement>(".modelCard")
     active?.focus({ preventScroll: true })
   }
   layout()?.catch(error)
@@ -530,6 +529,7 @@ async function refresh(index: number | null = null, opened = false): Promise<voi
   if (!document.querySelector(".resize-edge")) installResizeEdges()
   if (!count) for (const [i, y] of Object.entries(s.scroll)) scroll.set(i, y)
   $("title").textContent = s.title
+  $("pickerTitle").textContent = s.title
   attach.hidden = talk.hidden = !s.session
   attach.disabled = talk.disabled = !s.connected || s.stopping
   $("pin").hidden = false

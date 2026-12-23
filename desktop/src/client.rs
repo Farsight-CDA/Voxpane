@@ -105,6 +105,61 @@ pub struct Model {
     #[serde(skip_deserializing)]
     pub audio: bool,
 }
+pub fn listening_choice<'a>(models: &[Model], saved: &'a str) -> &'a str {
+    const FAST: &str = "openai/gpt-6.3-astra-fast#low";
+    if saved.is_empty() && models.iter().any(|m| m.audio && m.supports(FAST)) {
+        FAST
+    } else {
+        saved
+    }
+}
+
+pub fn listener_for(models: &[Model], choice: &str, saved: &str) -> Result<Option<String>> {
+    let model = models
+        .iter()
+        .find(|m| m.supports(choice))
+        .context("Select an available model")?;
+    if model.audio {
+        return Ok(None);
+    }
+    let listener = listening_choice(models, saved);
+    ensure!(
+        models.iter().any(|m| m.audio && m.supports(listener)),
+        "Choose an available listening model in the model picker"
+    );
+    Ok(Some(listener.to_owned()))
+}
+
+#[test]
+fn listener_selection() {
+    let model = |id: &str, audio| Model {
+        id: id.into(),
+        name: id.into(),
+        audio,
+        variants: vec!["low".into()],
+    };
+    let models = [
+        model("text", false),
+        model("voice", true),
+        model("openai/gpt-6.3-astra-fast", true),
+    ];
+    assert_eq!(listener_for(&models, "voice", "missing").unwrap(), None);
+    assert_eq!(
+        listener_for(&models, "text", "").unwrap().as_deref(),
+        Some("openai/gpt-6.3-astra-fast#low")
+    );
+    assert_eq!(
+        listener_for(&models, "text", "voice#low")
+            .unwrap()
+            .as_deref(),
+        Some("voice#low")
+    );
+    assert!(listener_for(&models[..2], "text", "").is_err());
+    for bad in ["missing", "voice#bad", "text"] {
+        assert!(listener_for(&models, "text", bad).is_err());
+    }
+}
+
 impl Model {
     pub fn supports(&self, choice: &str) -> bool {
         let (id, variant) = choice
@@ -665,7 +720,13 @@ mod tests {
                 }
                 assert!(authenticated);
                 if matches!(i, 2 | 4 | 6) {
-                    assert_eq!(request, format!("GET /api/fs/read/{}/{hash}?location%5Bdirectory%5D=%2Fobjects+dir HTTP/1.1", &hash[..2]));
+                    assert_eq!(
+                        request,
+                        format!(
+                            "GET /api/fs/read/{}/{hash}?location%5Bdirectory%5D=%2Fobjects+dir HTTP/1.1",
+                            &hash[..2]
+                        )
+                    );
                     let mut payload = data.clone();
                     if i == 4 {
                         payload.pop();

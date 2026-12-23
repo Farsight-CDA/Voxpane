@@ -107,14 +107,17 @@ dialog h2 { font-size: 18px }
 #preferences:has(#modelPanel:not([hidden]) #defaultSearch) { height: calc(100% - 6px) }
 #modelPanel, #editor, .modelPicker { min-height: 0; display: flex; flex-direction: column; gap: 12px }
 #modelPanel, #editor { overflow-y: auto }
-#defaultPreview { background: #193438; color: #b9d8da; font-size: 12px; border-radius: 14px; padding: 12px }
-#defaultModel { margin-top: 6px; font-size: 16px; font-weight: 600; color: white }
-#defaultModel .effort { margin-left: auto }
-#menu:has(#editor:not([hidden])) { height: min(86dvh, 780px); max-height: 92dvh; padding-inline: 16px }
+.modelBrowser { flex: 1 }
+.modelTools input[type=search] { flex: 1 }
+.modelPicker .groupTitle { font-size: 13px; padding-block: 14px 9px }
+.modelPicker .modelGroup label { background: #1b202b }
+.modelPicker .modelGroup label:has(:checked) { background: #1d353c }
+#menu:has(#editor:not([hidden])) { max-height: 92dvh; padding-inline: 16px }
+#menu:has(#editor:not([hidden]) .modelTools:not([hidden])) { height: min(86dvh, 780px) }
 #editor { flex: 1 }
 #editor header div { flex: 1; min-width: 0 }
-#editor header small, #editingTitle { display: block }
-#editor header small { color: #abb4c6; font-size: 12px }
+#editingTitle { display: block }
+#detailTitle:not(:empty) + #editingTitle { display: none }
 #editor header button { color: #a4eff0 }
 #backModels { font-size: 30px; padding: 0; width: 44px }
 [role=alert] { color: #ffb1b1; font-size: 14px }
@@ -142,8 +145,6 @@ input[type=search] { flex: none; background: #ffffff0c; padding-left: 16px }
   #preferences:has(#modelPanel:not([hidden])), #modelPanel, .modelPicker { gap: 6px }
   #preferences #modelPanel { padding-top: 0 }
   #preferences [role=tab] { padding-block: 4px }
-  #defaultPreview { padding: 8px 12px }
-  #defaultModel { margin-top: 2px }
 }
 .open-session { position: relative; padding-left: 32px }
 .open-session::before { position: absolute; left: 7px; top: calc(50% - 8px) }

@@ -22,6 +22,7 @@ struct Connection {
     profile: String,
     server: String,
     models: Vec<Model>,
+    listening_model: String,
     session: Option<String>,
     voice: client::VoiceUpdate,
     feed: Option<Feed>,
@@ -194,18 +195,19 @@ impl Connection {
                     (id.to_owned(), server.to_owned(), api, catalog)
                 };
                 // Keep the previous connection intact until the destination is usable.
-                let models = api
-                    .models()
-                    .await?
-                    .into_iter()
-                    .filter(|m| m.audio)
-                    .collect();
-                let settings: Value = native
+                let models = api.models().await?;
+                let mut settings: Value = native
                     .run_mobile_plugin_async(
                         "loadSettings",
                         json!({"server":profile,"legacyServer":server}),
                     )
                     .await?;
+                let listening_model = client::listening_choice(
+                    &models,
+                    settings["listeningModel"].as_str().unwrap_or_default(),
+                )
+                .to_owned();
+                settings["listeningModel"] = json!(listening_model);
                 api.cache = cache::connect(app, &profile);
                 let feed = Feed(tauri::async_runtime::spawn(observe(
                     app.clone(),
@@ -216,6 +218,7 @@ impl Connection {
                     server,
                     profile,
                     models,
+                    listening_model,
                     feed: Some(feed),
                     ..Self::default()
                 };
@@ -228,18 +231,25 @@ impl Connection {
         }
         let api = self.api.as_ref().context("Connect first")?;
         match op {
-            "saveModel" => {
+            "saveModel" | "saveListener" => {
+                let listener = op == "saveListener";
                 let model = input["model"].as_str().context("Missing model")?;
                 ensure!(
-                    self.models.iter().any(|m| m.supports(model)),
-                    "Invalid voice model"
+                    self.models
+                        .iter()
+                        .any(|m| (!listener || m.audio) && m.supports(model)),
+                    "Invalid model"
                 );
-                Ok(native
+                let result = native
                     .run_mobile_plugin_async(
                         "saveModel",
-                        json!({"server":self.profile,"model":model}),
+                        json!({"server":self.profile,"model":model,"listener":listener}),
                     )
-                    .await?)
+                    .await?;
+                if listener {
+                    self.listening_model = model.to_owned();
+                }
+                Ok(result)
             }
             "new" => {
                 self.session = None;
@@ -355,10 +365,7 @@ impl Connection {
                     return Ok(Value::Null);
                 };
                 let model = input["model"].as_str().context("Select a model")?;
-                ensure!(
-                    self.models.iter().any(|m| m.supports(model)),
-                    "Invalid voice model"
-                );
+                let listener = client::listener_for(&self.models, model, &self.listening_model)?;
                 if let Some(session) = &self.session {
                     if self.selected != model {
                         api.set_model(session, model).await?;
@@ -368,8 +375,13 @@ impl Connection {
                 }
                 self.selected = model.to_owned();
                 let files = std::sync::Arc::new(client::uploads(input["files"].take())?);
-                api.send(self.session.as_deref().unwrap(), audio, None, &files)
-                    .await?;
+                api.send(
+                    self.session.as_deref().unwrap(),
+                    audio,
+                    listener.as_deref(),
+                    &files,
+                )
+                .await?;
                 Ok(json!(self.session))
             }
             "stop" => {
