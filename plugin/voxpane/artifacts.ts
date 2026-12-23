@@ -17,7 +17,8 @@ const objects = join(root, "objects")
 const host = globalThis as typeof globalThis & { voxpaneSessions?: Map<string, Promise<void>> }
 const sessions = host.voxpaneSessions ??= new Map()
 const MiB = 1024 * 1024
-const budget = 256 * MiB
+const budget = 512 * MiB
+const attachmentLimit = 64 * MiB
 const inlineLimit = 16 * MiB
 const segment = /^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$/
 const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)
@@ -166,7 +167,7 @@ async function publish(snapshot: Snapshot, workspace: string, entry?: string) {
       try {
         const info = await file.stat({ bigint: true })
         if (!info.isFile() || info.nlink !== 1n) throw Error("Linked artifact")
-        if ((bytes += Number(info.size)) > budget) throw Error("Snapshot exceeds 256 MiB")
+        if ((bytes += Number(info.size)) > budget) throw Error(`Snapshot exceeds ${budget / MiB} MiB`)
         const old = previous && Object.hasOwn(previous.files, path) ? previous.files[path] : undefined
         // Best effort: the model can still edit the workspace during traversal.
         files[path] = await archive(file, info, old, buffer)
@@ -251,13 +252,13 @@ async function install(temp: string, folder: string, name: string) {
 // Input manifests contain just this message's originals. They must never
 // replace latest.json, the incremental cache for whole-workspace snapshots.
 export async function receive<T>(snapshot: Snapshot, workspace: string, wav: string, uploads: Upload[],
-  accept: (paths: string[]) => Promise<T>) {
+  accept: (attachments: { path: string; hash: string; size: number }[]) => Promise<T>) {
   const dir = directory(snapshot)
   if (uploads.length > 16) throw Error("Too many attachments")
   const recording = decode(wav, inlineLimit)
   const stage = uploads.length ? await mkdtemp(join(workspace, "..", "voxpane-")) : undefined
   try {
-    let remaining = inlineLimit
+    let remaining = attachmentLimit
     const pending: { name: string; temp: string; bytes: Buffer }[] = []
     if (stage) for (const [index, input] of uploads.entries()) {
       const bytes = decode(input.data, remaining)
@@ -275,7 +276,7 @@ export async function receive<T>(snapshot: Snapshot, workspace: string, wav: str
         if (!(await lstat(folder)).isDirectory()) throw Error("Expected attachments directory")
       }
       const files: Manifest["files"] = Object.create(null)
-      const paths: string[] = []
+      const attachments = []
       const original = (bytes: Buffer) => store(bytes.length, "", async output => {
         await output.writeFile(bytes)
         return new Bun.CryptoHasher("sha256").update(bytes).digest("hex")
@@ -285,10 +286,10 @@ export async function receive<T>(snapshot: Snapshot, workspace: string, wav: str
         const entry = await original(bytes)
         const path = await install(temp, folder, name)
         files[path] = entry
-        paths.push(path)
+        attachments.push({ path, hash: entry.hash, size: entry.size })
       }
       await publishManifest(dir, join(dir, snapshot.messageId + ".json"), files)
-      return accept(paths)
+      return accept(attachments)
     })
   } finally { if (stage) await rm(stage, { recursive: true, force: true }) }
 }

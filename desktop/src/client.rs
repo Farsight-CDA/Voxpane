@@ -1,10 +1,13 @@
-use crate::response::{self, Answer};
+use crate::{
+    cache,
+    response::{self, Answer},
+};
 use anyhow::{ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use reqwest::{header, RequestBuilder};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{io::Write, time::Duration};
+use std::{io::Write, sync::Arc, time::Duration};
 use tauri::Url;
 use zeroize::Zeroizing;
 
@@ -22,7 +25,7 @@ pub fn uploads(value: Value) -> Result<Vec<Upload>> {
         ensure!(!file.name.is_empty(), "Missing file name");
         ensure!(file.data.len().is_multiple_of(4), "Invalid file data");
         total += file.data.trim_end_matches('=').len() * 3 / 4;
-        ensure!(total <= 16 * 1024 * 1024, "Attachments exceed 16 MiB");
+        ensure!(total <= 64 * 1024 * 1024, "Attachments exceed 64 MiB");
     }
     Ok(files)
 }
@@ -91,6 +94,7 @@ impl std::error::Error for PresenceConflict {}
 pub struct Client {
     http: reqwest::Client,
     server: String,
+    pub cache: Option<cache::Cache>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -158,6 +162,7 @@ impl Client {
         Ok(Self {
             http: reqwest::Client::builder().no_proxy().build()?,
             server: format!("http://127.0.0.1:{port}"),
+            cache: None,
         })
     }
 
@@ -179,7 +184,11 @@ impl Client {
         .default_headers(headers)
         .connect_timeout(Duration::from_secs(10))
         .build()?;
-        Ok(Self { http, server })
+        Ok(Self {
+            http,
+            server,
+            cache: None,
+        })
     }
     pub async fn verify_service(&self, pid: u32, version: &str) -> Result<()> {
         let info = self
@@ -203,10 +212,18 @@ impl Client {
             .post(format!("{}{path}", self.server))
             .timeout(Duration::from_secs(30))
     }
-    pub async fn rpc(&self, name: &str, input: Value) -> Result<Value> {
-        let result = self
-            .post(&format!("/api/rpc/voxpane/{name}"))
-            .json(&json!({"input":input}))
+    pub async fn rpc(&self, name: &str, input: impl Serialize) -> Result<Value> {
+        #[derive(Serialize)]
+        struct Request<T> {
+            input: T,
+        }
+        let mut request = self.post(&format!("/api/rpc/voxpane/{name}"));
+        if name == "voice_send" {
+            // A 64 MiB upload can take several minutes on a mobile uplink.
+            request = request.timeout(Duration::from_secs(300));
+        }
+        let result = request
+            .json(&Request { input })
             .send()
             .await?
             .error_for_status()?
@@ -299,21 +316,49 @@ impl Client {
         session: &str,
         wav: Vec<u8>,
         listener: Option<&str>,
-        files: &[Upload],
+        files: &Arc<Vec<Upload>>,
     ) -> Result<String> {
         if !files.is_empty() {
+            // Serialize borrowed attachments directly into the request body.
+            #[derive(Serialize)]
+            #[serde(rename_all = "camelCase")]
+            struct VoiceSend<'a> {
+                session_id: &'a str,
+                wav: String,
+                listener: &'a str,
+                files: &'a [Upload],
+            }
             // Older plugins cannot accept attachments. Never retry as audio-only.
             let result = self
                 .rpc(
                     "voice_send",
-                    json!({
-                        "sessionId":session, "wav":STANDARD.encode(wav),
-                        "listener":listener.unwrap_or_default(), "files":files,
-                    }),
+                    VoiceSend {
+                        session_id: session,
+                        wav: STANDARD.encode(wav),
+                        listener: listener.unwrap_or_default(),
+                        files,
+                    },
                 )
                 .await
                 .context("Could not send attachments. Check the Voxpane plugin version.")?;
-            return Ok(field(&result, "messageId")?.into());
+            let id = field(&result, "messageId")?.to_owned();
+            // Older plugins only return the message ID. The recording is never cached.
+            if let Some(cache) = self.cache.clone() {
+                let files = files.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    if let Some(entries) = result["attachments"].as_array() {
+                        for (file, entry) in files.iter().zip(entries) {
+                            if let (Some(hash), Some(size)) =
+                                (entry["hash"].as_str(), entry["size"].as_u64())
+                            {
+                                let _ = cache.upload(hash, size, &file.data);
+                            }
+                        }
+                    }
+                })
+                .await;
+            }
+            return Ok(id);
         }
         let mut data = json!({"text":"[Voxpane]","delivery":"steer","files":[{"name":"question.wav","uri":format!("data:audio/wav;base64,{}",STANDARD.encode(wav))}]});
         if let Some(model) = listener {
@@ -434,8 +479,7 @@ impl Client {
             ..Default::default()
         };
         if let Some(path) = answer.src {
-            let data = self.file(session, message, &path).await?;
-            page.html = String::from_utf8(STANDARD.decode(data)?)?;
+            page.html = String::from_utf8(self.file(session, message, &path).await?)?;
             page.source = Some(path);
         } else if let Some(html) = answer.html {
             page.html = html
@@ -444,8 +488,23 @@ impl Client {
         }
         Ok(Some(page))
     }
-    pub async fn file(&self, session: &str, message: &str, path: &str) -> Result<String> {
+    pub async fn file(&self, session: &str, message: &str, path: &str) -> Result<Vec<u8>> {
+        const INLINE_LIMIT: u64 = 16 * 1024 * 1024;
         ensure!(response::path(path), "Invalid artifact path");
+        // The metadata RPC authorizes the snapshot path even on a cache hit.
+        if let Ok(download) = self.download(session, message, path).await {
+            ensure!(
+                download.size <= INLINE_LIMIT,
+                "Resource exceeds 16 MiB. Use a download link."
+            );
+            let mut data = Vec::with_capacity(download.size as usize);
+            download
+                .save(&mut data)
+                .await
+                .with_context(|| format!("Could not load {path}"))?;
+            return Ok(data);
+        }
+        // Compatibility with servers that only implement the inline RPC.
         let result = self
             .rpc(
                 "artifact_file",
@@ -453,7 +512,9 @@ impl Client {
             )
             .await
             .with_context(|| format!("Could not load {path}"))?;
-        Ok(result["data"].as_str().context("Missing data")?.into())
+        let data = STANDARD.decode(result["data"].as_str().context("Missing data")?)?;
+        ensure!(data.len() as u64 <= INLINE_LIMIT, "Resource exceeds 16 MiB");
+        Ok(data)
     }
 
     // Resolve metadata before opening the picker. No file bytes are requested
@@ -475,7 +536,7 @@ impl Client {
             .context("Missing object directory")?;
         let hash = meta["hash"].as_str().context("Missing object hash")?;
         ensure!(
-            size <= 256 * 1024 * 1024
+            size <= 512 * 1024 * 1024
                 && !directory.is_empty()
                 && hash.len() == 64
                 && hash.bytes().all(|b| b.is_ascii_hexdigit()),
@@ -490,6 +551,7 @@ impl Client {
             request,
             hash: hash.to_owned(),
             size,
+            cache: self.cache.clone().filter(|_| path != "question.wav"),
         })
     }
 }
@@ -498,6 +560,7 @@ pub struct Download {
     request: RequestBuilder,
     hash: String,
     size: u64,
+    cache: Option<cache::Cache>,
 }
 
 impl Download {
@@ -507,7 +570,24 @@ impl Download {
             request,
             hash,
             size,
+            cache,
         } = self;
+        let entry = match cache {
+            Some(cache) => cache.download(hash.clone(), size).await,
+            None => None,
+        };
+        let mut pending = match entry {
+            Some(cache::Entry::Hit(mut source)) => {
+                ensure!(
+                    std::io::copy(&mut source, file)? == size,
+                    "Incomplete cached file"
+                );
+                file.flush()?;
+                return Ok(());
+            }
+            Some(cache::Entry::Miss(pending)) => Some(pending),
+            None => None,
+        };
         let idle = Duration::from_secs(60);
         let mut response = tokio::time::timeout(idle, request.send())
             .await??
@@ -524,16 +604,17 @@ impl Download {
                 .context("Oversized download")?;
             digest.update(&bytes);
             file.write_all(&bytes)?;
+            if pending.as_mut().is_some_and(|p| p.write(&bytes).is_err()) {
+                pending = None;
+            }
         }
         ensure!(remaining == 0, "Incomplete download");
-        let actual = digest
-            .finish()
-            .as_ref()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>();
+        let actual = cache::hex(digest.finish());
         ensure!(actual == hash, "Download checksum mismatch");
         file.flush()?;
+        if let Some(pending) = pending {
+            pending.commit();
+        }
         Ok(())
     }
 }
@@ -565,7 +646,7 @@ mod tests {
             .map(|b| format!("{b:02x}"))
             .collect::<String>();
         let server = std::thread::spawn(move || -> Result<()> {
-            for i in 0..7 {
+            for i in 0..8 {
                 let (mut socket, _) = listener.accept()?;
                 let mut reader = BufReader::new(&socket);
                 let mut lines = reader.by_ref().lines();
@@ -605,9 +686,13 @@ mod tests {
                 reader.read_exact(&mut body)?;
                 let request: Value = serde_json::from_slice(&body)?;
                 assert_eq!(request["input"]["path"], "large.bin");
-                let body =
-                    json!({"output":{"size":data.len(),"hash":hash,"directory":"/objects dir"}})
-                        .to_string();
+                let size = match i {
+                    0 => 512 * 1024 * 1024,
+                    7 => 512 * 1024 * 1024 + 1,
+                    _ => data.len(),
+                };
+                let body = json!({"output":{"size":size,"hash":hash,"directory":"/objects dir"}})
+                    .to_string();
                 write!(
                     socket,
                     "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
@@ -633,6 +718,7 @@ mod tests {
                 error
             );
         }
+        assert!(download().await.is_err());
         server.join().unwrap()
     }
     #[test]

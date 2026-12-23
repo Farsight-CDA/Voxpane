@@ -33,7 +33,8 @@ const rpc = Rpc.define({
     voice_send: {
       input: object({ sessionId: text, wav: text, listener: string,
         files: { type: "array", minItems: 1, maxItems: 16, items: object({ name: text, data: string }) } }),
-      output: object({ messageId: text }),
+      output: object({ messageId: text, attachments: { type: "array",
+        items: object({ path: text, hash: text, size: { type: "number", minimum: 0 } }) } }),
     },
     voice_update: {
       input: object({ sessions: { type: "array", minItems: 1, maxItems: 64,

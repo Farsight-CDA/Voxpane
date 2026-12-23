@@ -8,6 +8,8 @@ It also verifies that a failed update rolls back without losing a recording.
 Build numbers are simulated only in the integration-test binary.
 The fixture also closes the event stream while a background answer becomes
 available. The restored stream must recover the answer without another prompt.
+The test uses software rendering under Xvfb and checks that the answer is
+visible and muted behind the attachment dialog, then restored on dismissal.
 
 ## Android UI
 
@@ -22,6 +24,12 @@ On a device, check the same resources through the native protocol, switch
 networks mid-answer and return from the background to check the native stream.
 
 ## Windows checks
+
+After building the frontend, run `node tests/desktop.mjs` with Playwright and
+Chromium installed. It simulates the Windows bridge, including a failed preview.
+On Windows, scroll down a long answer, click the paperclip and verify that
+the current viewport stays visible and slightly blurred behind the dialog.
+Click outside the dialog and verify that the answer keeps its scroll position.
 
 1. Start the MSVC EXE from a directory
    containing only that file. Check that the installed `current` directory

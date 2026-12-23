@@ -1,23 +1,47 @@
-header #talk { position: relative; border-radius: 50%; width: 34px; height: 34px; padding: 4px;
+header #attach { position: relative; padding: 4px }
+header #attach svg { display: block }
+header #talk { border-radius: 50%; width: 34px; height: 34px; padding: 6px;
   background: #a4eff0; color: #07252d; touch-action: none }
 header #talk svg { height: 100%; pointer-events: none }
 header #talk.live { background: #ff8585 }
-.draft header { height: 100%; margin: 0; padding: 0; justify-content: center; border: 0 }
-.draft header > :not(#talk), .draft .resize-edge { display: none }
-.draft #talk { width: 62px; height: 62px; padding: 12px }
-#talk span:not(:empty) { position: absolute; top: -3px; right: -4px; background: #fff; color: #162035;
+.attachment-count:not(:empty) { position: absolute; top: -3px; right: -4px; background: #fff; color: #162035;
   font: bold 12px/19px system-ui; border-radius: 12px; min-width: 19px; padding-inline: 3px; pointer-events: none }
-#attachments { width: min(100%, 440px); max-width: 100%; max-height: min(260px, 100dvh);
-  margin: auto auto 0; border: 1px solid #42495b; border-radius: 16px 16px 0 0;
-  padding: 12px 16px max(14px, env(safe-area-inset-bottom)); color: #eef1f7; background: #191c23 }
-#attachments[open] { display: flex; flex-direction: column; gap: 6px }
-#attachments::backdrop { background: #03060b80 }
-#attachments div, #attachments li { display: flex; min-width: 0; align-items: center;
-  justify-content: space-between; gap: 8px; overflow-wrap: anywhere }
-#attachments ul { padding: 0; margin: 0; overflow-y: auto }
-#attachments small { color: #bcc7d6 }
-#attachments span { color: #ffb1b1 }
-#attachments span:empty, #attachments ul:empty { display: none }
-#attachments button { background: transparent; border: none; flex: none; color: #a4eff0 }
-#attachments li button { font-size: 20px; padding: 4px 12px }
-#attachments > button { border-radius: 10px; background: #25393f; padding: 10px }
+#attachments {
+  position: fixed; inset: 0; margin: auto; width: min(380px, 100% - 32px);
+  max-height: min(480px, 100dvh - 32px); padding: 18px; overflow-y: auto;
+  background: #202632; color: #f3f6fc; border: 1px solid #ffffff24;
+  box-shadow: 0 14px 40px #0005; border-radius: 16px; text-align: left;
+}
+#attachments[open] { display: flex; flex-direction: column; gap: 16px }
+#attachments::backdrop { background: #10162247 }
+body:has(> #attachments[open]) > :is(header, #status, footer, main, #answer-preview) {
+  filter: blur(2px) grayscale(40%);
+}
+#answer-preview { position: fixed; left: 4px; width: calc(100% - 8px); pointer-events: none }
+#attachments .attachment-heading, #attachments li, #attachments button {
+  display: flex; align-items: center; gap: 10px;
+}
+#attachments .attachment-heading { justify-content: space-between }
+#attachments h2 { font-size: 17px; line-height: 1.4; font-weight: 600; margin: 0 0 3px }
+#attachments small { color: #afbdd0; font-size: 12px; white-space: nowrap }
+#attachments ul { padding: 0; margin: 0; overflow-y: auto; min-height: 48px; scrollbar-width: thin }
+#attachments li { padding: 4px 0; min-height: 46px; border-top: 1px solid #ffffff14 }
+#attachments li span { flex: 1; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+#attachments [role=alert] { color: #ffb1b1; font-size: 13px; overflow-wrap: anywhere }
+#attachments [role=alert]:empty, #attachments ul:empty { display: none }
+#attachments button { border: none; flex: none; justify-content: center; padding: 0; border-radius: 10px }
+#attachments svg { width: 19px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round }
+#attachments .dismiss { width: 34px; min-height: 34px; color: #c1ccda; background: transparent }
+#attachments .dismiss:hover { background: #ffffff10; color: white }
+#attachments li .dismiss:hover { color: #ffb1b1 }
+#attachments .choose { width: 100%; min-height: 42px; font-size: 14px; font-weight: 600;
+  gap: 6px; background: #a4eff0; color: #07252d }
+#attachments .choose:hover { background: #c1f7f8 }
+@media (pointer: coarse) {
+  #attachments .dismiss { width: 44px; min-height: 44px }
+  #attachments .choose { min-height: 48px }
+}
+@media (prefers-reduced-motion: no-preference) {
+  #attachments[open] { animation: attachment-in 150ms ease-out }
+  @keyframes attachment-in { from { opacity: 0; transform: translateY(14px) } }
+}

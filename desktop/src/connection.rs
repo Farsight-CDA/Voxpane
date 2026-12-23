@@ -253,6 +253,9 @@ pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<()> {
             profiles.rename(id, input_name)?;
         }
         profiles.store(&config)?;
+        if op == "forget" {
+            crate::cache::forget(app, id);
+        }
         {
             let mut s = state(app);
             if op == "forget" {
@@ -396,7 +399,13 @@ pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<()> {
         let _ =
             tokio::time::timeout(Duration::from_secs(2), api.presence(&config.client, false)).await;
     }
-    let (api, session) = next.map_or((None, Session::default()), |(api, s)| (Some(api), s));
+    let (mut api, session) = next.map_or((None, Session::default()), |(api, s)| (Some(api), s));
+    if let Some(api) = &mut api {
+        api.cache = crate::cache::connect(app, &session.id);
+    } else {
+        let old = state(app).connection.id.clone();
+        crate::cache::forget(app, &old);
+    }
     let labels = {
         let mut s = state(app);
         let old = if s.connection.id.is_empty() {
@@ -459,7 +468,7 @@ pub fn offline(app: &AppHandle) {
 
 pub fn disconnected(app: &AppHandle) {
     offline(app);
-    {
+    let profile = {
         let mut s = state(app);
         s.models.clear();
         s.connection.active = false;
@@ -467,7 +476,9 @@ pub fn disconnected(app: &AppHandle) {
         {
             s.connection.token = None;
         }
-    }
+        s.connection.id.clone()
+    };
+    crate::cache::forget(app, &profile);
     feedback::connections(app);
     status(app, "Disconnected");
 }

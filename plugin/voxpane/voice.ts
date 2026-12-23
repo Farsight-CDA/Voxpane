@@ -40,7 +40,7 @@ function attachments(value: unknown) {
   if (!Array.isArray(value) || !value.length) return ""
   if (!value.every(path => typeof path === "string" && path.startsWith("attachments/") && validPath(path)))
     throw Error("Invalid attachment path")
-  return "\nAttachments in the working directory:\n" + value.map(path => `- ${path}`).join("\n")
+  return "\nAttachments:\n" + value.map(path => `- ${path}`).join("\n")
 }
 
 export interface VoiceSend { sessionId: string; wav: string; listener: string; files: Upload[] }
@@ -52,13 +52,14 @@ export async function sendVoice(ctx: Plugin.Context, signal: AbortSignal, input:
   if (!isVoice(session) || !isScratch(workspace) || !files.length) throw Error("Expected a Voxpane conversation with attachments.")
   if (listener) selection((await listModels(ctx, signal, session.location)).models, listener)
   const messageId = `msg_${crypto.randomUUID()}`
-  return receive({ sessionId, messageId }, workspace, wav, files, async paths => {
+  return receive({ sessionId, messageId }, workspace, wav, files, async attachments => {
+    const paths = attachments.map(file => file.path)
     const queued = await ctx.session.prompt({
       sessionID: sessionId, id: messageId, text: marker, delivery: "steer",
       metadata: { voxpanePaths: paths, ...(listener && { voxpaneListener: listener }) },
       files: [{ name: "question.wav", uri: `data:audio/wav;base64,${wav}` }],
     }, { signal })
-    return { messageId: queued.id }
+    return { messageId: queued.id, attachments }
   })
 }
 

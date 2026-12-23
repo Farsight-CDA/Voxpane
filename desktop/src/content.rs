@@ -21,6 +21,7 @@ pub struct Content {
     document: Option<Document>,
     top: f64,
     bottom: f64,
+    modal: bool,
 }
 
 struct Document {
@@ -88,14 +89,94 @@ pub fn resize(window: &Window) -> Result<()> {
 }
 
 pub fn insets(window: &Window, value: &Value) -> Result<()> {
-    {
+    let modal = value["modal"] == true;
+    let was_modal = {
         let mut s = state(window.app_handle());
         let content = &mut s.cards.get_mut(window.label()).context("Closed")?.content;
         content.top = value["top"].as_f64().context("Missing header")?;
         content.bottom = value["bottom"].as_f64().context("Missing footer")?;
+        std::mem::replace(&mut content.modal, modal)
+    };
+    if modal || was_modal {
+        if let Some(view) = window.get_webview(&format!("answer-{}", window.label())) {
+            if modal {
+                view.hide()?;
+            } else {
+                view.show()?;
+            }
+        }
     }
     resize(window)
 }
+
+// Native child views sit above the shell's dialog. Capture just this answer's
+// visible viewport before hiding it, keeping the live document and scroll intact.
+pub async fn preview(window: &Window) -> Option<Vec<u8>> {
+    let view = window.get_webview(&format!("answer-{}", window.label()))?;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    view.with_webview(move |webview| capture(webview, tx))
+        .ok()?;
+    tokio::time::timeout(std::time::Duration::from_millis(350), rx)
+        .await
+        .ok()?
+        .ok()
+}
+
+#[cfg(target_os = "linux")]
+fn capture(webview: tauri::webview::PlatformWebview, tx: tokio::sync::oneshot::Sender<Vec<u8>>) {
+    use webkit2gtk::{gio, SnapshotOptions, SnapshotRegion, WebViewExt};
+    webview.inner().snapshot(
+        SnapshotRegion::Visible,
+        SnapshotOptions::NONE,
+        None::<&gio::Cancellable>,
+        move |result| {
+            if let Ok(surface) = result {
+                let mut png = Vec::new();
+                if !tx.is_closed() && surface.write_to_png(&mut png).is_ok() {
+                    let _ = tx.send(png);
+                }
+            }
+        },
+    );
+}
+
+#[cfg(windows)]
+fn capture(webview: tauri::webview::PlatformWebview, tx: tokio::sync::oneshot::Sender<Vec<u8>>) {
+    use webview2_com::{
+        CapturePreviewCompletedHandler,
+        Microsoft::Web::WebView2::Win32::COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
+    };
+    use windows::Win32::UI::Shell::{IStream_Read, IStream_Reset, IStream_Size, SHCreateMemStream};
+    // Both the controller and the COM completion callback run on the UI thread.
+    unsafe {
+        let Ok(view) = webview.controller().CoreWebView2() else {
+            return;
+        };
+        let Some(stream) = SHCreateMemStream(None) else {
+            return;
+        };
+        let data = stream.clone();
+        let done = CapturePreviewCompletedHandler::create(Box::new(move |result| {
+            result?;
+            let size = IStream_Size(&data)?;
+            if !tx.is_closed() && size > 0 && size <= 16 * 1024 * 1024 {
+                let mut png = vec![0u8; size as usize];
+                IStream_Reset(&data)?;
+                IStream_Read(&data, png.as_mut_ptr().cast(), size as u32)?;
+                let _ = tx.send(png);
+            }
+            Ok(())
+        }));
+        let _ = view.CapturePreview(
+            COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
+            &stream,
+            &done,
+        );
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn capture(_: tauri::webview::PlatformWebview, _: tokio::sync::oneshot::Sender<Vec<u8>>) {}
 
 pub fn display(window: &Window, value: &Value) -> Result<()> {
     let index = value["index"].as_u64().context("Missing index")? as usize;

@@ -341,21 +341,37 @@ try:
     run("xdotool", "keyup", "ctrl+shift+k")
     time.sleep(1)
     assert calls.count("prompt") == 1, calls
-    color_region(screenshot("canceled"), (23,184,144))
-    # Double-click the microphone without submitting either click, then hold
-    # the same button to send a follow-up to the current session.
+    _, answer_y = color_region(screenshot("canceled"), (23,184,144))
+    # A single click on the paperclip opens the picker without recording.
     geo = geometry(window)
     mic = (str(int(geo["X"]) + int(geo["WIDTH"]) - 101), str(int(geo["Y"]) + 23))
-    run("xdotool", "mousemove", *mic, "click", "--repeat", "2", "--delay", "80", "1")
+    run("xdotool", "mousemove", str(int(mic[0]) - 39), mic[1], "click", "1")
     time.sleep(.5)
     assert int(geometry(window)["HEIGHT"]) >= 300
+    assert not subprocess.run(indicator, capture_output=True).stdout
     assert calls.count("prompt") == 1
-    run("xdotool", "key", "Escape")
+    # The answer is a native child webview. A click alongside the centered
+    # dialog must hit its backdrop and then restore that answer.
+    geo = geometry(window)
+    run("xdotool", "mousemove", str(int(geo["X"]) + 24), str(int(geo["Y"]) + 160))
+    time.sleep(.6)
+    # The green stripe should remain visible but muted alongside the dialog.
+    rgb = screenshot("attachments").getpixel((int(geo["X"]) + 85, answer_y))
+    assert 40 < rgb[0] < 80 and 105 < rgb[1] < 155 and 90 < rgb[2] < 140, rgb
+    run("xdotool", "click", "1")
     time.sleep(.5)
+    color_region(screenshot("attachments-closed"), (23,184,144))
+    # Both the hotkey and the microphone show the normal follow-up indicator.
     run("xdotool", "mousemove", *mic, "mousedown", "1")
-    time.sleep(2.5)
+    time.sleep(1)
+    assert run(*indicator)
+    assert run("xdotool", "getactivewindow") == window
+    # Moving off the button after recording starts must not start a window drag.
+    run("xdotool", "mousemove_relative", "25", "0")
+    time.sleep(1.5)
     run("xdotool", "mouseup", "1")
     time.sleep(2)
+    assert not subprocess.run(indicator, capture_output=True).stdout
     assert calls.count("prompt")==2 and "artifact_manifest" not in calls, calls
     update = launch(2)
     time.sleep(1)

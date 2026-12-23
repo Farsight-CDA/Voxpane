@@ -4400,6 +4400,7 @@ version = "0.6.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
+ "cairo-rs",
  "cpal",
  "dirs 7.0.0",
  "eventsource-stream",
@@ -4423,6 +4424,9 @@ dependencies = [
  "tempfile",
  "tokio",
  "uuid",
+ "webkit2gtk",
+ "webview2-com",
+ "windows 0.62.2",
  "windows-sys 0.61.2",
  "x11rb",
  "zeroize",

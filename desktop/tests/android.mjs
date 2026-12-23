@@ -149,12 +149,26 @@ try {
   await page.dblclick("#talk")
   await page.locator("#attachments").waitFor()
   assert.equal(await page.evaluate(() => calls.includes("send")), false)
+  await page.locator("#attachments input").evaluate(input => {
+    const selection = new DataTransfer()
+    selection.items.add(new File([new Uint8Array(64 * 1024 * 1024)], "full.bin"))
+    input.files = selection.files
+    input.dispatchEvent(new Event("change"))
+  })
+  const removeFull = page.getByRole("button", { name: "Remove full.bin" })
+  await removeFull.waitFor()
+  await page.setInputFiles("#attachments input", { name: "extra", mimeType: "text/plain", buffer: Buffer.from("x") })
+  assert.match(await page.locator("#attachments [role=alert]").textContent(), /64 MiB/)
+  await removeFull.click()
   await page.setInputFiles("#attachments input", [
     { name: "one.txt", mimeType: "text/plain", buffer: Buffer.from("one") },
     { name: "two.txt", mimeType: "text/plain", buffer: Buffer.from("two") },
   ])
   await page.getByRole("button", { name: "Remove two.txt" }).click()
-  await page.click("#attachments button:has-text('Done')")
+  await page.tap("#attachments h2")
+  assert.ok(await page.locator("#attachments").isVisible())
+  await page.touchscreen.tap(10, 100)
+  await page.locator("#attachments").waitFor({ state: "hidden" })
   assert.equal(await page.locator("#talk span").textContent(), "1")
   await page.hover("#talk")
   await page.mouse.down()
@@ -192,6 +206,22 @@ try {
     return doc.readyState === "complete" && doc.querySelector("img")?.naturalWidth === 7
   })
   assert.deepEqual(assets.sort(), ["/doc1/sub/css/theme.css", "/doc1/sub/preview.svg", "/doc1/tile.svg"])
+  const frame = page.locator("iframe")
+  await frame.evaluate(f => {
+    f.contentDocument.body.style.minHeight = "1800px"
+    f.contentWindow.scrollTo(0, 330)
+  })
+  await page.dblclick("#talk")
+  await page.locator("#attachments").waitFor()
+  assert.equal(await page.locator("main").evaluate(m => getComputedStyle(m).filter), "blur(2px) grayscale(0.4)")
+  assert.equal(await frame.evaluate(f => f.contentWindow.scrollY), 330)
+  await page.tap("#attachments .attachment-heading .dismiss")
+  assert.equal(await page.locator("main").evaluate(m => getComputedStyle(m).filter), "none")
+  assert.equal(await frame.evaluate(f => f.contentWindow.scrollY), 330)
+  await frame.evaluate(f => {
+    f.contentDocument.body.style.minHeight = ""
+    f.contentWindow.scrollTo(0, 0)
+  })
   await page.frameLocator("iframe").getByText("Download").tap()
   assert.deepEqual(await page.evaluate(() => window.download), { index: 1, path: "file.apk" })
   await settings.tap()

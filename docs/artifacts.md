@@ -1,18 +1,48 @@
 # Answer files
 
 Update the plugin before the clients. `artifact_download` resolves a snapshot
-path to the object directory, SHA-256 and length. After the user chooses a
-destination the native client streams the object from the same authenticated
+path to the object directory, SHA-256 and length. Both display and download
+requests resolve the path before using local bytes. On a cache miss the
+native client streams the object from the same authenticated
 OpenCode server via `GET /api/fs/read/{prefix}/{hash}` with the object
 directory as `location[directory]`. Proxies must allow this route and query.
-The client checks length and SHA-256 as it writes. Desktop clients rename
+The client checks length and SHA-256 as it writes. Explicit downloads wait
+until the user chooses a destination. Desktop clients rename
 the finished file within the selected directory. Android writes through the
 document provider and requests deletion if the transfer fails.
 
-The `artifact_file` RPC returns a complete Base64 file for display,
-limited to 16 MiB. Use `<a download href="file.zip">`
-for larger files. The entire workspace must fit in 256 MiB and 512 entries
+Display is limited to 16 MiB per file, including on cache hits. Clients can
+still use the Base64 `artifact_file` RPC on older servers without download
+metadata. Use `<a download href="file.zip">`
+for larger files. The entire workspace must fit in 512 MiB and 512 entries
 (including directories), even when files are shared with older answers.
+
+Each voice message accepts up to 16 attachments totaling 64 MiB, plus
+a separate recording of up to 16 MiB. Allow for Base64 expansion on the
+`voice_send` RPC when setting proxy request limits. Attachments count toward
+the workspace limit; the recording stays outside the workspace.
+
+## Client cache
+
+Desktop and Android share the same policy: 128 MiB total across profiles,
+least recently used files evicted first, and four hours since last access.
+Larger files stream directly to the chosen destination. Each profile has
+separate cache keys. Disconnecting or forgetting a profile clears its files.
+The cache holds unencrypted file contents in the OS app cache directory.
+The voice recording is excluded. On Android, **Clear cache** removes these
+files without clearing settings or credentials.
+
+`voice_send` returns the final path, SHA-256 and size for each attachment
+in upload order. The client verifies and caches the original upload bytes.
+An identical file in a later answer needs only the metadata request. Uploads
+still send all bytes. Missing or corrupt cache entries are fetched again.
+
+Cleanup runs opportunistically at startup, on return to the foreground
+and when making room for writes. Android suspends cache work while paused.
+There is no cleanup timer. Expired files can remain on disk until the next
+active use, and the OS can evict files at any time.
+
+## Server storage
 
 The server stores uncompressed files under `voxpane/artifacts/` in
 `XDG_DATA_HOME`, defaulting to `~/.local/share` on Linux, `LOCALAPPDATA`

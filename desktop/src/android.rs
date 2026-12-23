@@ -1,5 +1,6 @@
 #![cfg(target_os = "android")]
 
+mod cache;
 mod client;
 mod conversation;
 mod recording;
@@ -146,13 +147,16 @@ impl Connection {
                         }),
                     )
                     .await?;
-                if op == "forget" && id == self.profile {
-                    *self = Self::default();
+                if op == "forget" {
+                    cache::forget(app, id);
+                    if id == self.profile {
+                        *self = Self::default();
+                    }
                 }
                 return Ok(result);
             }
             "pair" | "connect" => {
-                let (profile, server, api, catalog) = if op == "pair" {
+                let (profile, server, mut api, catalog) = if op == "pair" {
                     let (server, token) =
                         client::redeem(input["link"].as_str().unwrap_or_default()).await?;
                     let api = Client::authenticated(server.clone(), &token, false)?;
@@ -202,6 +206,7 @@ impl Connection {
                         json!({"server":profile,"legacyServer":server}),
                     )
                     .await?;
+                api.cache = cache::connect(app, &profile);
                 let feed = Feed(tauri::async_runtime::spawn(observe(
                     app.clone(),
                     api.clone(),
@@ -362,7 +367,7 @@ impl Connection {
                     self.session = Some(api.create(model).await?);
                 }
                 self.selected = model.to_owned();
-                let files = client::uploads(input["files"].take())?;
+                let files = std::sync::Arc::new(client::uploads(input["files"].take())?);
                 api.send(self.session.as_deref().unwrap(), audio, None, &files)
                     .await?;
                 Ok(json!(self.session))
@@ -482,6 +487,15 @@ async fn voice(
 pub fn run() {
     resources::register(tauri::Builder::default())
         .manage(Mutex::new(Connection::default()))
+        .setup(|app| {
+            cache::setup(app.handle());
+            Ok(())
+        })
+        .on_window_event(|window, event| match event {
+            tauri::WindowEvent::Suspended => cache::foreground(window.app_handle(), false),
+            tauri::WindowEvent::Resumed => cache::foreground(window.app_handle(), true),
+            _ => {}
+        })
         .plugin(
             tauri::plugin::Builder::<Wry>::new("voice")
                 .setup(|app, api| {

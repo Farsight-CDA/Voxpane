@@ -75,7 +75,7 @@ pub(crate) struct Popup {
 #[derive(Clone, Serialize, Deserialize)]
 enum Source {
     Session(String),
-    Draft,
+    Draft, // Accepted only when upgrading from a client with a floating microphone.
     Standalone {
         title: String,
         html: String,
@@ -87,7 +87,6 @@ impl Popup {
     fn capture(c: &Card, height: u32) -> Self {
         let source = match &c.session {
             Some(id) => Source::Session(id.clone()),
-            None if c.draft() => Source::Draft,
             None => Source::Standalone {
                 title: c.title.clone(),
                 html: c.pages.first().map(|p| p.html.clone()).unwrap_or_default(),
@@ -111,10 +110,7 @@ impl Popup {
             ..Default::default()
         };
         match self.source {
-            Source::Draft => {
-                card.title = "New conversation".into();
-                card.model = state(app).default_model()?;
-            }
+            Source::Draft => return Ok(()),
             Source::Session(id) => {
                 let Some((title, model, pages, voice)) = connected(app)?.history(&id).await? else {
                     return Ok(());
@@ -377,7 +373,7 @@ impl Startup {
         let (sessions, standalone): (Vec<_>, Vec<_>) = self
             .cards
             .into_iter()
-            .partition(|(_, p)| matches!(p.source, Source::Session(_) | Source::Draft));
+            .partition(|(_, p)| matches!(p.source, Source::Session(_)));
         state(app).pending_restore = sessions;
         let app = app.clone();
         tauri::async_runtime::spawn(async move {

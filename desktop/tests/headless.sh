@@ -11,5 +11,7 @@ if [[ $(id -u) == 0 ]]; then
     chown nobody "$out"
     user=(runuser -u nobody --)
 fi
-"${user[@]}" env -i PATH="$PATH" HOME="$out" LANG=C.UTF-8 \
+# Xvfb has no DRI3. WebKit's accelerated compositor can leave stale shell
+# frames on screen after a child view is hidden, even after input is handled.
+"${user[@]}" env -i PATH="$PATH" HOME="$out" LANG=C.UTF-8 WEBKIT_DISABLE_COMPOSITING_MODE=1 \
     xvfb-run -a -s '-screen 0 1280x800x24' dbus-run-session -- python3 headless.py

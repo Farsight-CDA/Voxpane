@@ -23,6 +23,31 @@ use windows_sys::Win32::{
 
 const MARKER: usize = u32::from_be_bytes(*b"VOXP") as usize;
 
+// WebView2 can lose pointer capture while the recording overlay is shown.
+// Only inspect the physical primary button for the duration of a mic hold.
+pub fn microphone_end() -> Option<Input> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_LBUTTON, VK_RBUTTON};
+    unsafe {
+        if GetAsyncKeyState(VK_ESCAPE.into()) < 0 {
+            return Some(Input::Cancel);
+        }
+        let primary = if GetSystemMetrics(SM_SWAPBUTTON) != 0 {
+            VK_RBUTTON
+        } else {
+            VK_LBUTTON
+        };
+        if GetAsyncKeyState(primary.into()) < 0 {
+            return None;
+        }
+        // A secure desktop switch also makes the button appear released.
+        Some(if GetForegroundWindow().is_null() {
+            Input::Cancel
+        } else {
+            Input::Release
+        })
+    }
+}
+
 struct Binding {
     shortcut: crate::shortcut::Shortcut,
     tap: bool,

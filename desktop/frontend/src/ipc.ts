@@ -45,7 +45,7 @@ export interface Settings extends Snapshot {
 }
 
 interface Card extends Snapshot {
-  draft: boolean
+  windows: boolean
   pinned: boolean
   title: string
   busy: boolean
@@ -68,11 +68,14 @@ export type ContentEvent =
 interface Insets {
   top: number
   bottom: number
+  modal: boolean
 }
 
 type View = { index: number; y: number }
 type Asset = { index: number; path: string }
 type Actions = {
+  answerPreview: []
+  mouseHold: []
   press: []
   release: [send: boolean]
   attachments: [files: import("./attachments").Upload[]]
@@ -91,7 +94,7 @@ type Actions = {
   content: [event: ContentEvent & { path: string }]
   display: [page: Page & View & Insets & { revision: number; hash: string | null }]
   view: [position: View]
-  layout: [size: Insets & { index: number; height: number; page: boolean; attachments: boolean }]
+  layout: [size: Insets & { index: number; height: number; page: boolean }]
   download: [asset: Asset]
   link: [url: string]
   resize: [direction: string]
@@ -124,6 +127,7 @@ export function asset(index: number, path: string) {
 }
 
 export function action<K extends keyof Actions>(op: K, ...args: Actions[K]) {
-  type Result = K extends "autostart" ? boolean : K extends "devices" ? string[] : void
+  type Result = K extends "answerPreview" ? string | null :
+    K extends "autostart" ? boolean : K extends "devices" ? string[] : void
   return window.__TAURI_INTERNALS__.invoke<Result>("action", { op, value: args[0] ?? null })
 }

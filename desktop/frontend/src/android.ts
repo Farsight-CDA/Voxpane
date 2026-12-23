@@ -1,5 +1,5 @@
 import { answerDocument } from "./answer"
-import { attachments, tapDuration } from "./attachments"
+import { attachments } from "./attachments"
 import { settingsTabs } from "./tabs"
 import { modelPicker, modelSummary } from "./modelPicker"
 import type { Model, Page } from "./ipc"
@@ -15,6 +15,8 @@ let current = ""
 const frame = document.querySelector("iframe")!
 const talk = button("talk")
 const sheet = attachments(talk)
+const tapDuration = 180
+talk.onclick = e => { if (e.detail === 0) sheet.open() }
 const retry = button("retry")
 const status = (text: string) => {
   document.querySelector("footer")!.textContent = text === "Hold to talk" && pages.length ? "" : text

@@ -1,6 +1,5 @@
 use crate::{client::Client, response};
 use anyhow::{ensure, Context, Result};
-use base64::{engine::general_purpose::STANDARD, Engine};
 use tauri::{http::Response, Url, Wry};
 use uuid::Uuid;
 
@@ -65,7 +64,7 @@ pub async fn serve(
     // Android srcdoc inherits the app origin. Cross-origin font loads require CORS.
     #[cfg(target_os = "android")]
     let builder = builder.header("Access-Control-Allow-Origin", "https://tauri.localhost");
-    Ok(builder.body(STANDARD.decode(data)?)?)
+    Ok(builder.body(data)?)
 }
 
 pub fn register(builder: tauri::Builder<Wry>) -> tauri::Builder<Wry> {

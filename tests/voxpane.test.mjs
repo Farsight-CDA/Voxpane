@@ -195,9 +195,9 @@ test("large downloads resolve to immutable objects within the snapshot budget", 
     expect(Buffer.from(await object.arrayBuffer()).equals(bytes)).toBe(true)
     await expect(handlers.artifact_file({ ...id, path })).rejects.toThrow("download link")
     for (const path of ["../outside", "missing", "constructor"]) await expect(download({ ...id, path })).rejects.toThrow()
-    await truncate(join(directory, path), 256 * MiB + 1)
+    await truncate(join(directory, path), 512 * MiB + 1)
     const next = { ...id, messageId: "msg_b" }
-    await expect(createSnapshot(next, directory)).rejects.toThrow("256 MiB")
+    await expect(createSnapshot(next, directory)).rejects.toThrow("512 MiB")
     await expect(manifest(next)).rejects.toThrow()
     await truncate(join(directory, path), 1)
     await link(join(directory, path), join(directory, "alias"))
@@ -248,18 +248,26 @@ test("input originals precede delivery, survive edits and never replace the work
     },
   }, { list: async () => ({ data: [audio] }) }, workspace.directory)
   try {
-    const { messageId } = await handlers.voice_send({
+    const { messageId, attachments } = await handlers.voice_send({
       sessionId, listener: "test/fast", wav: "YQ==",
       files: [{ name: "../a b.txt", data: "Yg==" }, { name: "a_b.txt", data: "Yw==" }],
     }, context)
     const input = { sessionId, messageId }
     const original = await manifest(input)
+    expect(attachments).toEqual(["attachments/a_b.txt", "attachments/a_b-2.txt"].map(path => ({
+      path, hash: original.files[path].hash, size: 1,
+    })))
     expect(Object.keys(original.files)).toEqual(["question.wav", "attachments/a_b.txt", "attachments/a_b-2.txt"])
     expect(await manifest({ sessionId, messageId: "latest" })).toEqual(await manifest(output))
-    expect(prompt.prompt.text).toContain("attachments/a_b-2.txt")
+    const paths = "\nAttachments:\n- attachments/a_b.txt\n- attachments/a_b-2.txt"
+    expect(prompt.prompt.text.endsWith(paths)).toBe(true)
     const event = { sessionID: sessionId, tools: {}, messages: [{ role: "user", metadata: prompt.metadata }] }
     await hooks.context(event)
     expect(event.messages[0].content[0].text).toBe(prompt.prompt.text)
+    const native = { sessionID: sessionId, messageID: messageId,
+      prompt: { text: "[Voxpane]", files: prompt.prompt.files }, metadata: { voxpanePaths: prompt.metadata.voxpanePaths } }
+    await hooks.prompt(native)
+    expect(native.prompt.text).toBe("[Voxpane]" + paths)
     await writeFile(join(workspace.directory, "attachments/a_b.txt"), "edited")
     const after = { sessionId, messageId: "msg_after" }
     await createSnapshot(after, workspace.directory)
@@ -297,6 +305,24 @@ test("inputs and answers serialize by session only, including after a rejected w
     await pending
     expect((await manifest(after)).files["attachments/f"].size).toBe(0)
   } finally { release.resolve(); dispose() }
+})
+
+test("the 64 MiB attachment limit is cumulative and excludes the recording", async () => {
+  const workspace = await scratch()
+  const sessionId = "ses_attachment_limit"
+  const prompt = mock(async ({ id }) => ({ id }))
+  const { handlers, dispose } = await location({}, {
+    get: async () => ({ ...voiceInfo(sessionId), location: workspace }), prompt,
+  })
+  const data = Buffer.alloc(16 * 1024 * 1024).toString("base64")
+  const files = Array.from({ length: 4 }, (_, i) => ({ name: `${i}.bin`, data }))
+  const send = files => handlers.voice_send({ sessionId, listener: "", wav: "YQ==", files }, context)
+  try {
+    await expect(send([...files, { name: "extra", data: "Yg==" }])).rejects.toThrow("Upload too large")
+    expect(await readdir(workspace.directory)).toEqual([])
+    await send(files)
+    expect(prompt).toHaveBeenCalledTimes(1)
+  } finally { dispose() }
 })
 
 test("uploads refuse linked folders and malformed data before delivery", async () => {

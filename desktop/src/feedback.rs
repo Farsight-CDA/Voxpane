@@ -38,27 +38,35 @@ pub fn sound(start: bool) {
 
 pub struct Indicator(Option<WebviewWindow>);
 impl Indicator {
+    // Construct the webview before a mouse press. Creating it during a hold
+    // can interrupt pointer capture in the conversation window on Windows.
+    pub fn prepare(app: &AppHandle) -> tauri::Result<WebviewWindow> {
+        if let Some(window) = app.get_webview_window("recording") {
+            return Ok(window);
+        }
+        let mut builder =
+            WebviewWindowBuilder::new(app, "recording", WebviewUrl::App("recording.html".into()))
+                .title("Opening microphone…")
+                .inner_size(288., 30.)
+                .decorations(false)
+                .visible(false)
+                .resizable(false)
+                .skip_taskbar(true)
+                .focusable(false)
+                .focused(false)
+                .always_on_top(true);
+        #[cfg(not(target_os = "macos"))]
+        {
+            builder = builder.transparent(true);
+        }
+        builder.build()
+    }
+
     pub fn new(app: &AppHandle) -> Self {
-        let create = || -> tauri::Result<WebviewWindow> {
-            let mut builder = WebviewWindowBuilder::new(
-                app,
-                "recording",
-                WebviewUrl::App("recording.html".into()),
-            )
-            .title("Opening microphone…")
-            .inner_size(288., 30.)
-            .decorations(false)
-            .visible(false)
-            .resizable(false)
-            .skip_taskbar(true)
-            .focusable(false)
-            .focused(false)
-            .always_on_top(true);
-            #[cfg(not(target_os = "macos"))]
-            {
-                builder = builder.transparent(true);
-            }
-            let w = builder.build()?;
+        let window = Self::prepare(app).ok();
+        if let Some(w) = &window {
+            let _ = w.set_title("Opening microphone…");
+            let _ = w.eval("window.started?.('Opening microphone…')");
             if let Ok(Some(m)) = app
                 .cursor_position()
                 .and_then(|p| app.monitor_from_point(p.x, p.y))
@@ -72,9 +80,8 @@ impl Indicator {
             let _ = w.show();
             // GTK needs a mapped native window before setting its input region.
             let _ = w.set_ignore_cursor_events(true);
-            Ok(w)
-        };
-        Self(create().ok())
+        }
+        Self(window)
     }
     pub fn started(&self, follow_up: bool, cancel: bool) {
         if let Some(w) = &self.0 {
@@ -92,7 +99,7 @@ impl Indicator {
 impl Drop for Indicator {
     fn drop(&mut self) {
         if let Some(w) = self.0.take() {
-            let _ = w.destroy();
+            let _ = w.hide();
         }
     }
 }

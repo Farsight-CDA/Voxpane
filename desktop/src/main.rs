@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod audio;
+mod cache;
 mod client;
 mod connection;
 mod content;
@@ -198,7 +199,7 @@ async fn listen(app: &AppHandle, api: &Client, client: &str) -> Result<()> {
                             status(app,"Ready");
                             update::restore_sessions(app);
                             let labels:Vec<_>=state(app).cards.iter().map(|(label,c)|{
-                                if c.session.is_some() { c.refresh(); }
+                                c.refresh();
                                 label.clone()
                             }).collect();
                             for label in labels{notify(app,&label)}
@@ -263,14 +264,6 @@ impl Card {
 }
 
 impl State {
-    fn default_model(&self) -> Result<String> {
-        if self.prefs.model.is_empty() {
-            Ok(self.models.first().context("No audio models")?.id.clone())
-        } else {
-            Ok(self.prefs.model.clone())
-        }
-    }
-
     fn listening_choice(&self) -> &str {
         const FAST: &str = "openai/gpt-6.3-astra-fast#low";
         if self.listening_model.is_empty()
@@ -409,7 +402,7 @@ fn observe(app: &AppHandle, label: &str) {
         let Some(c) = s.cards.get_mut(label) else {
             return;
         };
-        if c.session.is_none() && !c.busy && c.model.is_empty() {
+        if c.session.is_none() && !c.busy {
             return;
         }
         c.pending = Some(tx);
@@ -541,6 +534,8 @@ fn submit(app: &AppHandle, target: Option<String>, model: String, wav: Vec<u8>) 
 
 enum Input {
     Button(String),
+    #[cfg(windows)]
+    MouseHold(String, tokio::sync::oneshot::Sender<()>),
     ButtonEnd(String, bool),
     #[cfg(not(windows))]
     Press,
@@ -550,19 +545,27 @@ enum Input {
     Cancel,
 }
 
+enum Trigger {
+    Hotkey,
+    Button,
+    #[cfg(windows)]
+    Mouse,
+}
+
 fn record(
     app: &AppHandle,
     rx: &mpsc::Receiver<Input>,
     target: Option<String>,
-    button: bool,
+    trigger: Trigger,
 ) -> Result<()> {
+    let button = !matches!(trigger, Trigger::Hotkey);
     let (target, prefs, model) = {
         let s = state(app);
         ensure!(s.client.is_some(), "Not connected to OpenCode");
         let target = target.filter(|id| {
             s.cards
                 .get(id)
-                .is_some_and(|c| c.session.is_some() || c.busy || !c.model.is_empty())
+                .is_some_and(|c| c.session.is_some() || c.busy)
         });
         ensure!(!button || target.is_some(), "Conversation closed");
         if let Some(c) = target.as_ref().and_then(|id| s.cards.get(id)) {
@@ -572,7 +575,11 @@ fn record(
             );
             s.listener_for(&c.model)?;
         }
-        let model = s.default_model()?;
+        let model = if s.prefs.model.is_empty() {
+            s.models.first().context("No audio models")?.id.clone()
+        } else {
+            s.prefs.model.clone()
+        };
         if target.is_none() {
             s.listener_for(&model)?;
         }
@@ -616,7 +623,23 @@ fn record(
     }
     let deadline = std::time::Instant::now() + audio::LIMIT;
     let end = loop {
-        match rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        #[cfg(windows)]
+        let remaining = if matches!(trigger, Trigger::Mouse) {
+            if let Some(end) = win_input::microphone_end() {
+                break Ok(end);
+            }
+            remaining.min(Duration::from_millis(16))
+        } else {
+            remaining
+        };
+        match rx.recv_timeout(remaining) {
+            #[cfg(windows)]
+            Err(mpsc::RecvTimeoutError::Timeout) if std::time::Instant::now() < deadline => {
+                continue
+            }
+            #[cfg(windows)]
+            Ok(Input::MouseHold(..)) => continue,
             Ok(Input::Button(_)) => continue,
             Ok(Input::ButtonEnd(label, send)) => {
                 if button && target.as_ref() == Some(&label) {
@@ -718,6 +741,11 @@ fn main() {
             .build(),
     );
     builder
+        .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Focused(true)) {
+                cache::foreground(window.app_handle(), true);
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             recording_caption,
             windows::snapshot,
@@ -726,6 +754,7 @@ fn main() {
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
+            cache::setup(&handle);
             #[cfg(windows)]
             app.manage(win_input::Hooks::start(tx)?);
             let config = app.path().app_config_dir()?.join("settings.json");
@@ -750,7 +779,6 @@ fn main() {
                 .item(&item)
                 .item(&connections)
                 .separator()
-                .text("voice", "New voice conversation")
                 .text("settings", "Settings…")
                 .text("quit", "Quit")
                 .build()?;
@@ -775,28 +803,6 @@ fn main() {
                     }
                 })
                 .on_menu_event(move |app, e| match e.id.as_ref() {
-                    "voice" => {
-                        let app = app.clone();
-                        tauri::async_runtime::spawn(async move {
-                            let Some(_activity) = update::Activity::begin(&app) else {
-                                return;
-                            };
-                            let model = state(&app).default_model();
-                            if let Err(e) = model.and_then(|model| {
-                                open(
-                                    &app,
-                                    Card {
-                                        title: "New conversation".into(),
-                                        model,
-                                        ..Default::default()
-                                    },
-                                )
-                            }) {
-                                notice(&app, &e.to_string());
-                                settings(&app);
-                            }
-                        });
-                    }
                     "settings" => settings(app),
                     "quit" => {
                         let app = app.clone();
@@ -823,12 +829,19 @@ fn main() {
             }
             startup.resume(&handle, client.clone())?;
             std::thread::spawn(move || {
+                let _ = feedback::Indicator::prepare(&handle);
                 while let Ok(pressed) = rx.recv() {
-                    let button = matches!(pressed, Input::Button(_));
-                    let target = match pressed {
-                        Input::Button(id) => Some(id),
+                    #[cfg(windows)]
+                    let mut mouse_done = None;
+                    let (target, trigger) = match pressed {
+                        Input::Button(id) => (Some(id), Trigger::Button),
+                        #[cfg(windows)]
+                        Input::MouseHold(id, done) => {
+                            mouse_done = Some(done);
+                            (Some(id), Trigger::Mouse)
+                        }
                         #[cfg(not(windows))]
-                        Input::Press => windows::focused(&handle),
+                        Input::Press => (windows::focused(&handle), Trigger::Hotkey),
                         #[cfg(windows)]
                         Input::Native(id) => {
                             if id
@@ -837,14 +850,19 @@ fn main() {
                             {
                                 continue;
                             }
-                            id
+                            (id, Trigger::Hotkey)
                         }
                         _ => continue,
                     };
                     let Some(_activity) = update::Activity::begin(&handle) else {
                         continue;
                     };
-                    if let Err(e) = record(&handle, &rx, target, button) {
+                    let result = record(&handle, &rx, target, trigger);
+                    #[cfg(windows)]
+                    if let Some(done) = mouse_done {
+                        let _ = done.send(());
+                    }
+                    if let Err(e) = result {
                         notice(&handle, &e.to_string());
                         let _ = open(
                             &handle,
