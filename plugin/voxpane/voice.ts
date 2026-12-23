@@ -16,16 +16,15 @@ const instructions = `Use the following response format for ${marker} requests a
 Response = Actions* View? (nonempty).
 
 Actions:
-<resume sessionId="ses_..."/> — Reopen session. Repeatable.
+<resume sessionId="ses_..."/> — Reopen session.
 
 View:
-<view title="...">HTML</view>
 <view title="..." size="large">HTML</view>
 
-title: Required. Short, descriptive title for this view in the user's language. Max 100 characters.
-size: Optional. small (default) for compact answers, large for tables or diagrams, full for the entire work area.
+title: Required, concise, in the user's language. Max 100 characters.
+size: small (default), large (tables, diagrams), full (entire work area).
 Theme: Dark.
-Files: Each answer publishes the working directory. Use relative paths and simple ASCII filenames. Link additional HTML pages for multi-page layouts.
+Files: Working directory published per answer. Use relative paths and ASCII filenames. Link additional HTML pages as needed.
 HTML: ${htmlSupport}`
 
 const scratch = join(process.env.XDG_DATA_HOME || join(homedir(), ".local/share"), "opencode/scratch")

@@ -494,7 +494,7 @@ test("create_session inherits OpenCode permissions and scopes popup instructions
     expect(put.mock.calls[0][0].value).toContain("Prefer Tailwind CSS v4 utilities for styling.")
     expect(put.mock.calls[0][0].value).toContain("Link additional HTML pages")
     expect(put.mock.calls[0][0].value).not.toContain("<view src=")
-    expect(put.mock.calls[0][0].value).toContain('<view title="...">HTML</view>')
+    expect(put.mock.calls[0][0].value).toContain('<view title="..." size="large">HTML</view>')
     expect(put.mock.calls[0][0].value).not.toContain("<rename")
     const secondLocation = await scratch()
     const { sessionId: second } = await handlers.create_session({ location: secondLocation, model }, context)
