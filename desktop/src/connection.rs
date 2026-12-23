@@ -15,6 +15,7 @@ pub struct Connections {
 
 #[derive(Default)]
 pub struct Session {
+    pub sessions: crate::sessions::Sessions,
     pub id: String,
     pub local: bool,
     pub session_only: bool,
@@ -167,7 +168,7 @@ pub fn setup(app: &AppHandle, client: String) -> Result<bool> {
     state(app).profiles = profiles;
     feedback::connections(app);
     #[cfg(feature = "integration-test")]
-    if let Ok(port) = std::env::var("VOXPANE_TEST_PORT") {
+    if let (None, Ok(port)) = (&local, std::env::var("VOXPANE_TEST_PORT")) {
         let api = Client::mock(port.parse()?)?;
         state(app).listener = Some(tauri::async_runtime::spawn(crate::network(
             app.clone(),
@@ -255,17 +256,15 @@ pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<()> {
         profiles.store(&config)?;
         if op == "forget" {
             crate::cache::forget(app, id);
-        }
-        {
-            let mut s = state(app);
-            if op == "forget" {
-                s.parked.remove(id);
-                if s.profiles.selected == id && s.connection.id.is_empty() {
-                    s.pending_restore.clear();
+            {
+                let mut s = state(app);
+                if s.connection.id == id {
+                    s.connection.sessions = Default::default();
                 }
             }
-            s.profiles = profiles;
+            crate::sessions::forget(app, id)?;
         }
+        state(app).profiles = profiles;
         feedback::connections(app);
         crate::notify(app, "settings");
         return Ok(());
@@ -313,6 +312,7 @@ pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<()> {
             s.profiles = profiles;
             s.connection.saved = true;
             s.connection.token = None;
+            s.connection.sessions.enable(app, &id)?;
         }
         feedback::connections(app);
         crate::notify(app, "settings");
@@ -370,13 +370,21 @@ pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<()> {
         api.models()
             .await
             .context("Check OpenCode, the voxpane plugin and audio models")?;
+        let profile = target
+            .as_ref()
+            .map(|p| p.id.clone())
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let sessions = crate::sessions::Sessions::load(
+            app,
+            &profile,
+            (!local_target).then_some(token.as_str()),
+            op != "pair",
+        )?;
         Some((
             api,
             Session {
-                id: target
-                    .as_ref()
-                    .map(|p| p.id.clone())
-                    .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+                id: profile,
+                sessions,
                 local: local_target,
                 session_only: false,
                 server: Some(server),
@@ -387,7 +395,6 @@ pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<()> {
             },
         ))
     };
-    let old_cards = update::snapshot(app)?;
     profiles.select(target.as_ref().map(|p| p.id.as_str()))?;
     profiles.store(&config)?;
     let listener = state(app).listener.take();
@@ -408,15 +415,6 @@ pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<()> {
     }
     let labels = {
         let mut s = state(app);
-        let old = if s.connection.id.is_empty() {
-            s.profiles.selected.clone()
-        } else {
-            s.connection.id.clone()
-        };
-        if s.profiles.get(&old).is_ok() {
-            s.parked.insert(old, old_cards);
-        }
-        s.pending_restore = s.parked.remove(&session.id).unwrap_or_default();
         s.client = None;
         s.models.clear();
         s.notice = None;

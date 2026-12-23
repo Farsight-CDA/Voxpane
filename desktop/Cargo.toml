@@ -38,7 +38,6 @@ png = "0.18"
 cpal = "0.16"
 dirs = "7"
 semver = "1"
-interprocess = "2.4.11"
 open = { version = "5", features = ["shellexecute-on-windows"] }
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots"] }

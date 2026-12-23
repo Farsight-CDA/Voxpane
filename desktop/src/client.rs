@@ -472,19 +472,17 @@ impl Client {
     }
     pub async fn session_info(&self, session: &str) -> Result<Option<(String, String)>> {
         ensure!(response::id(session, "ses_"), "Invalid session ID");
-        let info = self
+        let response = self
             .http
             .get(format!("{}/api/session/{session}", self.server))
             .timeout(Duration::from_secs(10))
             .send()
-            .await?
-            .error_for_status()?
-            .json::<Value>()
-            .await?["data"]
-            .take();
-        if !is_voice(&info, session) {
+            .await?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
             return Ok(None);
         }
+        let info = response.error_for_status()?.json::<Value>().await?["data"].take();
+        ensure!(is_voice(&info, session), "Not a voice conversation");
         let model = &info["model"];
         let mut selection = format!("{}/{}", field(model, "providerID")?, field(model, "id")?);
         if let Some(v) = model["variant"].as_str() {
@@ -686,6 +684,39 @@ fn is_voice(info: &Value, session: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn only_missing_session_metadata_means_deleted() -> Result<()> {
+        use std::io::{BufRead, BufReader, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let api = Client::authenticated(format!("http://{}", server.local_addr()?), "test", true)?;
+        let worker = std::thread::spawn(move || {
+            for status in [
+                "404 Not Found",
+                "503 Unavailable",
+                "403 Forbidden",
+                "200 OK",
+            ] {
+                let (mut socket, _) = server.accept().unwrap();
+                for line in BufReader::new(&socket).lines() {
+                    if line.unwrap().is_empty() {
+                        break;
+                    }
+                }
+                write!(
+                    socket,
+                    "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: 2\r\n\r\n{{}}"
+                )
+                .unwrap();
+            }
+        });
+        assert!(api.session_info("ses_a").await?.is_none());
+        for _ in 0..3 {
+            assert!(api.session_info("ses_a").await.is_err());
+        }
+        worker.join().unwrap();
+        Ok(())
+    }
 
     #[tokio::test]
     async fn download_streams_verified_objects_only_after_picking() -> Result<()> {

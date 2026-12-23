@@ -6,6 +6,7 @@ mod conversation;
 mod recording;
 mod resources;
 mod response;
+mod sessions;
 
 use anyhow::{ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -18,6 +19,7 @@ use tokio::sync::Mutex;
 
 #[derive(Default)]
 struct Connection {
+    sessions: sessions::Sessions,
     api: Option<Client>,
     profile: String,
     server: String,
@@ -148,6 +150,14 @@ impl Connection {
                         }),
                     )
                     .await?;
+                if op == "forget" || (op == "protect" && input["mode"] == "session") {
+                    if id == self.profile {
+                        self.sessions.disable();
+                    }
+                    sessions::forget(app, id)?;
+                } else if op == "protect" && id == self.profile {
+                    self.sessions.enable(app, id)?;
+                }
                 if op == "forget" {
                     cache::forget(app, id);
                     if id == self.profile {
@@ -157,7 +167,7 @@ impl Connection {
                 return Ok(result);
             }
             "pair" | "connect" => {
-                let (profile, server, mut api, catalog) = if op == "pair" {
+                let (profile, server, mut api, catalog, token) = if op == "pair" {
                     let (server, token) =
                         client::redeem(input["link"].as_str().unwrap_or_default()).await?;
                     let api = Client::authenticated(server.clone(), &token, false)?;
@@ -172,7 +182,7 @@ impl Connection {
                             }),
                         )
                         .await?;
-                    (id, server, api, catalog)
+                    (id, server, api, catalog, token)
                 } else {
                     let mut catalog: Value = native
                         .run_mobile_plugin_async(
@@ -187,12 +197,11 @@ impl Connection {
                         return Ok(Value::Null);
                     };
                     let id = saved["id"].as_str().context("Missing connection")?;
-                    let api = Client::authenticated(
-                        server.into(),
-                        saved["token"].as_str().context("Pair again")?,
-                        false,
-                    )?;
-                    (id.to_owned(), server.to_owned(), api, catalog)
+                    let token = zeroize::Zeroizing::new(
+                        saved["token"].as_str().context("Pair again")?.to_owned(),
+                    );
+                    let api = Client::authenticated(server.into(), &token, false)?;
+                    (id.to_owned(), server.to_owned(), api, catalog, token)
                 };
                 // Keep the previous connection intact until the destination is usable.
                 let models = api.models().await?;
@@ -208,12 +217,23 @@ impl Connection {
                 )
                 .to_owned();
                 settings["listeningModel"] = json!(listening_model);
+                let saved = catalog["profiles"]
+                    .as_array()
+                    .context("Missing profiles")?
+                    .iter()
+                    .any(|p| {
+                        p["id"] == profile
+                            && matches!(p["mode"].as_str(), Some("device" | "passkey" | "yubikey"))
+                    });
+                let sessions = sessions::Sessions::load(app, &profile, Some(&token), saved)?;
+                settings["open"] = json!(sessions.ids);
                 api.cache = cache::connect(app, &profile);
                 let feed = Feed(tauri::async_runtime::spawn(observe(
                     app.clone(),
                     api.clone(),
                 )));
                 *self = Self {
+                    sessions,
                     api: Some(api),
                     server,
                     profile,
@@ -231,6 +251,17 @@ impl Connection {
         }
         let api = self.api.as_ref().context("Connect first")?;
         match op {
+            "saveSessions" => {
+                ensure!(input["profile"] == self.profile, "Connection changed");
+                let ids: Vec<String> = serde_json::from_value(input["ids"].take())?;
+                ensure!(
+                    ids.iter().all(|id| response::id(id, "ses_")),
+                    "Invalid session ID"
+                );
+                self.sessions.ids = ids;
+                self.sessions.save()?;
+                Ok(Value::Null)
+            }
             "saveModel" | "saveListener" => {
                 let listener = op == "saveListener";
                 let model = input["model"].as_str().context("Missing model")?;
@@ -341,6 +372,9 @@ impl Connection {
                 let mut summaries = api.voice_updates(&requests).await?;
                 let item = summaries.remove(0);
                 if let Some(error) = item["error"].as_str() {
+                    if matches!(api.session_info(id).await, Ok(None)) {
+                        return Ok(json!({"deleted":true}));
+                    }
                     anyhow::bail!("{error}");
                 }
                 let mut update = serde_json::from_value(item)?;
@@ -471,11 +505,20 @@ async fn voice(
     if op == "sessionStatuses" {
         let requests = status_requests(&input).map_err(|e| e.to_string())?;
         let api = connection.lock().await.api.clone().ok_or("Connect first")?;
-        return api
+        let mut items = api
             .voice_updates(&requests)
             .await
-            .map(Value::Array)
-            .map_err(|e| e.to_string());
+            .map_err(|e| e.to_string())?;
+        for item in &mut items {
+            if item["error"].is_string() {
+                if let Some(id) = item["id"].as_str() {
+                    if matches!(api.session_info(id).await, Ok(None)) {
+                        item["deleted"] = json!(true);
+                    }
+                }
+            }
+        }
+        return Ok(Value::Array(items));
     }
     // Local gestures and system navigation must not wait on a network request.
     if matches!(

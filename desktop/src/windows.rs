@@ -19,7 +19,15 @@ pub fn all(app: &AppHandle) -> std::collections::HashMap<String, Popup> {
     app.windows()
 }
 
+pub fn forget_card(app: &AppHandle, label: &str) {
+    let mut s = state(app);
+    if let Some(id) = s.cards.get(label).and_then(|c| c.session.clone()) {
+        s.connection.sessions.set_open(&id, false);
+    }
+}
+
 fn hide_running(app: &AppHandle, label: &str) -> bool {
+    forget_card(app, label);
     {
         let mut s = state(app);
         let Some(card) = s.cards.get_mut(label).filter(|c| c.started.is_some()) else {
@@ -60,7 +68,6 @@ fn view_widths_follow_monitor_scale_and_work_area() {
 
 impl Card {
     // Native borders consume pointer events before they reach the webview.
-    // A height-only drag may not trigger a body ResizeObserver before handover.
     pub(crate) fn height_is_manual(&self, height: u32) -> bool {
         self.manual_height
             || (height >= 96 && self.last_height.is_some_and(|h| h.abs_diff(height) > 2))
@@ -92,10 +99,6 @@ fn layout(w: &Popup, v: &Value) -> Result<()> {
             card.manual_width = true;
         }
         card.manual_height = card.height_is_manual(old.height);
-        if card.restoring && index == card.view.index {
-            return Ok(());
-        }
-        card.restoring = false;
         let size = card.pages.get(index).map(|p| p.size).unwrap_or_default();
         let width = if !card.manual_width && (v["page"] == true || card.last_width.is_none()) {
             suggested_width(scale, available, size)
@@ -306,19 +309,9 @@ impl crate::State {
     }
 }
 
-pub fn open(app: &AppHandle, card: Card) -> Result<String> {
-    reopen(app, card, None)
-}
-
-pub fn reopen(
-    app: &AppHandle,
-    mut card: Card,
-    bounds: Option<crate::update::Bounds>,
-) -> Result<String> {
-    if bounds.is_none() {
-        card.view.index = card.pages.len().saturating_sub(1);
-        card.view.pinned = state(app).prefs.always_on_top;
-    }
+pub fn open(app: &AppHandle, mut card: Card) -> Result<String> {
+    card.view.index = card.pages.len().saturating_sub(1);
+    card.view.pinned = state(app).prefs.always_on_top;
     let label = Uuid::new_v4().to_string();
     let monitor = app
         .cursor_position()
@@ -357,34 +350,6 @@ pub fn reopen(
                     / m.scale_factor(),
             );
     }
-    let restored = bounds.as_ref().and_then(|b| {
-        let m = app
-            .monitor_from_point(
-                f64::from(b.x) + f64::from(b.width) / 2.,
-                f64::from(b.y) + f64::from(b.height) / 2.,
-            )
-            .ok()
-            .flatten()
-            .or_else(|| app.primary_monitor().ok().flatten())?;
-        let area = m.work_area();
-        let width = b.width.max(320).min(area.size.width);
-        let height = b.height.max(96).min(area.size.height);
-        let x = b.x.clamp(
-            area.position.x,
-            area.position.x + (area.size.width - width) as i32,
-        );
-        let y = b.y.clamp(
-            area.position.y,
-            area.position.y + (area.size.height - height) as i32,
-        );
-        Some((
-            tauri::PhysicalPosition::new(x, y),
-            tauri::PhysicalSize::new(width, height),
-        ))
-    });
-    card.restoring = restored.is_some();
-    card.last_width = restored.map(|(_, size)| size.width);
-    card.last_height = restored.map(|(_, size)| size.height);
     #[cfg(windows)]
     let conversation = card.session.is_some() || card.busy;
     if let Some(existing) = state(app).register_card(&label, card) {
@@ -408,6 +373,17 @@ pub fn reopen(
     }
     w.on_window_event(move |event| {
         if let tauri::WindowEvent::Focused(focused) = event {
+            if *focused {
+                let mut s = state(&handle);
+                if let Some(id) = s
+                    .cards
+                    .get(&key)
+                    .filter(|c| !c.hidden)
+                    .and_then(|c| c.session.clone())
+                {
+                    s.connection.sessions.set_open(&id, true);
+                }
+            }
             if let Some(window) = handle.get_window(&key) {
                 for view in window.webviews() {
                     set_card_focus(&view, *focused);
@@ -423,7 +399,8 @@ pub fn reopen(
             }
         }
         if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-            if state(&handle).updating || hide_running(&handle, &key) {
+            let updating = state(&handle).updating;
+            if updating || hide_running(&handle, &key) {
                 api.prevent_close();
             }
         }
@@ -439,42 +416,77 @@ pub fn reopen(
             s.cards.remove(&key);
         }
     });
-    if let Some((pos, size)) = restored {
-        w.set_size(size)?;
-        w.set_position(pos)?;
-    }
     crate::observe(app, &label);
     w.show()?;
-    let refocus = bounds.as_ref().is_some_and(|b| b.focused && !b.minimized);
-    if bounds.is_some_and(|b| b.minimized) {
-        w.minimize()?;
-    }
     // Let the window manager map the non-activating popup before allowing clicks
     // to focus it for a follow-up. Enabling focus immediately steals it on X11.
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
         let _ = w.set_focusable(true);
-        if refocus {
-            let _ = w.set_focus();
-        }
     });
     Ok(label)
 }
 
+pub fn restore_sessions(app: &AppHandle) {
+    let Some(activity) = crate::update::Activity::begin(app) else {
+        return;
+    };
+    let pending = {
+        let mut s = state(app);
+        if s.restoring {
+            return;
+        }
+        s.restoring = true;
+        s.connection
+            .sessions
+            .ids
+            .iter()
+            .rev()
+            .filter(|id| s.session_label(id).is_none())
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let _activity = activity;
+        for id in pending {
+            if !state(&app).connection.sessions.ids.contains(&id) {
+                continue;
+            }
+            if let Err(e) = load_session(&app, &id, true).await {
+                crate::notice(&app, &format!("Cannot restore conversation: {e}"));
+            }
+        }
+        state(&app).restoring = false;
+    });
+}
+
 pub async fn restore(app: &AppHandle, id: &str) -> Result<()> {
+    load_session(app, id, false).await
+}
+
+async fn load_session(app: &AppHandle, id: &str, startup: bool) -> Result<()> {
     let existing = state(app).session_label(id);
     if let Some(w) = existing.and_then(|k| get(app, &k)) {
+        if startup {
+            return Ok(());
+        }
         if let Some(c) = state(app).cards.get_mut(w.label()) {
             c.hidden = false
         }
+        state(app).connection.sessions.set_open(id, true);
         w.show()?;
         w.unminimize()?;
         w.set_focus()?;
         return Ok(());
     }
     let Some((title, model, pages, voice)) = connected(app)?.history(id).await? else {
+        state(app).connection.sessions.set_open(id, false);
         return Ok(());
     };
+    if startup && !state(app).connection.sessions.ids.iter().any(|s| s == id) {
+        return Ok(());
+    }
     open(
         app,
         Card {
@@ -486,6 +498,9 @@ pub async fn restore(app: &AppHandle, id: &str) -> Result<()> {
             ..Default::default()
         },
     )?;
+    if !startup {
+        state(app).connection.sessions.set_open(id, true);
+    }
     Ok(())
 }
 
@@ -770,9 +785,6 @@ async fn run(window: &Popup, op: &str, value: Value) -> Result<Value> {
         let mut s = state(app);
         let card = s.cards.get_mut(label).context("Card closed")?;
         ensure!(index < card.pages.len(), "Unknown answer");
-        if card.view.index != index {
-            card.restoring = false;
-        }
         card.view.index = index;
         card.view
             .scroll

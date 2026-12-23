@@ -15,6 +15,7 @@ mod profiles;
 mod recording;
 mod resources;
 mod response;
+mod sessions;
 #[cfg(any(windows, test))]
 mod shortcut;
 mod update;
@@ -106,8 +107,14 @@ struct Card {
     last_width: Option<u32>,
     last_height: Option<u32>,
     laid_out: bool,
-    view: update::View,
-    restoring: bool,
+    view: View,
+}
+
+#[derive(Default)]
+struct View {
+    pinned: bool,
+    index: usize,
+    scroll: std::collections::BTreeMap<usize, u32>,
 }
 
 #[derive(Default)]
@@ -115,7 +122,6 @@ struct State {
     connection: connection::Session,
     profiles: profiles::Profiles,
     switching: bool,
-    parked: HashMap<String, Vec<(update::Bounds, update::Popup)>>,
     listener: Option<tauri::async_runtime::JoinHandle<()>>,
     client: Option<Client>,
     models: Vec<Model>,
@@ -123,7 +129,7 @@ struct State {
     prefs: Preferences,
     status: String,
     cards: HashMap<String, Card>,
-    pending_restore: Vec<(update::Bounds, update::Popup)>,
+    restoring: bool,
     recording: bool,
     recording_target: Option<String>,
     shortcut_error: Option<String>,
@@ -197,7 +203,7 @@ async fn listen(app: &AppHandle, api: &Client, client: &str) -> Result<()> {
                             {let mut s=state(app);s.models=models;s.client=Some(api.clone());}
                             ready=true;
                             status(app,"Ready");
-                            update::restore_sessions(app);
+                            windows::restore_sessions(app);
                             let labels:Vec<_>=state(app).cards.iter().map(|(label,c)|{
                                 c.refresh();
                                 label.clone()
@@ -284,11 +290,14 @@ async fn upload(app: &AppHandle, label: &str, recording: Recording) -> Result<()
         Some(id) => id,
         None => {
             let id = api.create(&model).await?;
-            state(app)
-                .cards
-                .get_mut(label)
-                .context("Card closed")?
-                .session = Some(id.clone());
+            {
+                let mut s = state(app);
+                let card = s.cards.get_mut(label).context("Card closed")?;
+                card.session = Some(id.clone());
+                if !card.hidden {
+                    s.connection.sessions.set_open(&id, true);
+                }
+            }
             notify(app, label);
             id
         }
@@ -351,7 +360,6 @@ async fn sync_voice(app: &AppHandle, label: &str, last_attempt: bool) -> Result<
         if !pages.is_empty() {
             c.pages.extend(pages);
             c.view.index = c.pages.len() - 1;
-            c.restoring = false;
         }
         if after != update.after || c.status == "Disconnected" {
             c.status = errors.join("\n")
@@ -457,6 +465,7 @@ fn observe(app: &AppHandle, label: &str) {
                 !c.busy && (c.hidden || (c.pages.is_empty() && c.status.is_empty()))
             };
             if close {
+                windows::forget_card(&app, &label);
                 if let Some(w) = windows::get(&app, &label) {
                     let _ = w.destroy();
                 }
@@ -804,7 +813,7 @@ fn main() {
                 })
                 .build(app)?;
             let show = connection::setup(&handle, client.clone())?;
-            if first || shortcut.is_err() || startup.settings || show {
+            if first || shortcut.is_err() || show {
                 settings(&handle)
             }
             startup.resume(&handle, client.clone())?;

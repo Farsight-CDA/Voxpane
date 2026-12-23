@@ -12,6 +12,7 @@ try {
     if (op === "saveDock") saved.dock = input
     if (op === "saveModel") saved.model = input.model
     if (op === "saveListener") saved.listeningModel = input.model
+    if (op === "saveSessions" && input.profile === "one") saved.open = input.ids
     return saved
   })
   page.setDefaultTimeout(5000)
@@ -80,7 +81,7 @@ try {
           window.saving = false
           window.lastChange = input
         }
-        if (op === "saveDock" || op === "saveModel" || op === "saveListener") return window.preferences(op, input)
+        if (op === "saveDock" || op === "saveModel" || op === "saveListener" || op === "saveSessions") return window.preferences(op, input)
         if (op === "send") {
           window.sent = input
           return window.silent ? null : "ses_a"
@@ -91,6 +92,8 @@ try {
           return { saved: true }
         }
         if (op === "resume") {
+          if (input.id === "ses_deleted") return { deleted: true }
+          if (input.id === "ses_offline") throw Error("Server unavailable")
           window.resumed = input
           return { title: input.id === "ses_a" ? "Back again" : "Other", owners: [], lastAnswerId: "msg_old",
             summaries: input.ids.map(id => id === "ses_c" ? { id, title: "Third", model: "voice/b#low",
@@ -446,6 +449,7 @@ try {
     ["send", "send", "stop", "send"])
   assert.equal(saved.model, "voice/a#high")
   assert.equal(saved.dock.x, 0)
+  assert.deepEqual(saved.open, [])
   await page.evaluate(() => localStorage.clear())
   await page.reload()
   await page.getByText("Hold to talk", { exact: true }).waitFor()
@@ -457,6 +461,19 @@ try {
   await page.getByText("Recording too quiet · Nothing sent").waitFor()
   assert.equal(await page.locator("#stop").isVisible(), false)
   assert.equal(await page.evaluate(() => calls.includes("updates")), false)
+  saved.open = ["ses_offline", "ses_a"]
+  await page.reload()
+  await page.getByText(/Could not open conversation.*Server unavailable/).waitFor()
+  assert.deepEqual(saved.open, ["ses_offline", "ses_a"])
+  assert.equal(await page.evaluate(() => calls.includes("saveSessions")), false)
+  saved.open = ["ses_deleted", "ses_a", "ses_c", "ses_unavailable"]
+  await page.reload()
+  await page.waitForFunction(() => window.resumed?.id === "ses_a")
+  assert.deepEqual(saved.open, ["ses_a", "ses_c", "ses_unavailable"])
+  await page.tap("#switcher")
+  assert.equal(await page.locator("#sessions .open-session").count(), 3)
+  assert.equal(await page.evaluate(() => calls.includes("send")), false)
+  saved.open = []
   saved.model = "unavailable"
   await page.reload()
   await page.getByText("Hold to talk", { exact: true }).waitFor()

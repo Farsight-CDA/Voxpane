@@ -38,7 +38,7 @@ let started: Promise<void>
 type Dock = { x: number; y: number }
 type Profile = { id: string; name: string; mode: string; server?: string }
 type Catalog = { profiles: Profile[]; warning?: string }
-type Connection = Catalog & { id: string; server: string; models: Model[]; settings: { model?: string; listeningModel?: string; dock?: Dock } }
+type Connection = Catalog & { id: string; server: string; models: Model[]; settings: { model?: string; listeningModel?: string; dock?: Dock; open?: string[] } }
 let defaultModel = ""
 let listener = ""
 let models: Model[] = []
@@ -197,7 +197,24 @@ function showProfiles(catalog: Catalog) {
   el(el("pairing").hidden ? "otherProfiles" : "savedProfiles").replaceChildren(...rows)
 }
 
-function changeProfile(id: string) {
+let sessionWrites = Promise.resolve()
+function saveSessions() {
+  const ids = [...new Set([...recent, ...sessions.keys()])]
+  const input = { profile, ids }
+  sessionWrites = sessionWrites.then(() => invoke<void>("saveSessions", input))
+    .catch(e => status(`Could not save conversations: ${e}`))
+}
+
+function removeSession(id: string) {
+  if (!sessions.delete(id)) return
+  queued.delete(id)
+  choices.delete(id)
+  recent = recent.filter(s => s !== id)
+  saveSessions()
+  updateBadge()
+}
+
+function changeProfile(id: string, open: string[] = []) {
   if (profile) conversations.set(profile, { sessions, choices, recent, current })
   profile = id
   current = ""
@@ -207,9 +224,15 @@ function changeProfile(id: string) {
   sessions = previous?.sessions ?? new Map()
   choices = previous?.choices ?? new Map()
   recent = previous?.recent ?? []
+  if (!previous) {
+    recent = open
+    for (const id of [...open].reverse()) {
+      sessions.set(id, { title: "", busy: false, owners: [], unread: false })
+    }
+  }
   ready = false
   updateBadge()
-  return previous?.current
+  return previous?.current ?? recent[0]
 }
 
 async function connect(pair?: object, id = "") {
@@ -217,13 +240,15 @@ async function connect(pair?: object, id = "") {
   retry.hidden = true
   status("Connecting…")
   try {
+    await sessionWrites
     const info = await invoke<Connection | null>(pair ? "pair" : "connect", pair ?? { id })
     if (!info) {
       screen("pairing")
       showProfiles(await invoke<Catalog>("profiles"))
       return
     }
-    const reopen = changeProfile(info.id)
+    const reopen = changeProfile(info.id, info.settings.open)
+    if (conversations.has(info.id)) saveSessions()
     models = info.models
     defaultModel = available(info.settings.model) || models[0]?.id || ""
     listener = info.settings.listeningModel || ""
@@ -233,7 +258,8 @@ async function connect(pair?: object, id = "") {
     screen("conversation")
     showProfiles(info)
     await enableMic()
-    if (reopen) await resume(reopen)
+    let next = reopen
+    while (next && await resume(next) === "deleted") next = recent[0]
     for (const other of sessions.keys()) if (other !== current) queueStatus(other)
     if (info.warning) status(info.warning)
   } catch (e) {
@@ -346,7 +372,7 @@ async function enableMic() {
   }
 }
 
-type Summary = ({ id: string } & Snapshot) | { id: string; error: string }
+type Summary = ({ id: string } & Snapshot) | { id: string; error: string; deleted?: boolean }
 const queued = new Set<string>()
 let refreshing = false
 let refreshTimer: number | undefined
@@ -383,7 +409,14 @@ function applySnapshot(id: string, info: Snapshot) {
 function cacheSummaries(items: Summary[]) {
   let changed = false
   for (const info of items) {
-    if ("error" in info || !sessions.has(info.id) || info.id === current) continue
+    if (!sessions.has(info.id) || info.id === current) continue
+    if ("error" in info) {
+      if (info.deleted) {
+        removeSession(info.id)
+        changed = true
+      }
+      continue
+    }
     if (applySnapshot(info.id, info)) changed = true
   }
   updateBadge()
@@ -496,7 +529,7 @@ function renderSessions() {
     const item = template.content.firstElementChild!.cloneNode(true) as HTMLElement
     item.classList.toggle("active", current === id)
     const row = item.querySelector<HTMLButtonElement>(".open-session")!
-    row.querySelector("span")!.textContent = title
+    row.querySelector("span")!.textContent = label
     row.setAttribute("aria-label", label)
     row.classList.toggle("unread", session.unread)
     if (session.unread) row.setAttribute("aria-description", "Unread reply")
@@ -510,11 +543,7 @@ function renderSessions() {
     const close = item.querySelector<HTMLButtonElement>(".close-session")!
     close.setAttribute("aria-label", `Close conversation: ${label}`)
     close.onclick = async () => {
-      sessions.delete(id)
-      queued.delete(id)
-      updateBadge()
-      choices.delete(id)
-      recent = recent.filter(s => s !== id)
+      removeSession(id)
       renderSessions()
       if (current !== id) return
       menu.close()
@@ -675,6 +704,7 @@ async function show(i: number) {
 
 function remember(id: string, info?: Snapshot) {
   let changed = !sessions.has(id)
+  const persist = changed || (id === current && recent[0] !== id)
   if (changed) {
     sessions.set(id, { title: "", busy: false, owners: [], unread: false, lastAnswerId: id === current ? "" : undefined })
   }
@@ -683,6 +713,7 @@ function remember(id: string, info?: Snapshot) {
     el("title").textContent = sessions.get(id)!.title
     if (recent[0] !== id) recent = [id, ...recent.filter(s => s !== id)]
   }
+  if (persist) saveSessions()
   if (changed && menu.open && !editing) renderSessions()
 }
 
@@ -691,7 +722,12 @@ async function resume(id: string) {
   retry.hidden = true
   try {
     const ids = missingSessions(id).slice(0, 63)
-    const history = await invoke<Snapshot & {pages: Page[]; summaries: Summary[]}>("resume", { id, ids })
+    const history = await invoke<Snapshot & {pages: Page[]; summaries: Summary[]; deleted?: boolean}>("resume", { id, ids })
+    if (history.deleted) {
+      removeSession(id)
+      status("Conversation deleted")
+      return "deleted"
+    }
     current = id
     clearPages()
     selectModel(history.model || defaultModel)

@@ -304,27 +304,40 @@ try:
     # to verify it doesn't cover the controls, then restore the default.
     geo = geometry(window)
     activate(int(geo["X"]) + 165, int(geo["Y"]) + int(geo["HEIGHT"]) - 24)
-    geo = geometry(window)
-    center = int(geo["X"]) + int(geo["WIDTH"]) // 2
-    top = int(geo["Y"]) + int(geo["HEIGHT"]) - 292
+    def keys(*names):
+        run("xdotool", "key", "--delay", "120", *names)
+        time.sleep(.35)
+    keys("Return")
+    def pick_first(query):
+        keys("Tab", *query)
+        geo = geometry(window)
+        activate(int(geo["X"]) + int(geo["WIDTH"]) // 2 - 100,
+                 int(geo["Y"]) + int(geo["HEIGHT"]) - 176)
     audio = {"providerID": "test", "id": "audio"}
-    for dx, dy, expected in [
-        (90, 90, {**audio, "variant": "high"}),
-        (-80, 150, {"providerID": "voice", "id": "demo"}),
-        (-80, 58, {**audio, "variant": "high"}),
-        (90, 52, audio),
-        (-80, 196, {"providerID": "test", "id": "text"}),
+    for query, expected in [
+        ("Down", {**audio, "variant": "high"}),
+        ("demo", {"providerID": "voice", "id": "demo"}),
+        ("audio", {**audio, "variant": "high"}),
+        ("Up", audio),
+        ("text", {"providerID": "test", "id": "text"}),
     ]:
-        activate(center + dx, top + dy)
+        if query in ("Down", "Up"):
+            keys("Tab", "Tab", "Tab", query)
+        else:
+            pick_first(query)
         try:
             selected = model_choices.get(timeout=3)
         except queue.Empty:
+            screenshot("model-error")
             raise AssertionError(f"No model update for {expected}") from None
         assert selected == expected, (selected, expected)
+        keys("Escape")
+        if query != "text":
+            keys("Return")
     # Configure the listener independently. Neither click should change the chat model.
-    activate(center, top + 218)
-    activate(center - 80, top + 94)
-    activate(center + 90, top + 127)
+    keys("Tab", "Return")
+    pick_first("audio")
+    keys("Escape", "Return", "Tab", "Tab", "Tab", "Down")
     run("xdotool", "key", "Escape")
     time.sleep(.35)
     assert model_choices.empty(), "Unexpected extra model update"
@@ -387,9 +400,7 @@ try:
     image = screenshot("followup")
     x,y=color_region(image,(33,133,239))
     window=activate(x,y)
-    assert pinned(window), "Update lost the pin"
-    toggle_pin(window)
-    assert not pinned(window)
+    assert not pinned(window), "Restoration should use the default pin setting"
     time.sleep(.6)
     x,y=color_region(screenshot("detail"), (255,113,52))
     activate(x,y)
@@ -421,33 +432,44 @@ try:
     image = screenshot("push")
     assert dict((color,n) for n,color in image.getcolors(100000))[255,222,65] > 5000, calls
     assert "acknowledge" in calls
-    # Keep the transaction pending while we simulate a package that cannot
-    # start. The recording must be submitted before the old build takes over.
+    # A recording must be submitted before replacing the running executable.
+    lists = list((home / ".local/share/de.farsight-cda.voxpane/sessions").glob("*.json"))
+    assert len(lists) == 1
+    assert set(json.loads(lists[0].read_text())) == {session, "ses_previous"}
     run("xdotool", "keydown", "ctrl+shift+k")
     time.sleep(1)
-    broken = launch(3)
+    upgrade = launch(3)
     for _ in range(60):
-        if (install / "handover").exists():
+        if (install / "stop").exists():
             break
         time.sleep(.1)
-    assert broken.poll() is None and version()=="2", "Update interrupted recording"
-    tx=install / (install / "handover").read_text()
-    (tx / "stage/voxpane").chmod(0o600)
+    assert upgrade.poll() is None and version()=="2", "Update interrupted recording"
     restores = calls.count("restore_session")
     fail_restore.set()
     time.sleep(1.5)
     run("xdotool", "keyup", "ctrl+shift+k")
-    assert broken.wait(timeout=20)!=0 and version()=="2", "Rollback failed"
+    assert upgrade.wait(timeout=20)==0 and version()=="3"
     time.sleep(3)
-    # The mock resume brings Yesterday to the front of the overlapping cards.
-    push = run("xdotool", "search", "--onlyvisible", "--name", "^Server card$")
-    run("xdotool", "windowactivate", "--sync", push)
-    time.sleep(.3)
-    color_region(screenshot("rollback"),(255,222,65))
+    assert not subprocess.run(["xdotool","search","--onlyvisible","--name","^Server card$"],capture_output=True).stdout
     assert calls.count("prompt")==5, calls
     assert calls.count("restore_session") == restores + 1, calls
-    assert not list(install.glob("*/windows.json"))
-    print("PASS: model discovery, WAV, focus, steering, busy update, artifact, history, push card, rollback")
+    assert session in json.loads(lists[0].read_text()), "503 dropped a session"
+    # Explicitly closing Yesterday removes only that ID. A cold launch of the
+    # installed binary should retry the other session without an installer.
+    activate(*color_region(screenshot("partial-restore"), (174,64,153)))
+    keys("Escape")
+    assert json.loads(lists[0].read_text()) == [session]
+    fail_restore.clear()
+    os.killpg(upgrade.pid, signal.SIGTERM)
+    time.sleep(.8)
+    cold = subprocess.Popen([install / "current/voxpane"], start_new_session=True)
+    launchers.append(cold)
+    time.sleep(3)
+    assert calls.count("restore_session") == restores + 2
+    assert calls.count("prompt") == 5
+    color_region(screenshot("cold-start"), (33,133,239))
+    assert launch(1).wait(timeout=10) == 0 and version() == "3"
+    print("PASS: model discovery, WAV, focus, steering, busy update, artifact, history, push card, persistence, downgrade prevention")
 finally:
     for launcher in launchers:
         try:
