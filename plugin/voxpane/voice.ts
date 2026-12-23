@@ -4,9 +4,10 @@ import { lstat, readdir } from "node:fs/promises"
 import { homedir } from "node:os"
 import { basename, join } from "node:path"
 import { createSnapshot, receive, validPath, type Upload } from "./artifacts.ts"
-import { artifactSource } from "./response.ts"
+import { viewTitle } from "./response.ts"
 
 const marker = "[Voxpane]"
+const defaultTitle = "Voxpane voice question"
 export const maxCardBytes = 128 * 1024
 const htmlSupport = "Prefer Tailwind CSS v4 utilities for styling. Inline CSS, SVG and HTTP(S) links supported. No scripts."
 export const cardDesign = `${htmlSupport} Max ${maxCardBytes / 1024} KiB.`
@@ -15,13 +16,13 @@ const instructions = `Use the following response format for ${marker} requests a
 Response = Actions* View? (nonempty).
 
 Actions:
-<rename title="..."/> — Once on first answer, later only to rename.
 <resume sessionId="ses_..."/> — Reopen session. Repeatable.
 
 View:
-HTML — Inline fragment only.
-<view size="large">HTML</view>
+<view title="...">HTML</view>
+<view title="..." size="large">HTML</view>
 
+title: Required. Short, descriptive title for this view in the user's language. Max 100 characters.
 size: Optional. small (default) for compact answers, large for tables or diagrams, full for the entire work area.
 Theme: Dark.
 Files: Each answer publishes the working directory. Use relative paths and simple ASCII filenames. Link additional HTML pages for multi-page layouts.
@@ -141,6 +142,8 @@ export async function registerVoice(ctx: Plugin.Context) {
     if (!active) delete event.tools.listen
   })
 
+  // Sessions retain their original instructions across plugin upgrades.
+  const refreshed = new Set<string>()
   await ctx.session.hook("prompt", async event => {
     const { sessionID, prompt } = event
     if (!await voice(sessionID)) return
@@ -148,6 +151,11 @@ export async function registerVoice(ctx: Plugin.Context) {
     event.metadata = { ...event.metadata, voxpane: recording && prompt.text === marker }
     delete event.metadata.voxpaneInput
     if (!event.metadata.voxpane) return
+    event.metadata.voxpaneTitled = true
+    if (!refreshed.has(sessionID)) {
+      await ctx.session.instructions.entry.put({ sessionID, key: "voxpane", value: instructions })
+      refreshed.add(sessionID)
+    }
     const id = crypto.randomUUID().replaceAll("-", "").slice(0, 12)
     event.metadata.voxpaneInput = id
     if (event.metadata.voxpaneListener) {
@@ -184,21 +192,22 @@ export async function registerVoice(ctx: Plugin.Context) {
       console.warn("Voxpane could not determine snapshot ownership", error)
       return
     }
-    let title: string | undefined
-    const source = artifactSource(text, name => { title = name })
+    const title = viewTitle(text)
+    if (!title) return
     try {
-      await createSnapshot({ sessionId: sessionID, messageId: last.id }, ctx.location.directory, source)
+      await createSnapshot({ sessionId: sessionID, messageId: last.id }, ctx.location.directory)
     } catch (error) {
-      if (source) throw error
       console.warn("Voxpane could not snapshot inline resources", error)
     }
-    // The client may have switched away before this response was delivered.
-    if (title) {
-      try {
-        await client.session.update({ sessionID, title })
-      } catch (error) {
-        console.warn("Voxpane could not save the conversation title", error)
+    // Only advance a title we own; a manual rename belongs to the user.
+    try {
+      const current = await ctx.session.get({ sessionID })
+      const previous = current.metadata?.voxpaneViewTitle ?? defaultTitle
+      if (current.title === previous && title !== previous) {
+        await client.session.update({ sessionID, title, metadata: { ...current.metadata, voxpaneViewTitle: title } })
       }
+    } catch (error) {
+      console.warn("Voxpane could not save the conversation title", error)
     }
   })
 
@@ -284,7 +293,9 @@ async function completed(client: OpenCodeClient, sessionID: string, after: strin
   const messages: SessionMessageInfo[] = []
   let cursor: string | undefined
   let collecting = after !== undefined
-  let voice: boolean | undefined
+  let voice: { legacy: boolean } | false | undefined
+  const owner = (m: Extract<SessionMessageInfo, { type: "user" }>) =>
+    m.metadata?.voxpane === true ? { legacy: m.metadata.voxpaneTitled !== true } : false
   let succeeded = false
   let candidate = ""
   let lastAnswerId = ""
@@ -301,7 +312,7 @@ async function completed(client: OpenCodeClient, sessionID: string, after: strin
         candidate = message.id
       }
       if (message.type !== "user") continue
-      const marked = message.metadata?.voxpane === true
+      const marked = owner(message)
       if (marked && candidate && !lastAnswerId) lastAnswerId = candidate
       if (!collecting) voice ??= marked
       if (!collecting && lastAnswerId) break scan
@@ -319,7 +330,7 @@ async function completed(client: OpenCodeClient, sessionID: string, after: strin
   for (const m of messages.reverse()) {
     start ??= m.time.created
     if (m.type === "user") {
-      voice = m.metadata?.voxpane === true
+      voice = owner(m)
       last = undefined
     } else if (voice && m.type === "assistant") {
       const text = m.content.filter(p => p.type === "text").map(p => p.text).join("\n").trim()
@@ -327,9 +338,9 @@ async function completed(client: OpenCodeClient, sessionID: string, after: strin
       if (text) last = { id: m.id, text, model: `${providerID}/${id}${variant ? "#" + variant : ""}` }
     } else if (m.type === "idle") {
       after = m.id
-      if (voice && m.outcome === "failed") answers.push({ id: m.id, text: "", model: "", seconds: 0 })
+      if (voice && m.outcome === "failed") answers.push({ ...voice, id: m.id, text: "", model: "", seconds: 0 })
       if (voice && last && m.outcome === "succeeded") {
-        answers.push({ ...last, seconds: Math.max(0, m.time.created - start) / 1000 })
+        answers.push({ ...voice, ...last, seconds: Math.max(0, m.time.created - start) / 1000 })
       }
       start = last = undefined
     }
@@ -385,7 +396,7 @@ export async function createSession(ctx: Plugin.Context, signal: AbortSignal, lo
   await session.create({
     id: sessionID,
     // OpenCode's automatic title sees only the marker.
-    title: "Voxpane voice question",
+    title: defaultTitle,
     location,
     metadata: { voxpane: { voiceSessionID: sessionID } },
     model: selected,

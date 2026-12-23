@@ -320,7 +320,7 @@ async fn upload(app: &AppHandle, label: &str, recording: Recording) -> Result<()
     Ok(())
 }
 
-async fn sync_voice(app: &AppHandle, label: &str, last_attempt: bool) -> Result<()> {
+async fn sync_voice(app: &AppHandle, label: &str) -> Result<()> {
     let api = connected(app)?;
     let (session, after) = {
         let s = state(app);
@@ -334,14 +334,10 @@ async fn sync_voice(app: &AppHandle, label: &str, last_attempt: bool) -> Result<
         update,
         pages,
         mut errors,
-        title,
         resume,
-    } = api.changes(&session, &after, last_attempt).await?;
+    } = api.changes(&session, &after).await?;
     if connected(app).is_err() || !state(app).cards.contains_key(label) {
         return Ok(());
-    }
-    if let Some(name) = &title {
-        let _ = api.rename(&session, name).await;
     }
     for id in resume {
         if let Err(e) = windows::restore(app, &id).await {
@@ -354,9 +350,6 @@ async fn sync_voice(app: &AppHandle, label: &str, last_attempt: bool) -> Result<
         return Ok(());
     }
     if let Some(c) = s.cards.get_mut(label) {
-        if let Some(title) = title {
-            c.title = title
-        }
         if !pages.is_empty() {
             c.pages.extend(pages);
             c.view.index = c.pages.len() - 1;
@@ -442,7 +435,7 @@ fn observe(app: &AppHandle, label: &str) {
                     }
                 } => {
                     if wake.is_none() { break }
-                    let result = sync_voice(&app,&label,retries == 3).await;
+                    let result = sync_voice(&app,&label).await;
                     if result.is_err() && retries < 3 && connected(&app).is_ok() {
                         retries += 1;
                         tokio::time::sleep(Duration::from_millis(250 * retries)).await;

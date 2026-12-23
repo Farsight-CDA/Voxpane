@@ -18,7 +18,7 @@ try {
           windows: true, session: "ses_demo", model: "test/fast", title: "Test", connected: true,
           models: [{ id: "test/fast", audio: true, variants: [], name: "Fast" }],
           elapsed: null, count: 1, scroll: { 0: 260 }, index: 0, listeningModel: "", status: "",
-          page: { html: "<p>Example</p>", source: null, model: "test/fast", seconds: 1 },
+          page: { html: "<p>Example</p>", title: "Current answer", model: "test/fast", seconds: 1 },
         }
         if (op === "display") { window.displayed = value; return }
         if (op === "answerPreview") {
@@ -49,6 +49,7 @@ try {
 
   const dialog = page.locator("#attachments")
   await page.waitForFunction(() => window.displayed?.y === 260)
+  assert.equal(await page.locator("#title").textContent(), "Current answer")
   await page.click("#attach")
   await page.locator("#answer-preview").waitFor()
   assert.equal(await page.locator("#answer-preview").evaluate(img => getComputedStyle(img).filter), "blur(2px) grayscale(0.4)")

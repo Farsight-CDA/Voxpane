@@ -726,13 +726,14 @@ async function show(i: number, page = pages[i], history: Visit[] = [], y = 0, ha
         event.preventDefault()
         if (!event.isTrusted || version !== generation) return
         if (href.startsWith("#")) scrollToHash(href)
-        else void withNavigationLock(() => follow(href, page.source, i, link.hasAttribute("download")))
+        else void withNavigationLock(() => follow(href, page.source ?? null, i, link.hasAttribute("download")))
       }
       link.addEventListener("click", activate)
       link.addEventListener("keydown", e => { if ((e as KeyboardEvent).key === "Enter") activate(e) })
     }
   }
   frame.srcdoc = html
+  el("title").textContent = pages[i].title ?? sessions.get(current)?.title ?? ""
   frame.hidden = false
   el("position").hidden = pages.length < 2
   el("position").textContent = `${i + 1}/${pages.length}`
@@ -746,7 +747,7 @@ function remember(id: string, info?: Snapshot) {
   }
   if (info && applySnapshot(id, info)) changed = true
   if (id === current) {
-    el("title").textContent = sessions.get(id)!.title
+    el("title").textContent = pages[index]?.title ?? sessions.get(id)!.title
     if (recent[0] !== id) recent = [id, ...recent.filter(s => s !== id)]
   }
   if (persist) saveSessions()

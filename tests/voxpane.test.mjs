@@ -25,7 +25,7 @@ const voiceInfo = id => ({ id, projectID: "scratch-test", metadata: { voxpane: {
 const original = process.env.XDG_DATA_HOME
 process.env.XDG_DATA_HOME = data
 const plugin = (await import("../plugin/voxpane/index.ts")).default
-const { artifactSource } = await import("../plugin/voxpane/response.ts")
+const { viewTitle } = await import("../plugin/voxpane/response.ts")
 const { createSnapshot, download, resource } = await import("../plugin/voxpane/artifacts.ts")
 const { collect } = await import("../plugin/voxpane/collect.ts")
 const { readUpdate } = await import("../plugin/voxpane/voice.ts")
@@ -96,12 +96,12 @@ test("voice updates pair completed pages with job activity across idle boundarie
     } } },
   }
   const update = (after = "") => readUpdate(client, sessionID, after, context.signal)
-  add("user", { metadata: { voxpane: true } })
+  add("user", { metadata: { voxpane: true, voxpaneTitled: true } })
   answer("first")
   idle()
   const first = await update()
   expect(first).toMatchObject({ busy: true, owners: [sessionID, "ses_child"], after: "msg_2",
-    answers: [{ id: "msg_1", text: "first", seconds: 2, model: "test/audio#high" }] })
+    answers: [{ id: "msg_1", text: "first", legacy: false, seconds: 2, model: "test/audio#high" }] })
   expect((await update(first.after)).answers).toEqual([])
   add("synthetic")
   answer("second")
@@ -116,7 +116,7 @@ test("voice updates pair completed pages with job activity across idle boundarie
     client.experimental.job.list = listJobs
     return listJobs(input)
   }
-  expect(await update(first.after)).toMatchObject({ busy: false, answers: [{ text: "second" }] })
+  expect(await update(first.after)).toMatchObject({ busy: false, answers: [{ text: "second", legacy: false }] })
   add("synthetic")
   answer("third")
   idle()
@@ -138,9 +138,9 @@ test("voice updates pair completed pages with job activity across idle boundarie
   await expect(update("missing")).rejects.toThrow("checkpoint")
 })
 
-test("only complete artifact responses select a snapshot", async () => {
-  for (const { text, src } of await Bun.file(join(import.meta.dir, "responses.json")).json()) {
-    expect(artifactSource(text)).toBe(src)
+test("only complete inline views supply a title", async () => {
+  for (const { text, title } of await Bun.file(join(import.meta.dir, "responses.json")).json()) {
+    expect(viewTitle(text)).toBe(title)
   }
 })
 
@@ -212,7 +212,8 @@ test("collection protects published files and refuses to race with writers", asy
   await writeFile(join(directory, "keep"), "keep")
   await createSnapshot(id, directory)
   await writeFile(join(directory, "lost"), "orphan")
-  await expect(createSnapshot({ ...id, messageId: "msg_fail" }, directory, "absent")).rejects.toThrow()
+  await createSnapshot({ ...id, messageId: "msg_orphan" }, directory)
+  await rm(join(store, "snapshots", id.sessionId, "msg_orphan.json"))
   const marker = join(store, "writer-test")
   await mkdir(marker)
   await expect(collect(true)).rejects.toThrow("writer")
@@ -352,10 +353,11 @@ test("idle publishes immutable voice artifacts and confines reads to the request
   const user = { type: "user", metadata: { voxpane: true } }
   listMessages.mockResolvedValue({ data: [user] })
   const assistant = { type: "assistant", id: snapshot.messageId, content: [
-    { type: "text", text: `<resume sessionId="ses_other" />\n<rename title="Test"/><view size="large" src="index.html" />` },
+    { type: "text", text: `<resume sessionId="ses_other" />\n<view title="Test" size="large"><a href="index.html">Open</a></view>` },
   ] }
   let messages = [user, assistant]
-  const { hooks, handlers, dispose } = await location({}, { context: async () => messages }, {}, workspace)
+  const info = { ...voiceInfo(sessionId), title: "Voxpane voice question" }
+  const { hooks, handlers, dispose } = await location({}, { context: async () => messages, get: async () => info }, {}, workspace)
   const idle = () => hooks["experimental.idle"]({ sessionID: sessionId })
   const read = async (path, messageId = snapshot.messageId) =>
     Buffer.from((await handlers.artifact_file({ sessionId, messageId, path })).data, "base64")
@@ -366,15 +368,22 @@ test("idle publishes immutable voice artifacts and confines reads to the request
     await writeFile(join(workspace, "notes.txt"), "also published")
     await writeFile(join(workspace, "assets/image.png"), Buffer.from([0, 255, 1]))
     await idle()
-    expect(rename).toHaveBeenCalledWith({ sessionID: sessionId, title: "Test" })
+    expect(rename).toHaveBeenCalledWith({ sessionID: sessionId, title: "Test", metadata: { ...info.metadata, voxpaneViewTitle: "Test" } })
+    Object.assign(info, rename.mock.calls[0][0])
     expect((await read("index.html")).toString()).toBe("first")
     await writeFile(join(workspace, "index.html"), "second")
     await idle()
     assistant.id = "msg_b"
+    assistant.content[0].text = '<view title="Next">Second</view>'
     messages = [{ type: "compaction" }, assistant]
     await idle()
     expect((await read("index.html")).toString()).toBe("first")
     expect((await read("index.html", "msg_b")).toString()).toBe("second")
+    expect(rename.mock.calls[1][0].title).toBe("Next")
+    info.title = "My manual title"
+    assistant.id = "msg_manual"
+    await idle()
+    expect(rename).toHaveBeenCalledTimes(2)
     expect(await read("assets/image.png")).toEqual(Buffer.from([0, 255, 1]))
     expect(handlers.artifact_manifest).toBeUndefined()
     expect((await read("notes.txt")).toString()).toBe("also published")
@@ -383,7 +392,7 @@ test("idle publishes immutable voice artifacts and confines reads to the request
     await expect(read("index.html", "msg_a:other")).rejects.toThrow()
     await symlink("../private.txt", join(workspace, "link"))
     assistant.id = "msg_c"
-    await expect(idle()).rejects.toThrow()
+    await idle()
     await expect(read("index.html", "msg_c")).rejects.toThrow()
   } finally {
     delete service.session
@@ -391,12 +400,12 @@ test("idle publishes immutable voice artifacts and confines reads to the request
   }
 })
 
-test("compacted inline and file answers follow delivered voice prompts across background wakes", async () => {
+test("compacted inline answers follow delivered voice prompts across background wakes", async () => {
   const sessionId = "ses_compacted"
   const { directory } = await scratch()
   await writeFile(join(directory, "logo.svg"), "<svg/>")
   await writeFile(join(directory, "index.html"), "manual")
-  const assistant = { type: "assistant", id: "msg_inline", content: [{ type: "text", text: '<img src="logo.svg">' }] }
+  const assistant = { type: "assistant", id: "msg_inline", content: [{ type: "text", text: '<view title="Logo"><img src="logo.svg"></view>' }] }
   const messages = [{ type: "compaction" }, assistant]
   const { hooks, handlers, dispose } = await location({}, { context: async () => messages }, {}, directory)
   const idle = () => hooks["experimental.idle"]({ sessionID: sessionId })
@@ -444,7 +453,7 @@ async function location(options = {}, session = {}, model = {}, directory = "/wo
   const hooks = {}
   const dispose = await plugin.setup({
     options, location: { directory, project: { id: projectID } }, model,
-    session: { get: async ({ sessionID }) => voiceInfo(sessionID), ...session, hook: (name, callback) => { hooks[name] = callback } },
+    session: { get: async ({ sessionID }) => voiceInfo(sessionID), instructions: { entry: { put: mock(async () => {}) } }, ...session, hook: (name, callback) => { hooks[name] = callback } },
     permission: { hook: (name, callback) => { hooks[name] = callback } },
     tool: { transform: callback => callback({ add: tool => { tools[tool.name] = tool } }) },
     skill: { reload, transform: callback => { transform = callback } },
@@ -485,6 +494,8 @@ test("create_session inherits OpenCode permissions and scopes popup instructions
     expect(put.mock.calls[0][0].value).toContain("Prefer Tailwind CSS v4 utilities for styling.")
     expect(put.mock.calls[0][0].value).toContain("Link additional HTML pages")
     expect(put.mock.calls[0][0].value).not.toContain("<view src=")
+    expect(put.mock.calls[0][0].value).toContain('<view title="...">HTML</view>')
+    expect(put.mock.calls[0][0].value).not.toContain("<rename")
     const secondLocation = await scratch()
     const { sessionId: second } = await handlers.create_session({ location: secondLocation, model }, context)
     expect(second).not.toBe(sessionId)
@@ -535,7 +546,7 @@ test("voice turns deny approvals and interactive questions without changing manu
     const prompt = { text: "[Voxpane]", files: [{ name: "question.wav" }] }
     const event = { prompt, sessionID: "original", metadata: { existing: 1 } }
     await hooks.prompt(event)
-    expect(event.metadata).toEqual({ existing: 1, voxpane: true, voxpaneInput: expect.any(String) })
+    expect(event.metadata).toEqual({ existing: 1, voxpane: true, voxpaneTitled: true, voxpaneInput: expect.any(String) })
     messages.push({ type: "user", metadata: event.metadata }, { type: "assistant" })
     expect(await check("allow")).toBe("allow")
     expect(context).not.toHaveBeenCalled()

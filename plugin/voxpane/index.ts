@@ -25,7 +25,7 @@ const status = { id: text, title: string, model: string, lastAnswerId: string,
   busy: { type: "boolean" }, owners: { type: "array", items: text } }
 const update = object({
   ...status, after: string,
-  answers: { type: "array", items: object({ id: text, text: string, model: string, seconds: { type: "number" } }) },
+  answers: { type: "array", items: object({ id: text, text: string, model: string, seconds: { type: "number" }, legacy: { type: "boolean" } }) },
 })
 const rpc = Rpc.define({
   id: "voxpane",

@@ -115,10 +115,12 @@ class API(BaseHTTPRequestHandler):
                 assert data["metadata"]["voxpaneListener"] == "test/audio#high"
             else:
                 assert "metadata" not in data
-            result = ('<rename title="Demo"/><view size="large"><h1>Voxpane</h1>'
+            result = ('<view title="Demo" size="large"><h1>Voxpane</h1>'
                       '<div style="background:#17b890;height:70px">Audio received</div></view>'
-                      if not n else '<view>Superseded</view>' if n == 1 else
-                      '<view src="index.html"/>' if n == 2 else '<resume sessionId="ses_previous"/>')
+                      if not n else '<view title="Old">Superseded</view>' if n == 1 else
+                      '<view title="Demo"><link rel="stylesheet" href="demo.css"><h1>Follow-up</h1>'
+                      '<a href="sub/detail.html"><div>Artifact loaded</div></a></view>'
+                      if n == 2 else '<resume sessionId="ses_previous"/>')
             turns.append(result)
             self.reply(data={"id": f"msg_u{n}"})
         elif op == "voice_update":
@@ -134,9 +136,9 @@ class API(BaseHTTPRequestHandler):
                     first_read.set()
                     items = []
                 if background_done.is_set():
-                    items.insert(1, "<view><a href='sub/detail.html'><div style='height:80px;background:#1278ab'>Background</div></a>"
+                    items.insert(1, "<view title='Demo'><a href='sub/detail.html'><div style='height:80px;background:#1278ab'>Background</div></a>"
                                     "<a download href='missing.json'><div style='height:40px;background:#aa8855'>Download</div></a></view>")
-            answers = [dict(id=f"msg_a{i}", text=text, model=model, seconds=1)
+            answers = [dict(id=f"msg_a{i}", text=text, model=model, seconds=1, legacy=request["id"] == "ses_previous")
                        for i, text in enumerate(items) if i >= int(request["after"] or 0)]
             self.reply(output={"sessions": [dict(id=request["id"], title="Demo", model=model,
                 lastAnswerId=f"msg_a{len(items)-1}" if items else "",

@@ -19,7 +19,8 @@ export interface Model {
 
 export interface Page {
   html: string
-  source: string | null
+  title?: string | null
+  source?: string
 }
 
 interface Snapshot {

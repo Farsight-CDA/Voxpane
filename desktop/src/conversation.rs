@@ -13,18 +13,16 @@ pub struct Changes {
     pub update: VoiceUpdate,
     pub pages: Vec<Page>,
     pub errors: Vec<String>,
-    pub title: Option<String>,
     pub resume: Vec<String>,
 }
 
 impl Client {
     // Keep the checkpoint with its pages: callers commit both after loading the whole batch.
-    pub async fn changes(&self, session: &str, after: &str, last_attempt: bool) -> Result<Changes> {
+    pub async fn changes(&self, session: &str, after: &str) -> Result<Changes> {
         let mut batch = Changes {
             update: self.voice_update(session, after).await?,
             pages: vec![],
             errors: vec![],
-            title: None,
             resume: vec![],
         };
         for item in batch.update.answers.drain(..) {
@@ -41,19 +39,9 @@ impl Client {
                     continue;
                 }
             };
-            if answer.rename.is_some() {
-                batch.title = answer.rename.take();
-            }
             batch.resume.append(&mut answer.resume);
-            match self.page(session, &item.id, answer).await {
-                Ok(Some(mut page)) => {
-                    page.seconds = item.seconds;
-                    page.model = item.model;
-                    batch.pages.push(page);
-                }
-                Ok(None) => {}
-                Err(e) if last_attempt => batch.errors.push(e.to_string()),
-                Err(e) => return Err(e),
+            if let Some(page) = item.page(answer) {
+                batch.pages.push(page);
             }
         }
         Ok(batch)
@@ -150,7 +138,7 @@ mod tests {
                 "after":"next","owners":[],"busy":false,
                 "answers":[
                     {"id":"msg_a","model":"voice","seconds":1,"text":"<view>broken"},
-                    {"id":"msg_b","model":"voice","seconds":2,"text":"<rename title=\"Example\"/><resume sessionId=\"ses_a\"/><p>OK</p>"}
+                    {"id":"msg_b","model":"voice","seconds":2,"text":"<resume sessionId=\"ses_a\"/><view title=\"Example\"><p>OK</p></view>"}
                 ]
             }]}}).to_string();
             write!(
@@ -162,13 +150,13 @@ mod tests {
             .unwrap();
         });
         let api = Client::authenticated(url, "fixture", true).unwrap();
-        let batch = api.changes("ses_demo", "previous", false).await.unwrap();
+        let batch = api.changes("ses_demo", "previous").await.unwrap();
         worker.join().unwrap();
         assert_eq!(batch.errors.len(), 1);
         assert_eq!(batch.pages.len(), 1);
         assert_eq!(batch.pages[0].message, "msg_b");
         assert_eq!(batch.pages[0].html, "<p>OK</p>");
-        assert_eq!(batch.title.as_deref(), Some("Example"));
+        assert_eq!(batch.pages[0].title.as_deref(), Some("Example"));
         assert_eq!(batch.resume, ["ses_a"]);
         assert_eq!(batch.update.after, "next");
         assert!(batch.update.answers.is_empty());

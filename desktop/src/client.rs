@@ -1,7 +1,4 @@
-use crate::{
-    cache,
-    response::{self, Answer},
-};
+use crate::{cache, response};
 use anyhow::{ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use reqwest::{header, RequestBuilder};
@@ -176,7 +173,7 @@ pub struct Page {
     pub html: String,
     #[serde(skip)]
     pub size: response::ViewSize,
-    pub source: Option<String>,
+    pub title: Option<String>,
     #[serde(skip)]
     pub message: String,
 }
@@ -198,10 +195,42 @@ pub struct VoiceUpdate {
 
 #[derive(Deserialize)]
 pub struct Completed {
+    #[serde(default)]
+    pub legacy: bool,
     pub id: String,
     pub text: String,
     pub model: String,
     pub seconds: f64,
+}
+
+impl Completed {
+    pub fn page(self, answer: response::Answer) -> Option<Page> {
+        Some(Page {
+            size: answer.size.unwrap_or_default(),
+            message: self.id,
+            html: answer.html?,
+            title: answer.title,
+            seconds: self.seconds,
+            model: self.model,
+        })
+    }
+}
+
+#[test]
+fn history_requires_titles_after_upgrade() {
+    let mut update = VoiceUpdate::default();
+    for (id, legacy) in [("old", true), ("new", false)] {
+        update.answers.push(Completed {
+            id: id.into(),
+            legacy,
+            text: "<view>Missing title</view>".into(),
+            model: String::new(),
+            seconds: 1.0,
+        });
+    }
+    let pages = Client::history_pages(&mut update).unwrap();
+    assert_eq!(pages.len(), 1);
+    assert_eq!(pages[0].message, "old");
 }
 
 fn field<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
@@ -460,16 +489,6 @@ impl Client {
         }
         Ok(serde_json::from_value(item)?)
     }
-    pub async fn rename(&self, session: &str, title: &str) -> Result<()> {
-        self.http
-            .patch(format!("{}/api/session/{session}", self.server))
-            .timeout(Duration::from_secs(5))
-            .json(&json!({"title":title}))
-            .send()
-            .await?
-            .error_for_status()?;
-        Ok(())
-    }
     pub async fn session_info(&self, session: &str) -> Result<Option<(String, String)>> {
         ensure!(response::id(session, "ses_"), "Invalid session ID");
         let response = self
@@ -500,21 +519,20 @@ impl Client {
             return Ok(None);
         };
         let mut update = self.voice_update(session, "").await?;
-        let pages = self.history_pages(session, &mut update).await?;
+        let pages = Self::history_pages(&mut update)?;
         Ok(Some((title, selection, pages, update)))
     }
 
-    pub async fn history_pages(
-        &self,
-        session: &str,
-        update: &mut VoiceUpdate,
-    ) -> Result<Vec<Page>> {
+    pub fn history_pages(update: &mut VoiceUpdate) -> Result<Vec<Page>> {
         let mut pages = Vec::new();
         for item in update.answers.drain(..) {
-            if let Ok(answer) = response::parse(&item.text) {
-                if let Some(mut p) = self.page(session, &item.id, answer).await? {
-                    p.seconds = item.seconds;
-                    p.model = item.model;
+            let parse = if item.legacy {
+                response::parse_history
+            } else {
+                response::parse
+            };
+            if let Ok(answer) = parse(&item.text) {
+                if let Some(p) = item.page(answer) {
                     pages.push(p)
                 }
             }
@@ -524,22 +542,6 @@ impl Client {
             "No completed voice answers"
         );
         Ok(pages)
-    }
-    pub async fn page(&self, session: &str, message: &str, answer: Answer) -> Result<Option<Page>> {
-        let mut page = Page {
-            size: answer.size.unwrap_or_default(),
-            message: message.into(),
-            ..Default::default()
-        };
-        if let Some(path) = answer.src {
-            page.html = String::from_utf8(self.file(session, message, &path).await?)?;
-            page.source = Some(path);
-        } else if let Some(html) = answer.html {
-            page.html = html
-        } else {
-            return Ok(None);
-        }
-        Ok(Some(page))
     }
     pub async fn file(&self, session: &str, message: &str, path: &str) -> Result<Vec<u8>> {
         const INLINE_LIMIT: u64 = 16 * 1024 * 1024;

@@ -20,8 +20,7 @@ window.addEventListener("unhandledrejection", (e) => error(e.reason))
 let current = 0,
   count = 0,
   revision = 0,
-  initialized = false,
-  online = false
+  initialized = false
 
 type Choice = [value: string, label: string]
 function options(select: HTMLSelectElement, choices: Choice[], selected: string) {
@@ -415,7 +414,7 @@ async function display(page: Page, index: number, request: number, hash: string 
   const html = await answerDocument(page.html)
   if (request !== revision) return
   const y = hash === null ? scroll.get(String(index)) || 0 : 0
-  displayed = { index, request, source: page.source, height: 64, y }
+  displayed = { index, request, source: page.source ?? null, height: 64, y }
   return action("display", {
     index, revision: request, source: page.source, html, y, hash, ...insets(),
   })
@@ -528,13 +527,13 @@ async function refresh(index: number | null = null, opened = false): Promise<voi
   isWindows = s.windows
   if (!document.querySelector(".resize-edge")) installResizeEdges()
   if (!count) for (const [i, y] of Object.entries(s.scroll)) scroll.set(i, y)
-  $("title").textContent = s.title
+  $("title").textContent = s.page?.title ?? s.title
   $("pickerTitle").textContent = s.title
   attach.hidden = talk.hidden = !s.session
   attach.disabled = talk.disabled = !s.connected || s.stopping
   $("pin").hidden = false
   $("pin").setAttribute("aria-pressed", String(s.pinned))
-  document.title = s.title
+  document.title = s.page?.title ?? s.title
   const running = s.elapsed !== null
   document.body.classList.toggle("running", running)
   document.querySelector("footer")!.hidden = !s.session && !running
@@ -565,9 +564,7 @@ async function refresh(index: number | null = null, opened = false): Promise<voi
   $("position").textContent = count ? `${current + 1} / ${count}` : ""
   $("prev").disabled = current === 0
   $("next").disabled = current + 1 >= count
-  const reconnected = !online && s.connected
-  online = s.connected
-  if (s.page && (displayed?.index !== current || (s.page.source && reconnected))) {
+  if (s.page && displayed?.index !== current) {
     return display(s.page, current, request)
   }
   return layout()

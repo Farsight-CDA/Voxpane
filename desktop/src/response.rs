@@ -14,10 +14,9 @@ pub enum ViewSize {
 
 #[derive(Default, Debug, Serialize)]
 pub struct Answer {
-    pub rename: Option<String>,
+    pub title: Option<String>,
     pub resume: Vec<String>,
     pub html: Option<String>,
-    pub src: Option<String>,
     pub size: Option<ViewSize>,
 }
 
@@ -41,6 +40,15 @@ pub fn title(s: &str) -> bool {
 
 // Only parse the directive prefix. HTML is not necessarily XML.
 pub fn parse(input: &str) -> Result<Answer> {
+    parse_answer(input, false)
+}
+
+// Older inline answers may predate mandatory titles and the view wrapper.
+pub fn parse_history(input: &str) -> Result<Answer> {
+    parse_answer(input, true)
+}
+
+fn parse_answer(input: &str, history: bool) -> Result<Answer> {
     static TAG: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^<(rename|resume|view)\b").unwrap());
     static ATTR: LazyLock<Regex> =
@@ -67,10 +75,10 @@ pub fn parse(input: &str) -> Result<Answer> {
             .context("Malformed directive")?
             .trim_start();
         match &tag[1] {
-            "rename" if empty && answer.rename.is_none() && attrs.len() == 1 => {
+            "rename" if history && empty && answer.title.is_none() && attrs.len() == 1 => {
                 let name = attrs.get("title").context("Missing title")?.trim();
                 ensure!(title(name), "Invalid title");
-                answer.rename = Some(name.into());
+                answer.title = Some(name.into());
             }
             "resume" if empty && attrs.len() == 1 => {
                 let session = *attrs.get("sessionId").context("Missing session ID")?;
@@ -79,40 +87,49 @@ pub fn parse(input: &str) -> Result<Answer> {
                     answer.resume.push(session.into())
                 }
             }
-            "view" => {
-                answer.size = match (attrs.remove("size"), attrs.remove("width")) {
-                    (None, None) => None,
-                    (Some("small"), _) => Some(ViewSize::Small),
-                    (Some("full"), _) => Some(ViewSize::Full),
+            "view" if !empty => {
+                if let Some(name) = attrs.remove("title") {
+                    ensure!(title(name.trim()), "Invalid view title");
+                    answer.title = Some(name.trim().into());
+                }
+                ensure!(history || answer.title.is_some(), "Missing view title");
+                let width = history && attrs.remove("width").is_some();
+                answer.size = match attrs.remove("size") {
+                    None if !width => None,
+                    Some("small") => Some(ViewSize::Small),
+                    Some("full") => Some(ViewSize::Full),
                     _ => Some(ViewSize::Large),
                 };
-                if empty {
-                    let src = attrs.remove("src").context("Missing artifact")?;
-                    ensure!(
-                        attrs.is_empty() && text.is_empty() && path(src) && src.ends_with(".html"),
-                        "Invalid artifact"
-                    );
-                    answer.src = Some(src.into());
-                } else {
-                    let html = text
-                        .strip_suffix("</view>")
-                        .context("Unclosed view")?
-                        .trim();
-                    ensure!(
-                        attrs.is_empty() && !html.is_empty() && !html.contains("</view>"),
-                        "Invalid view"
-                    );
-                    answer.html = Some(html.into());
-                }
+                let html = text
+                    .strip_suffix("</view>")
+                    .context("Unclosed view")?
+                    .trim();
+                ensure!(
+                    attrs.is_empty() && !html.is_empty() && !html.contains("</view>"),
+                    "Invalid view"
+                );
+                answer.html = Some(html.into());
                 return Ok(answer);
             }
             _ => bail!("Invalid directive"),
         }
     }
     if !text.is_empty() {
+        ensure!(history, "Expected an inline view with a title");
         answer.html = Some(text.into())
     }
     Ok(answer)
+}
+
+#[test]
+fn legacy_inline_history() {
+    assert_eq!(
+        parse_history("<p>Old</p>").unwrap().html.as_deref(),
+        Some("<p>Old</p>")
+    );
+    let old = parse_history("<rename title='Old'/><view>Text</view>").unwrap();
+    assert_eq!(old.title.as_deref(), Some("Old"));
+    assert_eq!(old.html.as_deref(), Some("Text"));
 }
 
 #[test]

@@ -140,10 +140,9 @@ async function prepare(dir: string) {
   }
 }
 
-async function publish(snapshot: Snapshot, workspace: string, entry?: string) {
+async function publish(snapshot: Snapshot, workspace: string) {
   const dir = directory(snapshot)
   const dest = join(dir, snapshot.messageId + ".json")
-  if (entry) validate(entry)
   if (await exists(dest)) return
   const latest = join(dir, "latest.json")
   const previous = await manifest(latest)
@@ -175,7 +174,6 @@ async function publish(snapshot: Snapshot, workspace: string, entry?: string) {
     }
   }
   await tree("")
-  if (entry && !Object.hasOwn(files, entry)) throw Error("Missing artifact entry point")
   if (count) await publishManifest(dir, dest, files, latest)
 }
 
@@ -215,8 +213,8 @@ async function writeSession<T>(sessionId: string, run: () => Promise<T>) {
   finally { if (sessions.get(sessionId) === tail) sessions.delete(sessionId) }
 }
 
-export function createSnapshot(snapshot: Snapshot, workspace: string, entry?: string) {
-  return writeSession(snapshot.sessionId, () => publish(snapshot, workspace, entry))
+export function createSnapshot(snapshot: Snapshot, workspace: string) {
+  return writeSession(snapshot.sessionId, () => publish(snapshot, workspace))
 }
 
 export interface Upload { name: string; data: string }

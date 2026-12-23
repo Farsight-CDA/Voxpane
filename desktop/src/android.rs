@@ -387,7 +387,7 @@ impl Connection {
                     anyhow::bail!("{error}");
                 }
                 let mut update = serde_json::from_value(item)?;
-                let pages = api.history_pages(id, &mut update).await?;
+                let pages = Client::history_pages(&mut update)?;
                 self.session = Some(id.to_owned());
                 self.voice = update;
                 self.failures = 0;
@@ -449,7 +449,7 @@ async fn sync(connection: &Mutex<Connection>) -> Result<Value> {
             c.failures,
         )
     };
-    let result = api.changes(&session, &after, failures >= 3).await;
+    let result = api.changes(&session, &after).await;
     let mut c = connection.lock().await;
     if c.profile != profile || c.session.as_ref() != Some(&session) || c.voice.after != after {
         return Ok(Value::Null);
@@ -457,7 +457,6 @@ async fn sync(connection: &Mutex<Connection>) -> Result<Value> {
     let conversation::Changes {
         update,
         pages,
-        title,
         resume,
         errors,
     } = match result {
@@ -474,19 +473,10 @@ async fn sync(connection: &Mutex<Connection>) -> Result<Value> {
     let refresh = update.discovered_owner(&session, &c.voice);
     c.voice = update;
     c.messages.extend(pages.iter().map(|p| p.message.clone()));
-    let result = json!({"session":session,"resume":resume,"pages":pages,
-        "title":title.as_ref().unwrap_or(&c.voice.title),"busy":c.voice.busy,
+    Ok(json!({"session":session,"resume":resume,"pages":pages,
+        "title":c.voice.title,"busy":c.voice.busy,
         "owners":c.voice.owners,"lastAnswerId":c.voice.last_answer_id,"model":c.voice.model,
-        "refresh":refresh,"errors":errors});
-    let rename = title.filter(|name| name != &c.voice.title);
-    drop(c);
-    if let Some(name) = rename {
-        let id = session.clone();
-        tauri::async_runtime::spawn(async move {
-            let _ = api.rename(&id, &name).await;
-        });
-    }
-    Ok(result)
+        "refresh":refresh,"errors":errors}))
 }
 
 fn status_requests(input: &Value) -> Result<Vec<Value>> {

@@ -264,11 +264,11 @@ try {
     window.responses.push(
       { error: "Offline", retry: true, delay: 200 },
       { session: "ses_a", busy: false, title: "Voice dashboard", lastAnswerId: "msg_old", owners: [], pages: [{
-        html: '<b>First answer</b><img src="inline.svg"><a href="sub/details.html#more">Details</a>',
+        title: "First view", html: '<b>First answer</b><img src="inline.svg"><a href="sub/details.html#more">Details</a>',
       }, {
-        source: "sub/page.html",
-        html: `<link rel="stylesheet" href="css/theme.css"><b>Background result</b>
-          <img src="preview.svg"><input type="range" style="width:90%"><a href="../file.apk">Download</a>`,
+        title: "Second view",
+        html: `<link rel="stylesheet" href="sub/css/theme.css"><b>Background result</b>
+          <img src="sub/preview.svg"><input type="range" style="width:90%"><a href="file.apk">Download</a>`,
       }], resume: [], errors: [] },
     )
     window.dispatchEvent(new Event("voice-refresh"))
@@ -280,6 +280,7 @@ try {
     return doc.readyState === "complete" && doc.querySelector("img")?.naturalWidth === 7
   })
   assert.deepEqual(assets.sort(), ["/doc1/sub/css/theme.css", "/doc1/sub/preview.svg", "/doc1/tile.svg"])
+  assert.equal(await page.locator("#title").textContent(), "Second view")
   const frame = page.locator("iframe")
   await frame.evaluate(f => {
     f.contentDocument.body.style.minHeight = "1800px"
@@ -324,6 +325,7 @@ try {
   await page.getByText("1/2").waitFor()
   await page.waitForFunction(() => document.querySelector("iframe").contentDocument.querySelector("img")?.naturalWidth === 7)
   assert.ok(assets.includes("/doc0/inline.svg"))
+  assert.equal(await page.locator("#title").textContent(), "First view")
   const answer = page.frameLocator("iframe")
   await answer.getByText("Details").tap()
   await answer.getByText("Statistics").waitFor()
