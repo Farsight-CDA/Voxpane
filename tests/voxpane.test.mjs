@@ -27,6 +27,7 @@ process.env.XDG_DATA_HOME = data
 const plugin = (await import("../plugin/voxpane/index.ts")).default
 const { artifactSource } = await import("../plugin/voxpane/response.ts")
 const { createSnapshot, download, resource } = await import("../plugin/voxpane/artifacts.ts")
+const { collect } = await import("../plugin/voxpane/collect.ts")
 const { readUpdate } = await import("../plugin/voxpane/voice.ts")
 if (original === undefined) delete process.env.XDG_DATA_HOME
 else process.env.XDG_DATA_HOME = original
@@ -203,6 +204,23 @@ test("large downloads resolve to immutable objects within the snapshot budget", 
     await expect(createSnapshot(next, directory)).rejects.toThrow("Linked")
     await expect(manifest(next)).rejects.toThrow()
   } finally { dispose() }
+})
+
+test("collection protects published files and refuses to race with writers", async () => {
+  const { directory } = await scratch()
+  const id = { sessionId: "ses_gc", messageId: "msg_keep" }
+  await writeFile(join(directory, "keep"), "keep")
+  await createSnapshot(id, directory)
+  await writeFile(join(directory, "lost"), "orphan")
+  await expect(createSnapshot({ ...id, messageId: "msg_fail" }, directory, "absent")).rejects.toThrow()
+  const marker = join(store, "writer-test")
+  await mkdir(marker)
+  await expect(collect(true)).rejects.toThrow("writer")
+  await rm(marker, { recursive: true })
+  expect((await collect()).orphaned).toBeGreaterThan(0)
+  expect((await collect(true)).removed).toBeGreaterThan(0)
+  expect((await collect()).orphaned).toBe(0)
+  expect((await resource({ ...id, path: "keep" })).data).toBe("a2VlcA==")
 })
 
 test("reads and downloads require a published manifest", async () => {
