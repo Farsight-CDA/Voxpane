@@ -213,6 +213,15 @@ aside {
   border-right: 1px solid var(--line);
   padding: 19px 10px 8px;
 }
+aside small {
+  margin: auto 12px 6px;
+  color: var(--secondary);
+}
+#version {
+  display: block;
+  font-size: 12px;
+  user-select: all;
+}
 [role="tab"] {
   display: flex;
   align-items: center;

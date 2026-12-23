@@ -1,4 +1,21 @@
+fn git(args: &[&str]) -> Option<String> {
+    let output = std::process::Command::new("git").args(args).output().ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
 fn main() {
+    // Refresh the displayed revision on checkout and on commits to the current branch.
+    let branch = git(&["symbolic-ref", "-q", "HEAD"]);
+    for name in ["HEAD", "packed-refs"].into_iter().chain(branch.as_deref()) {
+        if let Some(path) = git(&["rev-parse", "--git-path", name]) {
+            if std::path::Path::new(&path).exists() {
+                println!("cargo:rerun-if-changed={path}");
+            }
+        }
+    }
     let npm = if cfg!(windows) { "npm.cmd" } else { "npm" };
     let status = std::process::Command::new(npm)
         .current_dir("frontend")
@@ -33,6 +50,7 @@ fn main() {
         "frontend/src",
         "frontend/package.json",
         "frontend/package-lock.json",
+        "frontend/build.mjs",
         "frontend/tsconfig.json",
     ] {
         println!("cargo:rerun-if-changed={path}");

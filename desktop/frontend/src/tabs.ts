@@ -1,4 +1,7 @@
+declare const VOXPANE_VERSION: string
+
 export function settingsTabs(onChange?: (tab: HTMLButtonElement) => void) {
+  document.getElementById("version")!.textContent = VOXPANE_VERSION
   const list = document.querySelector('[role="tablist"]')!
   const vertical = list.getAttribute("aria-orientation") === "vertical"
   const tabs = Array.from(list.querySelectorAll<HTMLButtonElement>('[role="tab"]'))

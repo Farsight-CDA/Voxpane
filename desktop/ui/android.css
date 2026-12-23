@@ -21,8 +21,11 @@ section { max-width: 640px; margin: 10vh auto 0; padding: 0 18px }
 h1 { font-size: 24px; overflow-wrap: anywhere }
 p, footer, label { color: #bec4d7; line-height: 1.5; overflow-wrap: anywhere }
 form, #preferences { display: grid; gap: 16px }
-#preferences { margin-top: 6px; padding-bottom: max(32px, env(safe-area-inset-bottom)); grid-template-columns: minmax(0, 1fr) }
+#preferences { margin-top: 6px; min-height: calc(100% - 6px); padding-bottom: max(32px, env(safe-area-inset-bottom));
+  grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto 1fr auto }
 #preferences h1 { margin: 0 }
+#preferences > small { text-align: center; color: #abb4c6; font-size: 12px }
+#version { user-select: all }
 #preferences #done { background: transparent; color: #a4eff0 }
 #preferences [role=tablist] { display: flex; border-bottom: 1px solid #ffffff20 }
 #preferences [role=tab] { flex: 1; background: transparent; color: #abb4c6; font-size: 14px;
@@ -100,7 +103,8 @@ dialog h2 { font-size: 18px }
 .model-summary, .effort { display: flex; align-items: center; gap: 7px; min-width: 0 }
 .model-summary .effort { flex: none; color: #a4eff0; font-size: 12px }
 .modelName, .levelName, #editingTitle { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
-#preferences:has(#modelPanel:not([hidden])) { height: calc(100% - 6px); grid-template-rows: auto auto minmax(0,1fr); gap: 10px }
+#preferences:has(#modelPanel:not([hidden])) { gap: 10px }
+#preferences:has(#modelPanel:not([hidden]) #defaultSearch) { height: calc(100% - 6px) }
 #modelPanel, #editor, .modelPicker { min-height: 0; display: flex; flex-direction: column; gap: 12px }
 #modelPanel, #editor { overflow-y: auto }
 #defaultPreview { background: #193438; color: #b9d8da; font-size: 12px; border-radius: 14px; padding: 12px }
