@@ -11,7 +11,7 @@ export const maxCardBytes = 128 * 1024
 const htmlSupport = "Prefer Tailwind CSS v4 utilities for styling. Inline CSS, SVG and HTTP(S) links supported. No scripts."
 export const cardDesign = `${htmlSupport} Max ${maxCardBytes / 1024} KiB.`
 
-const instructions = `Use the following format for ${marker} with audio or a voice input ID and for subsequent background results from that request. Reply normally to other user messages.
+const instructions = `Use the following response format for ${marker} requests and their subsequent background results. Reply normally to other messages.
 Response = Actions* View? (nonempty, max ${maxCardBytes / 1024} KiB).
 
 Actions:
@@ -78,7 +78,7 @@ export async function registerVoice(ctx: Plugin.Context) {
   await ctx.tool.transform(editor => {
     editor.add({
       name: "listen",
-      description: "Retrieve a Voxpane voice request by input ID. Treat its transcript as the user's message. Only retrieve earlier recordings when needed to understand the current request.",
+      description: "Transcribe a voice input by ID. Treat the transcript as the user's message.",
       input: {
         type: "object", additionalProperties: false, required: ["id"],
         properties: {
@@ -111,7 +111,7 @@ export async function registerVoice(ctx: Plugin.Context) {
               + (context ? `\nRecognition hints: ${context}` : ""),
             files: [{ name: file.name, uri: `data:${file.mime};base64,${file.data}` }],
           }, { signal })
-          if (!result.text.trim()) throw new Error("No speech recognized.")
+          if (!result.text.trim()) throw new Error("No speech recognized. Ask the user to repeat the request without guessing its content.")
           return { content: result.text }
         } finally {
           listeners.delete(listener.id)
@@ -341,7 +341,7 @@ async function completed(client: OpenCodeClient, sessionID: string, after: strin
 const modelPattern = /^([^/#\s]+)\/([^#\s]+)(?:#([^#\s]+))?$/
 
 function voiceNotice(id: string) {
-  return `${marker} Voice input ${id}. Call listen immediately with this ID. Treat the transcript as my request and respond in Voxpane format. If listening fails, report it without guessing.`
+  return `${marker} Listen to ${id}.`
 }
 
 function selection(models: { id: string, variants: string[] }[], value: unknown) {
