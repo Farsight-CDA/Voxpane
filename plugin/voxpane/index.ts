@@ -3,7 +3,7 @@ import { Rpc } from "@opencode/plugin/rpc"
 import { download, resource, type Artifact } from "./artifacts.ts"
 import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
-import { cardDesign, createSession, listModels, maxCardBytes, registerVoice, voiceUpdate, type UpdateRequest } from "./voice.ts"
+import { cardDesign, createSession, listModels, maxCardBytes, registerVoice, sendVoice, voiceUpdate, type UpdateRequest, type VoiceSend } from "./voice.ts"
 
 const path = fileURLToPath(new URL("./SKILL.md", import.meta.url))
 const helper = fileURLToPath(new URL("./show-card.mjs", import.meta.url))
@@ -30,6 +30,11 @@ const update = object({
 const rpc = Rpc.define({
   id: "voxpane",
   methods: {
+    voice_send: {
+      input: object({ sessionId: text, wav: text, listener: string,
+        files: { type: "array", minItems: 1, maxItems: 16, items: object({ name: text, data: string }) } }),
+      output: object({ messageId: text }),
+    },
     voice_update: {
       input: object({ sessions: { type: "array", minItems: 1, maxItems: 64,
         items: { ...object({ id: text, after: string }), required: ["id"] } } }),
@@ -95,6 +100,9 @@ export default Plugin.define({
       })
     })
     const registration = await ctx.rpc.register(rpc, {
+      async voice_send(input, { signal }) {
+        return sendVoice(ctx, signal, input as VoiceSend)
+      },
       async voice_update(input, { signal }) {
         return voiceUpdate((input as { sessions: UpdateRequest[] }).sessions, signal)
       },

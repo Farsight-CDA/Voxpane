@@ -118,7 +118,7 @@ impl Connection {
         app: &tauri::AppHandle,
         native: &PluginHandle<Wry>,
         op: &str,
-        input: Value,
+        mut input: Value,
     ) -> Result<Value> {
         match op {
             "permission" | "warmup" => {
@@ -362,7 +362,8 @@ impl Connection {
                     self.session = Some(api.create(model).await?);
                 }
                 self.selected = model.to_owned();
-                api.send(self.session.as_deref().unwrap(), audio, None)
+                let files = client::uploads(input["files"].take())?;
+                api.send(self.session.as_deref().unwrap(), audio, None, &files)
                     .await?;
                 Ok(json!(self.session))
             }

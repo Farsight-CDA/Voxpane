@@ -2,6 +2,7 @@ import { action, asset, snapshot, type Page, type Preferences, type Settings } f
 import { modelPicker } from "./modelPicker"
 import { answerDocument } from "./answer"
 import { settingsTabs } from "./tabs"
+import { attachments, tapDuration } from "./attachments"
 
 function $(id: "modifierDelay" | "delay" | "link" | "launch" | "alwaysOnTop" | "newName" | "profileName"): HTMLInputElement
 function $(id: "mic" | "activation" | "forward"): HTMLSelectElement
@@ -275,6 +276,40 @@ function installResizeEdges() {
   }
 }
 const panel = $("sessionPicker")
+const talk = $("talk") as HTMLButtonElement
+const sheet = attachments(talk, files => action("attachments", files), () => layout()?.catch(error))
+window.addEventListener("attachments-sent", () => sheet.clear())
+let press: { pointer: number; x: number; y: number; timer: number; start?: Promise<void> } | undefined
+talk.onpointerdown = e => {
+  if (press || !e.isPrimary || e.button !== 0) return
+  talk.setPointerCapture(e.pointerId)
+  press = {
+    pointer: e.pointerId, x: e.clientX, y: e.clientY,
+    timer: window.setTimeout(() => {
+      if (!press) return
+      talk.classList.add("live")
+      press.start = action("press").catch(error)
+    }, tapDuration),
+  }
+}
+function release(send: boolean, event?: PointerEvent) {
+  if (!press || (event && press.pointer !== event.pointerId)) return
+  const { start, timer } = press
+  press = undefined
+  clearTimeout(timer)
+  talk.classList.remove("live")
+  if (start) void start.then(() => action("release", send)).catch(error)
+  else if (send && event) sheet.tap(event.timeStamp)
+}
+talk.onpointermove = e => {
+  if (!press || press.pointer !== e.pointerId || Math.hypot(e.clientX - press.x, e.clientY - press.y) < 12) return
+  release(false)
+  talk.releasePointerCapture(e.pointerId)
+  void action("drag").catch(error)
+}
+talk.onpointerup = e => release(true, e)
+talk.onlostpointercapture = talk.onpointercancel = e => release(false, e)
+window.addEventListener("blur", () => release(false))
 const trigger = $("sessionModel")
 let pendingModel = 0
 function selectListener(model: string) {
@@ -321,7 +356,7 @@ function insets() {
   // The answer is a separate native webview. Reserve its lower edge for the picker.
   return {
     top: 46 + $("status").offsetHeight,
-    bottom: footerHeight() + (panel.hidden ? 0 : 248),
+    bottom: footerHeight() + (sheet.dialog.open ? 260 : panel.hidden ? 0 : 248),
   }
 }
 async function display(page: Page, index: number, request: number, hash: string | null = null) {
@@ -369,7 +404,7 @@ function layout(page = false) {
   if (initialized) return
   const { top, bottom } = insets()
   const height = top + Math.max(bottom, (displayed?.height || 0) + footerHeight())
-  return action("layout", { index: current, height, top, bottom, page })
+  return action("layout", { index: current, height, top, bottom, page, attachments: sheet.dialog.open })
 }
 function scheduleLayout() {
   clearTimeout(resize)
@@ -385,6 +420,7 @@ function mouse(e: MouseEvent) {
   }
 }
 function keys(e: KeyboardEvent) {
+  if (sheet.dialog.open) return
   if (!panel.hidden) {
     if (e.key === "Escape") {
       e.preventDefault()
@@ -425,6 +461,9 @@ async function refresh(index: number | null = null, opened = false): Promise<voi
   if (!document.querySelector(".resize-edge")) installResizeEdges()
   if (!count) for (const [i, y] of Object.entries(s.scroll)) scroll.set(i, y)
   $("title").textContent = s.title
+  document.body.classList.toggle("draft", s.draft)
+  talk.hidden = !s.model
+  talk.disabled = !s.connected || s.stopping
   $("pin").hidden = false
   $("pin").setAttribute("aria-pressed", String(s.pinned))
   document.title = s.title

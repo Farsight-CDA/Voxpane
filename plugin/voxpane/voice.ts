@@ -3,7 +3,7 @@ import type { OpenCodeClient, SessionMessageInfo } from "@opencode/client"
 import { lstat, readdir } from "node:fs/promises"
 import { homedir } from "node:os"
 import { basename, join } from "node:path"
-import { createSnapshot } from "./artifacts.ts"
+import { createSnapshot, receive, validPath, type Upload } from "./artifacts.ts"
 import { artifactSource } from "./response.ts"
 
 const marker = "[Voxpane]"
@@ -34,6 +34,32 @@ function isVoice(session: Awaited<ReturnType<Plugin.Context["session"]["get"]>>)
   const metadata = session.metadata?.voxpane
   return !session.parentID && !session.fork && session.projectID.startsWith("scratch-")
     && typeof metadata === "object" && metadata !== null && "voiceSessionID" in metadata && metadata.voiceSessionID === session.id
+}
+
+function attachments(value: unknown) {
+  if (!Array.isArray(value) || !value.length) return ""
+  if (!value.every(path => typeof path === "string" && path.startsWith("attachments/") && validPath(path)))
+    throw Error("Invalid attachment path")
+  return "\nAttachments in the working directory:\n" + value.map(path => `- ${path}`).join("\n")
+}
+
+export interface VoiceSend { sessionId: string; wav: string; listener: string; files: Upload[] }
+
+export async function sendVoice(ctx: Plugin.Context, signal: AbortSignal, input: VoiceSend) {
+  const { sessionId, wav, files, listener } = input
+  const session = await ctx.session.get({ sessionID: sessionId }, { signal })
+  const workspace = session.location.directory
+  if (!isVoice(session) || !isScratch(workspace) || !files.length) throw Error("Expected a Voxpane conversation with attachments.")
+  if (listener) selection((await listModels(ctx, signal, session.location)).models, listener)
+  const messageId = `msg_${crypto.randomUUID()}`
+  return receive({ sessionId, messageId }, workspace, wav, files, async paths => {
+    const queued = await ctx.session.prompt({
+      sessionID: sessionId, id: messageId, text: marker, delivery: "steer",
+      metadata: { voxpanePaths: paths, ...(listener && { voxpaneListener: listener }) },
+      files: [{ name: "question.wav", uri: `data:audio/wav;base64,${wav}` }],
+    }, { signal })
+    return { messageId: queued.id }
+  })
 }
 
 export async function registerVoice(ctx: Plugin.Context) {
@@ -121,7 +147,7 @@ export async function registerVoice(ctx: Plugin.Context) {
       // Recordings from older plugin versions have no ID and cannot be retrieved.
       const text = typeof input !== "string" ? `${marker} Earlier recording unavailable.`
         : message === current ? voiceNotice(input) : `${marker} Earlier voice input ${input}.`
-      event.messages[index] = { ...message, content: [{ type: "text", text }] }
+      event.messages[index] = { ...message, content: [{ type: "text", text: text + attachments(message.metadata.voxpanePaths) }] }
     }
     if (!active) delete event.tools.listen
   })
@@ -135,10 +161,20 @@ export async function registerVoice(ctx: Plugin.Context) {
     if (!event.metadata.voxpane) return
     const id = crypto.randomUUID().replaceAll("-", "").slice(0, 12)
     event.metadata.voxpaneInput = id
-    if (!event.metadata.voxpaneListener) return
-    const { models } = await listModels(ctx)
-    selection(models, event.metadata.voxpaneListener)
-    prompt.text = voiceNotice(id)
+    if (event.metadata.voxpaneListener) {
+      const { models } = await listModels(ctx)
+      selection(models, event.metadata.voxpaneListener)
+      prompt.text = voiceNotice(id)
+    }
+    const paths = attachments(event.metadata.voxpanePaths)
+    prompt.text += paths
+    // The attachment RPC already archived this input before queueing it.
+    const uri = prompt.files?.[0].uri
+    const prefix = "data:audio/wav;base64,"
+    if (!paths && uri?.startsWith(prefix)) {
+      await receive({ sessionId: sessionID, messageId: event.messageID }, ctx.location.directory,
+        uri.slice(prefix.length), [], async () => {})
+    }
   })
 
   await ctx.session.hook("experimental.idle", async ({ sessionID }) => {
@@ -355,11 +391,15 @@ export async function listModels(ctx: Plugin.Context, signal?: AbortSignal, loca
   return { models, externalModels }
 }
 
+function isScratch(directory: string) {
+  const name = basename(directory)
+  return /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/.test(name) && directory === join(scratch, name)
+}
+
 export async function createSession(ctx: Plugin.Context, signal: AbortSignal, location: { directory: string }, model: string) {
   const { session } = ctx
   const { directory } = location
-  const name = basename(directory)
-  if (!/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/.test(name) || directory !== join(scratch, name)
+  if (!isScratch(directory)
       || !(await lstat(directory)).isDirectory() || (await readdir(directory)).length) {
     throw new Error("Expected an empty OpenCode scratch directory.")
   }

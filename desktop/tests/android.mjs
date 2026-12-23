@@ -78,7 +78,10 @@ try {
           window.lastChange = input
         }
         if (op === "saveDock" || op === "saveModel") return window.preferences(op, input)
-        if (op === "send") return window.silent ? null : "ses_a"
+        if (op === "send") {
+          window.sent = input
+          return window.silent ? null : "ses_a"
+        }
         if (op === "document") return `https://answer.localhost/doc${input.index}/${input.source ?? "inline.html"}`
         if (op === "download") {
           window.download = input
@@ -143,12 +146,24 @@ try {
   await page.tap("#done")
   assert.equal(await subtitle.textContent(), "A · high")
   assert.equal(await page.evaluate(() => window.settingsBackEnabled), false)
+  await page.dblclick("#talk")
+  await page.locator("#attachments").waitFor()
+  assert.equal(await page.evaluate(() => calls.includes("send")), false)
+  await page.setInputFiles("#attachments input", [
+    { name: "one.txt", mimeType: "text/plain", buffer: Buffer.from("one") },
+    { name: "two.txt", mimeType: "text/plain", buffer: Buffer.from("two") },
+  ])
+  await page.getByRole("button", { name: "Remove two.txt" }).click()
+  await page.click("#attachments button:has-text('Done')")
+  assert.equal(await page.locator("#talk span").textContent(), "1")
   await page.hover("#talk")
   await page.mouse.down()
   await page.locator("#talk.live").waitFor()
   assert.equal(await page.locator("footer").textContent(), "")
   await page.mouse.up()
   await page.waitForFunction(() => window.calls.includes("updates"))
+  assert.deepEqual(await page.evaluate(() => window.sent.files), [{ name: "one.txt", data: "b25l", size: 3 }])
+  assert.equal(await page.locator("#talk span").textContent(), "")
   await page.locator("#switcher[aria-busy=true]").waitFor()
   await page.tap("#switcher")
   await page.locator("#sessions [aria-current=true][aria-busy=true]").waitFor()

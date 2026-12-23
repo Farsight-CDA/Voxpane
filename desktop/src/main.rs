@@ -30,7 +30,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
     collections::HashMap,
-    sync::{mpsc, Mutex},
+    sync::{mpsc, Arc, Mutex},
     time::Duration,
 };
 use tauri::{
@@ -80,11 +80,13 @@ impl Default for Preferences {
 struct Recording {
     wav: Vec<u8>,
     listener: Option<String>,
+    files: Arc<Vec<client::Upload>>,
 }
 
 #[derive(Default)]
 struct Card {
     content: content::Content,
+    files: Arc<Vec<client::Upload>>,
     title: String,
     session: Option<String>,
     model: String,
@@ -196,7 +198,7 @@ async fn listen(app: &AppHandle, api: &Client, client: &str) -> Result<()> {
                             status(app,"Ready");
                             update::restore_sessions(app);
                             let labels:Vec<_>=state(app).cards.iter().map(|(label,c)|{
-                                c.refresh();
+                                if c.session.is_some() { c.refresh(); }
                                 label.clone()
                             }).collect();
                             for label in labels{notify(app,&label)}
@@ -261,6 +263,14 @@ impl Card {
 }
 
 impl State {
+    fn default_model(&self) -> Result<String> {
+        if self.prefs.model.is_empty() {
+            Ok(self.models.first().context("No audio models")?.id.clone())
+        } else {
+            Ok(self.prefs.model.clone())
+        }
+    }
+
     fn listening_choice(&self) -> &str {
         const FAST: &str = "openai/gpt-6.3-astra-fast#low";
         if self.listening_model.is_empty()
@@ -310,8 +320,21 @@ async fn upload(app: &AppHandle, label: &str, recording: Recording) -> Result<()
             id
         }
     };
-    api.send(&session, recording.wav, recording.listener.as_deref())
-        .await?;
+    api.send(
+        &session,
+        recording.wav,
+        recording.listener.as_deref(),
+        &recording.files,
+    )
+    .await?;
+    if !recording.files.is_empty() {
+        if let Some(card) = state(app).cards.get_mut(label) {
+            card.files = Arc::default();
+        }
+        if let Some(view) = app.get_webview(label) {
+            let _ = view.eval("window.dispatchEvent(new Event('attachments-sent'))");
+        }
+    }
     Ok(())
 }
 
@@ -386,7 +409,7 @@ fn observe(app: &AppHandle, label: &str) {
         let Some(c) = s.cards.get_mut(label) else {
             return;
         };
-        if c.session.is_none() && !c.busy {
+        if c.session.is_none() && !c.busy && c.model.is_empty() {
             return;
         }
         c.pending = Some(tx);
@@ -496,10 +519,18 @@ fn submit(app: &AppHandle, target: Option<String>, model: String, wav: Vec<u8>) 
         let listener = s.listener_for(&s.cards.get(&label).context("Card closed")?.model)?;
         let card = s.cards.get_mut(&label).context("Card closed")?;
         ensure!(!card.stopping, "Stopping");
+        ensure!(
+            card.files.is_empty() || Arc::strong_count(&card.files) == 1,
+            "Still sending attachments"
+        );
         card.pending
             .as_ref()
             .context("No conversation")?
-            .try_send(Recording { wav, listener })
+            .try_send(Recording {
+                wav,
+                listener,
+                files: card.files.clone(),
+            })
             .map_err(|_| anyhow::anyhow!("Follow-up queue full"))?;
         card.activity(true);
         card.status.clear();
@@ -509,6 +540,8 @@ fn submit(app: &AppHandle, target: Option<String>, model: String, wav: Vec<u8>) 
 }
 
 enum Input {
+    Button(String),
+    ButtonEnd(String, bool),
     #[cfg(not(windows))]
     Press,
     #[cfg(windows)]
@@ -517,15 +550,21 @@ enum Input {
     Cancel,
 }
 
-fn record(app: &AppHandle, rx: &mpsc::Receiver<Input>, target: Option<String>) -> Result<()> {
+fn record(
+    app: &AppHandle,
+    rx: &mpsc::Receiver<Input>,
+    target: Option<String>,
+    button: bool,
+) -> Result<()> {
     let (target, prefs, model) = {
         let s = state(app);
         ensure!(s.client.is_some(), "Not connected to OpenCode");
         let target = target.filter(|id| {
             s.cards
                 .get(id)
-                .is_some_and(|c| c.session.is_some() || c.busy)
+                .is_some_and(|c| c.session.is_some() || c.busy || !c.model.is_empty())
         });
+        ensure!(!button || target.is_some(), "Conversation closed");
         if let Some(c) = target.as_ref().and_then(|id| s.cards.get(id)) {
             ensure!(
                 !c.stopping && (!c.busy || c.started.is_some()),
@@ -533,11 +572,7 @@ fn record(app: &AppHandle, rx: &mpsc::Receiver<Input>, target: Option<String>) -
             );
             s.listener_for(&c.model)?;
         }
-        let model = if s.prefs.model.is_empty() {
-            s.models.first().context("No audio models")?.id.clone()
-        } else {
-            s.prefs.model.clone()
-        };
+        let model = s.default_model()?;
         if target.is_none() {
             s.listener_for(&model)?;
         }
@@ -582,6 +617,13 @@ fn record(app: &AppHandle, rx: &mpsc::Receiver<Input>, target: Option<String>) -
     let deadline = std::time::Instant::now() + audio::LIMIT;
     let end = loop {
         match rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
+            Ok(Input::Button(_)) => continue,
+            Ok(Input::ButtonEnd(label, send)) => {
+                if button && target.as_ref() == Some(&label) {
+                    break Ok(if send { Input::Release } else { Input::Cancel });
+                }
+            }
+            Ok(Input::Release) if button => continue,
             #[cfg(not(windows))]
             Ok(Input::Press) => continue,
             #[cfg(windows)]
@@ -708,6 +750,7 @@ fn main() {
                 .item(&item)
                 .item(&connections)
                 .separator()
+                .text("voice", "New voice conversation")
                 .text("settings", "Settings…")
                 .text("quit", "Quit")
                 .build()?;
@@ -732,6 +775,28 @@ fn main() {
                     }
                 })
                 .on_menu_event(move |app, e| match e.id.as_ref() {
+                    "voice" => {
+                        let app = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let Some(_activity) = update::Activity::begin(&app) else {
+                                return;
+                            };
+                            let model = state(&app).default_model();
+                            if let Err(e) = model.and_then(|model| {
+                                open(
+                                    &app,
+                                    Card {
+                                        title: "New conversation".into(),
+                                        model,
+                                        ..Default::default()
+                                    },
+                                )
+                            }) {
+                                notice(&app, &e.to_string());
+                                settings(&app);
+                            }
+                        });
+                    }
                     "settings" => settings(app),
                     "quit" => {
                         let app = app.clone();
@@ -759,7 +824,9 @@ fn main() {
             startup.resume(&handle, client.clone())?;
             std::thread::spawn(move || {
                 while let Ok(pressed) = rx.recv() {
+                    let button = matches!(pressed, Input::Button(_));
                     let target = match pressed {
+                        Input::Button(id) => Some(id),
                         #[cfg(not(windows))]
                         Input::Press => windows::focused(&handle),
                         #[cfg(windows)]
@@ -777,7 +844,7 @@ fn main() {
                     let Some(_activity) = update::Activity::begin(&handle) else {
                         continue;
                     };
-                    if let Err(e) = record(&handle, &rx, target) {
+                    if let Err(e) = record(&handle, &rx, target, button) {
                         notice(&handle, &e.to_string());
                         let _ = open(
                             &handle,

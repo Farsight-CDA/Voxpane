@@ -342,7 +342,20 @@ try:
     time.sleep(1)
     assert calls.count("prompt") == 1, calls
     color_region(screenshot("canceled"), (23,184,144))
-    record()
+    # Double-click the microphone without submitting either click, then hold
+    # the same button to send a follow-up to the current session.
+    geo = geometry(window)
+    mic = (str(int(geo["X"]) + int(geo["WIDTH"]) - 101), str(int(geo["Y"]) + 23))
+    run("xdotool", "mousemove", *mic, "click", "--repeat", "2", "--delay", "80", "1")
+    time.sleep(.5)
+    assert int(geometry(window)["HEIGHT"]) >= 300
+    assert calls.count("prompt") == 1
+    run("xdotool", "key", "Escape")
+    time.sleep(.5)
+    run("xdotool", "mousemove", *mic, "mousedown", "1")
+    time.sleep(2.5)
+    run("xdotool", "mouseup", "1")
+    time.sleep(2)
     assert calls.count("prompt")==2 and "artifact_manifest" not in calls, calls
     update = launch(2)
     time.sleep(1)

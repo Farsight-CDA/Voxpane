@@ -2,10 +2,12 @@
 <meta charset="utf-8" />
 <title>Voxpane</title>
 <link rel="stylesheet" href="style.css" />
+<link rel="stylesheet" href="attachments.css" />
 <link rel="stylesheet" href="picker.css" />
 <script defer src="dist/app.js"></script>
 <header>
   <img src="icon.png" alt="" width="22" height="22" /><strong id="title">Voxpane</strong>
+  <button id="talk" aria-label="Hold to talk" hidden></button>
   <button id="pin" title="Always on top" aria-label="Always on top" aria-pressed="false" hidden>
     <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round">
       <path d="M6 3h12l-2 3v5l4 4H4l4-4V6zM12 15v7"/>

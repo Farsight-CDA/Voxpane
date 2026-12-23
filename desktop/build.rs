@@ -21,6 +21,7 @@ fn main() {
         "ui/index.html",
         "ui/android.html",
         "ui/android.css",
+        "ui/attachments.css",
         "ui/picker.css",
         "ui/providers",
         "ui/recording.html",

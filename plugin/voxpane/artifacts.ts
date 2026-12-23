@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto"
 import { constants, type BigIntStats } from "node:fs"
-import { link, lstat, mkdir, open, readdir, readFile, rename, rmdir, unlink, type FileHandle } from "node:fs/promises"
+import { link, lstat, mkdir, mkdtemp, open, readdir, readFile, rename, rm, rmdir, unlink, writeFile, type FileHandle } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
 
@@ -14,7 +14,8 @@ const base = process.env.XDG_DATA_HOME || (process.platform === "win32" ? proces
   process.platform === "darwin" ? join(homedir(), "Library/Application Support") : xdg)
 export const root = join(base, "voxpane", "artifacts")
 const objects = join(root, "objects")
-const host = globalThis as typeof globalThis & { voxpaneWrites?: Promise<void> }
+const host = globalThis as typeof globalThis & { voxpaneSessions?: Map<string, Promise<void>> }
+const sessions = host.voxpaneSessions ??= new Map()
 const MiB = 1024 * 1024
 const budget = 256 * MiB
 const inlineLimit = 16 * MiB
@@ -90,9 +91,7 @@ async function archive(file: FileHandle, info: BigIntStats, previous: Entry | un
     if (stored?.isFile() && stored.size === size) return previous
   }
 
-  const temp = join(objects, randomUUID())
-  const output = await open(temp, "wx", 0o600)
-  try {
+  return store(size, key, async output => {
     const hash = new Bun.CryptoHasher("sha256")
     let remaining = size
     while (remaining) {
@@ -106,7 +105,15 @@ async function archive(file: FileHandle, info: BigIntStats, previous: Entry | un
       }
       remaining -= bytesRead
     }
-    const id = hash.digest("hex")
+    return hash.digest("hex")
+  })
+}
+
+async function store(size: number, key: string, write: (file: FileHandle) => Promise<string>): Promise<Entry> {
+  const temp = join(objects, randomUUID())
+  const output = await open(temp, "wx", 0o600)
+  try {
+    const id = await write(output)
     const dest = objectPath(id)
     if (!await exists(dest)) {
       await output.sync()
@@ -124,28 +131,31 @@ async function archive(file: FileHandle, info: BigIntStats, previous: Entry | un
   }
 }
 
-async function publish(snapshot: Snapshot, workspace: string, entry?: string) {
-  const dir = directory(snapshot)
-  const dest = join(dir, snapshot.messageId + ".json")
-  if (entry) validate(entry)
-  if (await exists(dest)) return
-  if (!entry && !(await readdir(workspace)).length) return
-  const latest = join(dir, "latest.json")
-  const previous = await manifest(latest)
+async function prepare(dir: string) {
   if (await mkdir(objects, { recursive: true, mode: 0o700 })) await syncDirectory(root)
   if (await mkdir(dir, { recursive: true, mode: 0o700 })) {
     await syncDirectory(join(root, "snapshots"))
     await syncDirectory(root)
   }
+}
+
+async function publish(snapshot: Snapshot, workspace: string, entry?: string) {
+  const dir = directory(snapshot)
+  const dest = join(dir, snapshot.messageId + ".json")
+  if (entry) validate(entry)
+  if (await exists(dest)) return
+  const latest = join(dir, "latest.json")
+  const previous = await manifest(latest)
   const files: Record<string, Entry> = Object.create(null)
   const buffer = Buffer.allocUnsafe(MiB)
   let count = 0
   let bytes = 0
   async function tree(prefix: string) {
     const folder = join(workspace, prefix)
-    const before = await lstat(folder, { bigint: true })
-    if (!before.isDirectory()) throw Error("Expected artifact directory")
-    for (const item of await readdir(folder, { withFileTypes: true })) {
+    if (!(await lstat(folder)).isDirectory()) throw Error("Expected artifact directory")
+    const items = await readdir(folder, { withFileTypes: true })
+    if (!prefix && items.length) await prepare(dir)
+    for (const item of items) {
       const path = prefix + item.name
       validate(path)
       if (++count > 512) throw Error("Too many artifacts")
@@ -158,17 +168,17 @@ async function publish(snapshot: Snapshot, workspace: string, entry?: string) {
         if (!info.isFile() || info.nlink !== 1n) throw Error("Linked artifact")
         if ((bytes += Number(info.size)) > budget) throw Error("Snapshot exceeds 256 MiB")
         const old = previous && Object.hasOwn(previous.files, path) ? previous.files[path] : undefined
+        // Best effort: the model can still edit the workspace during traversal.
         files[path] = await archive(file, info, old, buffer)
-        const after = await lstat(source, { bigint: true })
-        if (!after.isFile() || stamp(after) !== stamp(info) || stamp(await file.stat({ bigint: true })) !== stamp(info))
-          throw Error("Artifact changed during publication")
       } finally { await file.close() }
     }
-    if (stamp(await lstat(folder, { bigint: true })) !== stamp(before)) throw Error("Artifact directory changed")
   }
   await tree("")
   if (entry && !Object.hasOwn(files, entry)) throw Error("Missing artifact entry point")
+  if (count) await publishManifest(dir, dest, files, latest)
+}
 
+async function publishManifest(dir: string, dest: string, files: Manifest["files"], latest?: string) {
   const temp = join(dir, randomUUID())
   const output = await open(temp, "wx", 0o600)
   try {
@@ -178,7 +188,7 @@ async function publish(snapshot: Snapshot, workspace: string, entry?: string) {
     } finally { await output.close() }
     if (await publishTemp(temp, dest)) {
       // latest is a cache only. Never edit its contents in place.
-      await rename(temp, latest)
+      if (latest) await rename(temp, latest)
       await syncDirectory(dir)
     }
   } finally {
@@ -186,19 +196,101 @@ async function publish(snapshot: Snapshot, workspace: string, entry?: string) {
   }
 }
 
-export function createSnapshot(snapshot: Snapshot, workspace: string, entry?: string) {
-  const write = (host.voxpaneWrites ?? Promise.resolve()).then(async () => {
+// Shared across plugin locations. A failed operation must not block the next turn.
+async function writeSession<T>(sessionId: string, run: () => Promise<T>) {
+  const write = (sessions.get(sessionId) ?? Promise.resolve()).then(async () => {
     // Announce writers before checking the collector's marker and vice versa.
     await mkdir(root, { recursive: true, mode: 0o700 })
     const marker = join(root, `writer-${randomUUID()}`)
     await mkdir(marker)
     try {
       if (await exists(join(root, "collecting"))) throw Error("Artifact maintenance in progress")
-      await publish(snapshot, workspace, entry)
+      return await run()
     } finally { await rmdir(marker) }
   })
-  host.voxpaneWrites = write.catch(() => {})
-  return write
+  const tail = write.then(() => {}, () => {})
+  sessions.set(sessionId, tail)
+  try { return await write }
+  finally { if (sessions.get(sessionId) === tail) sessions.delete(sessionId) }
+}
+
+export function createSnapshot(snapshot: Snapshot, workspace: string, entry?: string) {
+  return writeSession(snapshot.sessionId, () => publish(snapshot, workspace, entry))
+}
+
+export interface Upload { name: string; data: string }
+
+function decode(data: string, limit: number) {
+  if (data.length > 4 * Math.ceil(limit / 3)) throw Error("Upload too large")
+  const bytes = Buffer.from(data, "base64")
+  if (bytes.length > limit || bytes.toString("base64") !== data) throw Error("Invalid upload")
+  return bytes
+}
+
+// Link only the completed, private staging file. The archived object is a
+// separate copy, so editing the workspace can never alter an earlier input.
+async function install(temp: string, folder: string, name: string) {
+  const clean = name.replace(/^.*[\\/]/s, "").replace(/[^a-zA-Z0-9_.-]/g, "_")
+    .replace(/^[.-]+|[.]+$/g, "").slice(0, 110) || "file"
+  const dot = clean.lastIndexOf(".")
+  const stem = dot > 0 ? clean.slice(0, dot) : clean
+  const ext = clean.slice(stem.length)
+  for (let i = 1; i <= 512; i++) {
+    const file = stem + (i === 1 ? "" : `-${i}`) + ext
+    try { await link(temp, join(folder, file)) }
+    catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "EEXIST") continue
+      throw e
+    }
+    await unlink(temp)
+    return `attachments/${file}`
+  }
+  throw Error("Too many attachments with the same name")
+}
+
+// Input manifests contain just this message's originals. They must never
+// replace latest.json, the incremental cache for whole-workspace snapshots.
+export async function receive<T>(snapshot: Snapshot, workspace: string, wav: string, uploads: Upload[],
+  accept: (paths: string[]) => Promise<T>) {
+  const dir = directory(snapshot)
+  if (uploads.length > 16) throw Error("Too many attachments")
+  const recording = decode(wav, inlineLimit)
+  const stage = uploads.length ? await mkdtemp(join(workspace, "..", "voxpane-")) : undefined
+  try {
+    let remaining = inlineLimit
+    const pending: { name: string; temp: string; bytes: Buffer }[] = []
+    if (stage) for (const [index, input] of uploads.entries()) {
+      const bytes = decode(input.data, remaining)
+      remaining -= bytes.length
+      const temp = join(stage, String(index))
+      await writeFile(temp, bytes, { flag: "wx", mode: 0o600 })
+      pending.push({ name: input.name, temp, bytes })
+    }
+    return await writeSession(snapshot.sessionId, async () => {
+      await prepare(dir)
+      const folder = join(workspace, "attachments")
+      if (stage) {
+        if (!(await lstat(workspace)).isDirectory()) throw Error("Expected workspace directory")
+        await mkdir(folder, { recursive: true, mode: 0o700 })
+        if (!(await lstat(folder)).isDirectory()) throw Error("Expected attachments directory")
+      }
+      const files: Manifest["files"] = Object.create(null)
+      const paths: string[] = []
+      const original = (bytes: Buffer) => store(bytes.length, "", async output => {
+        await output.writeFile(bytes)
+        return new Bun.CryptoHasher("sha256").update(bytes).digest("hex")
+      })
+      files["question.wav"] = await original(recording)
+      for (const { name, temp, bytes } of pending) {
+        const entry = await original(bytes)
+        const path = await install(temp, folder, name)
+        files[path] = entry
+        paths.push(path)
+      }
+      await publishManifest(dir, join(dir, snapshot.messageId + ".json"), files)
+      return accept(paths)
+    })
+  } finally { if (stage) await rm(stage, { recursive: true, force: true }) }
 }
 
 async function lookup(input: Artifact) {

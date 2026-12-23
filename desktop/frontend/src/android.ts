@@ -1,4 +1,5 @@
 import { answerDocument } from "./answer"
+import { attachments, tapDuration } from "./attachments"
 import { settingsTabs } from "./tabs"
 import { modelPicker, modelSummary } from "./modelPicker"
 import type { Model, Page } from "./ipc"
@@ -13,6 +14,7 @@ const menu = el("menu") as HTMLDialogElement
 let current = ""
 const frame = document.querySelector("iframe")!
 const talk = button("talk")
+const sheet = attachments(talk)
 const retry = button("retry")
 const status = (text: string) => {
   document.querySelector("footer")!.textContent = text === "Hold to talk" && pages.length ? "" : text
@@ -538,6 +540,7 @@ window.addEventListener("settings-back", () => {
 })
 
 function clearPages() {
+  sheet.clear()
   epoch++
   clearTimeout(timer)
   dirty = pendingSend = false
@@ -798,6 +801,7 @@ function validDock(value?: Dock): value is Dock {
   return !!value && [value.x, value.y].every(n => Number.isFinite(n) && n >= 0 && n <= 1)
 }
 let originX = 0, originY = 0
+let pressedAt = 0
 let dragging = false
 let cancelDrag: Promise<void> | undefined
 
@@ -836,6 +840,7 @@ talk.onpointerdown = e => {
     return
   }
   pointer = e.pointerId
+  pressedAt = e.timeStamp
   originX = e.clientX
   originY = e.clientY
   talk.setPointerCapture(pointer)
@@ -843,13 +848,14 @@ talk.onpointerdown = e => {
   retry.hidden = true
   talk.classList.add("starting")
   status("")
-  started = invoke("start").then(() => {
-    if (pointer === undefined || dragging) return
+  started = invoke("start")
+  const capture = started
+  void Promise.all([started, new Promise(resolve => setTimeout(resolve, tapDuration))]).then(() => {
+    if (started !== capture || pointer !== e.pointerId || dragging) return
     talk.classList.remove("starting")
     talk.classList.add("live")
-  })
-  void started.catch(e => {
-    if (pointer === undefined || dragging) return
+  }).catch(e => {
+    if (started !== capture || pointer === undefined || dragging) return
     ready = false
     void finish(false)
     status(String(e))
@@ -871,7 +877,7 @@ talk.onpointermove = e => {
   moveMic(e, false)
 }
 
-async function finish(send: boolean) {
+async function finish(send: boolean, tap = false) {
   if (pointer === undefined) return
   pointer = undefined
   clearTimeout(deadline)
@@ -881,20 +887,22 @@ async function finish(send: boolean) {
   send = send && !moved && talk.classList.contains("live")
   talk.classList.remove("live", "starting", "dragging")
   lock(true)
+  if (tap) talk.disabled = false
   try {
     if (!send) {
       await Promise.all([cancelDrag ?? invoke("cancel"), started.catch(() => {})])
-      status(moved ? "Hold to talk" : "Recording cancelled")
+      status(moved || tap ? "Hold to talk" : "Recording cancelled")
       return
     }
     await started
     const selected = choices.get(current) || defaultModel
-    const session = await invoke<string | null>("send", { model: selected })
+    const session = await invoke<string | null>("send", { model: selected, files: sheet.files })
     if (!document.hidden) void invoke("warmup").catch(() => {})
     if (!session) {
       status("Recording too quiet · Nothing sent")
       return
     }
+    sheet.clear()
     current = session
     selectModel(selected)
     remember(current)
@@ -909,9 +917,15 @@ async function finish(send: boolean) {
   } finally { cancelDrag = undefined; lock(false) }
 }
 talk.onpointerup = e => {
+  if (pointer === undefined && busy && !talk.disabled) {
+    sheet.tap(e.timeStamp)
+    return
+  }
   if (pointer !== e.pointerId) return
   if (dragging) moveMic(e, true)
-  void finish(true)
+  const tap = !dragging && e.timeStamp - pressedAt < tapDuration
+  if (tap) sheet.tap(e.timeStamp)
+  void finish(!tap, tap)
 }
 talk.onpointercancel = talk.onlostpointercapture = e => {
   if (pointer === e.pointerId) void finish(false)

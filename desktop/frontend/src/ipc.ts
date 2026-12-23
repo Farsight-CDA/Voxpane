@@ -45,6 +45,7 @@ export interface Settings extends Snapshot {
 }
 
 interface Card extends Snapshot {
+  draft: boolean
   pinned: boolean
   title: string
   busy: boolean
@@ -72,6 +73,9 @@ interface Insets {
 type View = { index: number; y: number }
 type Asset = { index: number; path: string }
 type Actions = {
+  press: []
+  release: [send: boolean]
+  attachments: [files: import("./attachments").Upload[]]
   autostart: [enabled?: boolean]
   devices: []
   refresh: []
@@ -87,7 +91,7 @@ type Actions = {
   content: [event: ContentEvent & { path: string }]
   display: [page: Page & View & Insets & { revision: number; hash: string | null }]
   view: [position: View]
-  layout: [size: Insets & { index: number; height: number; page: boolean }]
+  layout: [size: Insets & { index: number; height: number; page: boolean; attachments: boolean }]
   download: [asset: Asset]
   link: [url: string]
   resize: [direction: string]

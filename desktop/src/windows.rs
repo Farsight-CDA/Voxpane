@@ -58,6 +58,10 @@ fn view_widths_follow_monitor_scale_and_work_area() {
 }
 
 impl Card {
+    pub(crate) fn draft(&self) -> bool {
+        self.session.is_none() && !self.busy && !self.model.is_empty() && self.status.is_empty()
+    }
+
     // Native borders consume pointer events before they reach the webview.
     // A height-only drag may not trigger a body ResizeObserver before handover.
     pub(crate) fn height_is_manual(&self, height: u32) -> bool {
@@ -83,6 +87,32 @@ fn layout(w: &Popup, v: &Value) -> Result<()> {
     let frame_height = outer.height.saturating_sub(old.height);
     let available = area.size.width.saturating_sub(frame_width).max(1);
     let pos = w.outer_position()?;
+    // A new conversation starts as a movable microphone. Expand in place for
+    // the file sheet, then use the regular card layout once recording is sent.
+    let draft = state(app).cards.get(w.label()).is_some_and(Card::draft);
+    if draft {
+        let sheet = v["attachments"] == true;
+        let (width, height) = if sheet { (360., 272.) } else { (80., 80.) };
+        let size = tauri::LogicalSize::new(width, height).to_physical::<u32>(scale);
+        if size != old {
+            let x = pos.x + (old.width as i32 - size.width as i32) / 2;
+            let y = pos.y + (old.height as i32 - size.height as i32) / 2;
+            let left = area.position.x;
+            let top = area.position.y;
+            w.set_size(size)?;
+            w.set_position(tauri::PhysicalPosition::new(
+                x.clamp(left, left + available.saturating_sub(size.width) as i32),
+                y.clamp(
+                    top,
+                    top + area.size.height.saturating_sub(size.height) as i32,
+                ),
+            ))?;
+        }
+        return Ok(());
+    }
+    if old.width < 320 {
+        w.set_min_size(Some(tauri::LogicalSize::new(320., 96.)))?;
+    }
     let index = v["index"].as_u64().unwrap_or(0) as usize;
     let (width, height, first) = {
         let mut s = state(app);
@@ -319,6 +349,7 @@ pub fn reopen(
         card.view.pinned = state(app).prefs.always_on_top;
     }
     let label = Uuid::new_v4().to_string();
+    let draft = card.draft();
     let monitor = app
         .cursor_position()
         .and_then(|p| app.monitor_from_point(p.x, p.y))
@@ -331,7 +362,10 @@ pub fn reopen(
             }
         })
         .title(&card.title)
-        .min_inner_size(320., 96.)
+        .min_inner_size(
+            if draft { 80. } else { 320. },
+            if draft { 80. } else { 96. },
+        )
         .shadow(false)
         .inner_size(520., 96.)
         .decorations(false)
@@ -342,8 +376,14 @@ pub fn reopen(
     if let Some(m) = monitor {
         let area = m.work_area();
         let size = card.pages.last().map(|p| p.size).unwrap_or_default();
-        let width = suggested_width(m.scale_factor(), area.size.width, size) as f64;
-        let height = if size == ViewSize::Full {
+        let width = if draft {
+            80. * m.scale_factor()
+        } else {
+            suggested_width(m.scale_factor(), area.size.width, size) as f64
+        };
+        let height = if draft {
+            80. * m.scale_factor()
+        } else if size == ViewSize::Full {
             area.size.height as f64
         } else {
             (if card.busy { 96. } else { 158. }) * m.scale_factor()
@@ -381,11 +421,13 @@ pub fn reopen(
             tauri::PhysicalSize::new(width, height),
         ))
     });
-    card.restoring = restored.is_some();
-    card.last_width = restored.map(|(_, size)| size.width);
-    card.last_height = restored.map(|(_, size)| size.height);
+    if !draft {
+        card.restoring = restored.is_some();
+        card.last_width = restored.map(|(_, size)| size.width);
+        card.last_height = restored.map(|(_, size)| size.height);
+    }
     #[cfg(windows)]
-    let conversation = card.session.is_some() || card.busy;
+    let conversation = card.session.is_some() || card.busy || !card.model.is_empty();
     if let Some(existing) = state(app).register_card(&label, card) {
         return Ok(existing);
     }
@@ -512,7 +554,7 @@ pub fn snapshot(
         .min(card.pages.len().saturating_sub(1));
     Ok(
         json!({"title":card.title,"status":card.status,"busy":card.busy,"model":card.model,
-        "pinned":card.view.pinned,"listeningModel":s.listening_choice(),
+        "pinned":card.view.pinned,"listeningModel":s.listening_choice(),"draft":card.draft(),
         "elapsed":card.started.map(|t|t.elapsed().as_millis()),"stopping":card.stopping,
         "session":card.session,"connected":s.client.is_some(),"models":s.models,"count":card.pages.len(),"index":index,"scroll":card.view.scroll,"page":card.pages.get(index)}),
     )
@@ -624,6 +666,26 @@ async fn run(window: &Popup, op: &str, value: Value) -> Result<Value> {
     let app = window.app_handle();
     let _activity = crate::update::Activity::begin(app).context("Installing update")?;
     let label = window.label();
+    if matches!(op, "press" | "release" | "attachments") {
+        let mut s = state(app);
+        let card = s.cards.get_mut(label).context("Card closed")?;
+        ensure!(!card.model.is_empty(), "Expected voice conversation");
+        if op == "attachments" {
+            ensure!(
+                card.files.is_empty() || std::sync::Arc::strong_count(&card.files) == 1,
+                "Still sending attachments"
+            );
+            card.files = crate::client::uploads(value)?.into();
+        } else {
+            let input = if op == "press" {
+                Input::Button(label.into())
+            } else {
+                Input::ButtonEnd(label.into(), value.as_bool().unwrap_or(false))
+            };
+            app.state::<std::sync::mpsc::Sender<Input>>().send(input)?;
+        }
+        return Ok(Value::Null);
+    }
     if op == "resize" && label != "settings" {
         window.start_resize_dragging(serde_json::from_value(value)?)?;
         return Ok(Value::Null);

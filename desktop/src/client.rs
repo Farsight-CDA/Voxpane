@@ -8,6 +8,25 @@ use std::{io::Write, time::Duration};
 use tauri::Url;
 use zeroize::Zeroizing;
 
+#[derive(Deserialize, Serialize)]
+pub struct Upload {
+    name: String,
+    data: String,
+}
+
+pub fn uploads(value: Value) -> Result<Vec<Upload>> {
+    let files: Vec<Upload> = serde_json::from_value(value)?;
+    ensure!(files.len() <= 16, "Select up to 16 files");
+    let mut total = 0;
+    for file in &files {
+        ensure!(!file.name.is_empty(), "Missing file name");
+        ensure!(file.data.len().is_multiple_of(4), "Invalid file data");
+        total += file.data.trim_end_matches('=').len() * 3 / 4;
+        ensure!(total <= 16 * 1024 * 1024, "Attachments exceed 16 MiB");
+    }
+    Ok(files)
+}
+
 pub fn pairing_url(text: &str) -> Result<Url> {
     let url = Url::parse(text.trim()).context("Paste an OpenCode pairing link")?;
     ensure!(
@@ -280,7 +299,22 @@ impl Client {
         session: &str,
         wav: Vec<u8>,
         listener: Option<&str>,
+        files: &[Upload],
     ) -> Result<String> {
+        if !files.is_empty() {
+            // Older plugins cannot accept attachments. Never retry as audio-only.
+            let result = self
+                .rpc(
+                    "voice_send",
+                    json!({
+                        "sessionId":session, "wav":STANDARD.encode(wav),
+                        "listener":listener.unwrap_or_default(), "files":files,
+                    }),
+                )
+                .await
+                .context("Could not send attachments. Check the Voxpane plugin version.")?;
+            return Ok(field(&result, "messageId")?.into());
+        }
         let mut data = json!({"text":"[Voxpane]","delivery":"steer","files":[{"name":"question.wav","uri":format!("data:audio/wav;base64,{}",STANDARD.encode(wav))}]});
         if let Some(model) = listener {
             data["metadata"] = json!({"voxpaneListener":model});

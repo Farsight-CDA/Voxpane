@@ -229,6 +229,94 @@ test("reads and downloads require a published manifest", async () => {
   await expect(download(input)).rejects.toThrow("Snapshot not found")
 })
 
+test("input originals precede delivery, survive edits and never replace the workspace cache", async () => {
+  const workspace = await scratch()
+  const sessionId = "ses_upload"
+  const output = { sessionId, messageId: "msg_before" }
+  await writeFile(join(workspace.directory, "answer"), "previous")
+  await createSnapshot(output, workspace.directory)
+  let prompt
+  const { handlers, hooks, dispose } = await location({}, {
+    get: async () => ({ ...voiceInfo(sessionId), location: workspace }),
+    prompt: async ({ sessionID, id, files, text, metadata }) => {
+      expect(files).toEqual([{ name: "question.wav", uri: "data:audio/wav;base64,YQ==" }])
+      expect(await readdir(workspace.directory)).toEqual(["answer", "attachments"])
+      expect((await resource({ sessionId, messageId: id, path: "attachments/a_b.txt" })).data).toBe("Yg==")
+      prompt = { sessionID, messageID: id, prompt: { files, text }, metadata }
+      await hooks.prompt(prompt)
+      return { id }
+    },
+  }, { list: async () => ({ data: [audio] }) }, workspace.directory)
+  try {
+    const { messageId } = await handlers.voice_send({
+      sessionId, listener: "test/fast", wav: "YQ==",
+      files: [{ name: "../a b.txt", data: "Yg==" }, { name: "a_b.txt", data: "Yw==" }],
+    }, context)
+    const input = { sessionId, messageId }
+    const original = await manifest(input)
+    expect(Object.keys(original.files)).toEqual(["question.wav", "attachments/a_b.txt", "attachments/a_b-2.txt"])
+    expect(await manifest({ sessionId, messageId: "latest" })).toEqual(await manifest(output))
+    expect(prompt.prompt.text).toContain("attachments/a_b-2.txt")
+    const event = { sessionID: sessionId, tools: {}, messages: [{ role: "user", metadata: prompt.metadata }] }
+    await hooks.context(event)
+    expect(event.messages[0].content[0].text).toBe(prompt.prompt.text)
+    await writeFile(join(workspace.directory, "attachments/a_b.txt"), "edited")
+    const after = { sessionId, messageId: "msg_after" }
+    await createSnapshot(after, workspace.directory)
+    const { files } = await manifest(after)
+    expect(files["question.wav"]).toBeUndefined()
+    expect(files["attachments/a_b-2.txt"].hash).toBe(original.files["attachments/a_b-2.txt"].hash)
+    expect((await resource({ ...input, path: "attachments/a_b.txt" })).data).toBe("Yg==")
+    await hooks.prompt({ sessionID: sessionId, messageID: "msg_wav",
+      prompt: { text: "[Voxpane]", files: prompt.prompt.files } })
+    expect(Object.keys((await manifest({ sessionId, messageId: "msg_wav" })).files)).toEqual(["question.wav"])
+  } finally { dispose() }
+})
+
+test("inputs and answers serialize by session only, including after a rejected write", async () => {
+  const workspace = await scratch()
+  const other = await scratch()
+  const sessionId = "ses_lock"
+  const entered = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const { handlers, dispose } = await location({}, {
+    get: async () => ({ ...voiceInfo(sessionId), location: workspace }),
+    prompt: async () => { entered.resolve(); await release.promise; throw Error("Rejected") },
+  })
+  const sending = handlers.voice_send({ sessionId, listener: "", wav: "YQ==", files: [{ name: "f", data: "" }] }, context)
+  try {
+    await entered.promise
+    const after = { sessionId, messageId: "msg_next" }
+    const pending = createSnapshot(after, workspace.directory)
+    await writeFile(join(other.directory, "f"), "a")
+    await createSnapshot({ sessionId: "ses_other", messageId: "msg_other" }, other.directory)
+    await expect(manifest(after)).rejects.toThrow()
+    await expect(collect(true)).rejects.toThrow("writer")
+    release.resolve()
+    await expect(sending).rejects.toThrow("Rejected")
+    await pending
+    expect((await manifest(after)).files["attachments/f"].size).toBe(0)
+  } finally { release.resolve(); dispose() }
+})
+
+test("uploads refuse linked folders and malformed data before delivery", async () => {
+  const workspace = await scratch()
+  const sessionId = "ses_invalid"
+  const prompt = mock()
+  const { handlers, dispose } = await location({}, {
+    get: async () => ({ ...voiceInfo(sessionId), location: workspace }), prompt,
+  })
+  const send = data => handlers.voice_send({ sessionId, listener: "", wav: "YQ==", files: [{ name: "f", data }] }, context)
+  try {
+    await expect(send("bad")).rejects.toThrow("Invalid upload")
+    const other = await scratch()
+    await symlink(other.directory, join(workspace.directory, "attachments"))
+    await expect(send("YQ==")).rejects.toThrow()
+    expect(await readdir(other.directory)).toEqual([])
+    expect(prompt).not.toHaveBeenCalled()
+  } finally { dispose() }
+})
+
 test("idle publishes immutable voice artifacts and confines reads to the requested tree", async () => {
   const sessionId = "ses_test"
   const { directory: workspace } = await scratch()

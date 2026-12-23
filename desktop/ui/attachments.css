@@ -1,0 +1,23 @@
+header #talk { position: relative; border-radius: 50%; width: 34px; height: 34px; padding: 4px;
+  background: #a4eff0; color: #07252d; touch-action: none }
+header #talk svg { height: 100%; pointer-events: none }
+header #talk.live { background: #ff8585 }
+.draft header { height: 100%; margin: 0; padding: 0; justify-content: center; border: 0 }
+.draft header > :not(#talk), .draft .resize-edge { display: none }
+.draft #talk { width: 62px; height: 62px; padding: 12px }
+#talk span:not(:empty) { position: absolute; top: -3px; right: -4px; background: #fff; color: #162035;
+  font: bold 12px/19px system-ui; border-radius: 12px; min-width: 19px; padding-inline: 3px; pointer-events: none }
+#attachments { width: min(100%, 440px); max-width: 100%; max-height: min(260px, 100dvh);
+  margin: auto auto 0; border: 1px solid #42495b; border-radius: 16px 16px 0 0;
+  padding: 12px 16px max(14px, env(safe-area-inset-bottom)); color: #eef1f7; background: #191c23 }
+#attachments[open] { display: flex; flex-direction: column; gap: 6px }
+#attachments::backdrop { background: #03060b80 }
+#attachments div, #attachments li { display: flex; min-width: 0; align-items: center;
+  justify-content: space-between; gap: 8px; overflow-wrap: anywhere }
+#attachments ul { padding: 0; margin: 0; overflow-y: auto }
+#attachments small { color: #bcc7d6 }
+#attachments span { color: #ffb1b1 }
+#attachments span:empty, #attachments ul:empty { display: none }
+#attachments button { background: transparent; border: none; flex: none; color: #a4eff0 }
+#attachments li button { font-size: 20px; padding: 4px 12px }
+#attachments > button { border-radius: 10px; background: #25393f; padding: 10px }

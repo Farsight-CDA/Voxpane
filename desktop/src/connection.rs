@@ -199,6 +199,10 @@ impl Switch {
     fn begin(app: &AppHandle) -> Result<Self> {
         let mut s = state(app);
         ensure!(
+            s.cards.values().all(|c| c.files.is_empty()),
+            "Send or remove attachments before switching"
+        );
+        ensure!(
             s.activities == 1 && !s.recording && !s.cards.values().any(|c| c.busy),
             "Finish active recordings and requests before switching"
         );
