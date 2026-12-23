@@ -278,7 +278,7 @@ function installResizeEdges() {
 const panel = $("sessionPicker")
 const talk = $("talk")
 const attach = $("attach")
-const sheet = attachments(attach, files => action("attachments", files), () => {
+const sheet = attachments(attach, { clipboard: () => action("clipboard") }, files => action("attachments", files), () => {
   // Give the shell a frame to paint the preview before hiding the native view.
   if (sheet.dialog.open) {
     requestAnimationFrame(() => requestAnimationFrame(() => {

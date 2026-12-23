@@ -12,7 +12,19 @@ header #talk.live { background: #ff8585 }
   background: #202632; color: #f3f6fc; border: 1px solid #ffffff24;
   box-shadow: 0 14px 40px #0005; border-radius: 16px; text-align: left;
 }
-#attachments[open] { display: flex; flex-direction: column; gap: 16px }
+#attachments[open] { display: flex; flex-direction: column; gap: 12px }
+#attachments.sheet {
+  margin: auto auto 0; width: min(100%, 640px); max-width: 100%; max-height: 75dvh;
+  padding: 0 17px max(24px, env(safe-area-inset-bottom)); border-width: 1px 0 0;
+  border-radius: 24px 24px 0 0; box-shadow: 0 -15px 40px #0004;
+}
+#attachments.sheet .attachment-heading {
+  position: relative; padding-top: 21px; touch-action: none; user-select: none;
+}
+#attachments.sheet .attachment-heading::before {
+  content: ""; position: absolute; top: 10px; left: 50%; transform: translateX(-50%);
+  width: 35px; height: 4px; background: #637084; border-radius: 8px;
+}
 #attachments::backdrop { background: #10162247 }
 body:has(> #attachments[open]) > :is(header, #status, footer, main, #answer-preview) {
   filter: blur(2px) grayscale(40%);
@@ -21,27 +33,51 @@ body:has(> #attachments[open]) > :is(header, #status, footer, main, #answer-prev
 #attachments .attachment-heading, #attachments li, #attachments button {
   display: flex; align-items: center; gap: 10px;
 }
-#attachments .attachment-heading { justify-content: space-between }
-#attachments h2 { font-size: 17px; line-height: 1.4; font-weight: 600; margin: 0 0 3px }
-#attachments small { color: #afbdd0; font-size: 12px; white-space: nowrap }
-#attachments ul { padding: 0; margin: 0; overflow-y: auto; min-height: 48px; scrollbar-width: thin }
-#attachments li { padding: 4px 0; min-height: 46px; border-top: 1px solid #ffffff14 }
-#attachments li span { flex: 1; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+#attachments .attachment-heading { justify-content: space-between; flex: none }
+#attachments h2 { font-size: 17px; line-height: 1.4; font-weight: 600; margin: 0 }
+#attachments small { display: block; color: #a0aec2; font-size: 12px; margin-top: 3px }
+#attachments small:empty { display: none }
+#attachments progress { flex: none; width: 100%; height: 3px; border: 0; appearance: none;
+  border-radius: 5px; background: #ffffff10; overflow: hidden }
+#attachments progress::-webkit-progress-bar { background: transparent }
+#attachments progress::-webkit-progress-value { background: #a4eff0 }
+#attachments progress::-moz-progress-bar { background: #a4eff0 }
+#attachments ul { padding: 0; margin: 0; overflow-y: auto; min-height: 56px; scrollbar-width: thin; overscroll-behavior: contain }
+#attachments li { padding: 6px 0; min-height: 56px }
+#attachments li + li { border-top: 1px solid #ffffff0d }
+#attachments li div:nth-child(2) { flex: 1; min-width: 0 }
+#attachments li span { display: block; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+#attachments .thumbnail { display: grid; place-items: center; position: relative; overflow: hidden;
+  width: 41px; height: 41px; border-radius: 9px; background: #354251; color: #a4eff0 }
+#attachments .thumbnail img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover }
 #attachments [role=alert] { color: #ffb1b1; font-size: 13px; overflow-wrap: anywhere }
 #attachments [role=alert]:empty, #attachments ul:empty { display: none }
 #attachments button { border: none; flex: none; justify-content: center; padding: 0; border-radius: 10px }
-#attachments svg { width: 19px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round }
-#attachments .dismiss { width: 34px; min-height: 34px; color: #c1ccda; background: transparent }
+#attachments svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round }
+#attachments .dismiss { width: 34px; min-height: 34px; color: #c1ccda; background: transparent; border-radius: 50% }
+#attachments .attachment-heading .dismiss { background: radial-gradient(circle closest-side, #ffffff09 87%, transparent 90%) }
 #attachments .dismiss:hover { background: #ffffff10; color: white }
 #attachments li .dismiss:hover { color: #ffb1b1 }
-#attachments .choose { width: 100%; min-height: 42px; font-size: 14px; font-weight: 600;
-  gap: 6px; background: #a4eff0; color: #07252d }
-#attachments .choose:hover { background: #c1f7f8 }
+#attachments .sources { display: grid; flex: none; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 9px }
+#attachments .sources:has(> :last-child:is(:nth-child(2), :nth-child(4))) { grid-template-columns: repeat(2,minmax(0,1fr)) }
+#attachments .sources button { flex-direction: column; gap: 8px; min-height: 79px; background: #2c3442;
+  color: inherit; border: 1px solid #ffffff08; border-radius: 15px; font-size: 13px; font-weight: 500 }
+#attachments .sources svg { width: 24px; height: 24px; color: #a4eff0 }
+#attachments.sheet .sources button { min-height: 87px }
+#attachments.sheet .sources svg { width: 26px; height: 26px }
+#attachments .sources button:is(:hover, :active) { background: #384757 }
+#attachments button:disabled { opacity: .6 }
 @media (pointer: coarse) {
   #attachments .dismiss { width: 44px; min-height: 44px }
-  #attachments .choose { min-height: 48px }
+}
+@media (max-height: 420px) {
+  #attachments[open] { gap: 6px; padding-block: 8px }
+  #attachments.sheet { padding-top: 0; padding-bottom: max(8px, env(safe-area-inset-bottom)) }
+  #attachments .sources button, #attachments.sheet .sources button { min-height: 54px; gap: 3px }
 }
 @media (prefers-reduced-motion: no-preference) {
   #attachments[open] { animation: attachment-in 150ms ease-out }
-  @keyframes attachment-in { from { opacity: 0; transform: translateY(14px) } }
+  #attachments.sheet[open] { animation: sheet-in 200ms ease-out }
+  @keyframes attachment-in { from { opacity: 0; transform: scale(.96) } }
+  @keyframes sheet-in { from { transform: translateY(100%) } }
 }

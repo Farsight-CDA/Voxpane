@@ -79,6 +79,7 @@ type Actions = {
   press: []
   release: [send: boolean]
   attachments: [files: import("./attachments").Upload[]]
+  clipboard: []
   autostart: [enabled?: boolean]
   devices: []
   refresh: []
@@ -128,6 +129,7 @@ export function asset(index: number, path: string) {
 
 export function action<K extends keyof Actions>(op: K, ...args: Actions[K]) {
   type Result = K extends "answerPreview" ? string | null :
+    K extends "clipboard" ? import("./attachments").Upload :
     K extends "autostart" ? boolean : K extends "devices" ? string[] : void
   return window.__TAURI_INTERNALS__.invoke<Result>("action", { op, value: args[0] ?? null })
 }

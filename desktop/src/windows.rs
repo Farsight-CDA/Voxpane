@@ -622,6 +622,34 @@ pub async fn action(
     run(&window, &op, value).await.map_err(|e| format!("{e:#}"))
 }
 
+fn clipboard_attachment() -> Result<Value> {
+    let mut clipboard = arboard::Clipboard::new()?;
+    let (extension, bytes) = if let Ok(image) = clipboard.get_image() {
+        let mut bytes = Vec::new();
+        let mut encoder = png::Encoder::new(
+            &mut bytes,
+            image.width.try_into()?,
+            image.height.try_into()?,
+        );
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.write_header()?.write_image_data(&image.bytes)?;
+        ("png", bytes)
+    } else {
+        let text = clipboard.get_text().unwrap_or_default();
+        ensure!(!text.is_empty(), "Copy an image or text first.");
+        ("txt", text.into_bytes())
+    };
+    ensure!(
+        bytes.len() <= 64 * 1024 * 1024,
+        "Attachment exceeds 64 MiB."
+    );
+    Ok(json!({
+        "name": format!("clipboard-{}.{extension}", Uuid::new_v4().simple()),
+        "size": bytes.len(), "data": STANDARD.encode(bytes)
+    }))
+}
+
 async fn run(window: &Popup, op: &str, value: Value) -> Result<Value> {
     let app = window.app_handle();
     let _activity = crate::update::Activity::begin(app).context("Installing update")?;
@@ -640,6 +668,10 @@ async fn run(window: &Popup, op: &str, value: Value) -> Result<Value> {
             .send(Input::MouseHold(label.into(), done))?;
         ended.await.context("Microphone already in use")?;
         return Ok(Value::Null);
+    }
+    if op == "clipboard" {
+        ensure!(state(app).cards.contains_key(label), "Card closed");
+        return tokio::task::spawn_blocking(clipboard_attachment).await?;
     }
     if matches!(op, "press" | "release" | "attachments") {
         let mut s = state(app);

@@ -18,7 +18,58 @@ function encode(file: File): Promise<Upload> {
   })
 }
 
-export function attachments(trigger: HTMLButtonElement, change?: (files: Upload[]) => Promise<void>, layout?: () => void) {
+type Sources = {
+  clipboard: () => Promise<Upload>
+  camera?: () => Promise<Upload | null>
+  sheetVisible?: (visible: boolean) => void
+}
+
+function thumbnail(file: Upload) {
+  const icon = document.createElement("div")
+  icon.className = "thumbnail"
+  icon.setAttribute("aria-hidden", "true")
+  icon.innerHTML = `<svg viewBox="0 0 24 24"><path d="M5 3h10l4 4v14H5Z M14 3v5h5M8 12h8M8 16h6"/></svg>`
+  const ext = /\.(jpe?g|png|gif|webp|avif)$/i.exec(file.name)?.[1]?.toLowerCase()
+  if (ext) {
+    const image = new Image()
+    image.alt = ""
+    image.loading = "lazy"
+    image.decoding = "async"
+    image.onerror = () => image.remove()
+    image.src = `data:image/${ext === "jpg" ? "jpeg" : ext};base64,${file.data}`
+    icon.append(image)
+  }
+  return icon
+}
+
+function enableSwipe(dialog: HTMLDialogElement, close: HTMLButtonElement) {
+  const heading = dialog.querySelector<HTMLElement>(".attachment-heading")!
+  let start = 0
+  let distance = 0
+  function reset() {
+    dialog.style.removeProperty("transform")
+    distance = 0
+  }
+  heading.onpointerdown = e => {
+    if (!e.isPrimary || e.button !== 0 || close.disabled || close.contains(e.target as Node)) return
+    heading.setPointerCapture(e.pointerId)
+    start = e.clientY
+  }
+  heading.onpointermove = e => {
+    if (!heading.hasPointerCapture(e.pointerId)) return
+    distance = Math.max(0, e.clientY - start)
+    dialog.style.transform = `translateY(${distance}px)`
+  }
+  heading.onpointerup = e => {
+    if (!heading.hasPointerCapture(e.pointerId)) return
+    if (distance > Math.min(90, dialog.offsetHeight / 3)) close.click()
+    reset()
+  }
+  heading.onlostpointercapture = reset
+  dialog.addEventListener("close", reset)
+}
+
+export function attachments(trigger: HTMLButtonElement, sources: Sources, change?: (files: Upload[]) => Promise<void>, layout?: () => void) {
   trigger.setAttribute("aria-haspopup", "dialog")
   trigger.setAttribute("aria-controls", "attachments")
   const badge = document.createElement("span")
@@ -27,6 +78,7 @@ export function attachments(trigger: HTMLButtonElement, change?: (files: Upload[
   trigger.append(badge)
   const dialog = document.createElement("dialog")
   dialog.id = "attachments"
+  dialog.classList.toggle("sheet", !!sources.sheetVisible)
   dialog.setAttribute("aria-labelledby", "attachments-title")
   dialog.innerHTML = `<div class="attachment-heading">
     <div><h2 id="attachments-title">Attachments</h2><small></small></div>
@@ -34,16 +86,32 @@ export function attachments(trigger: HTMLButtonElement, change?: (files: Upload[
       <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg>
     </button>
   </div>
+  <progress max="${attachmentMiB * 1024 * 1024}" value="0" aria-label="Attachment size"></progress>
   <ul></ul><span role="alert"></span><input type="file" multiple hidden>
-  <button class="choose" autofocus>
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
-    Choose files
-  </button>`
+  <div class="sources">
+    ${sources.camera ? `<button class="camera">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h3l2-3h6l2 3h3a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2Z"/><circle cx="12" cy="13" r="4"/></svg>
+      Camera
+    </button>` : ""}
+    <button class="choose" autofocus>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 6a2 2 0 0 1 2-2h6l3 3h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2ZM2 10h20"/></svg>
+      Files
+    </button>
+    <button class="clipboard">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5H5v16h14V5h-4M9 3h6v4H9Z"/></svg>
+      Paste
+    </button>
+  </div>`
   document.body.append(dialog)
   const input = dialog.querySelector("input")!
-  const [done, choose] = dialog.querySelectorAll("button")
+  const buttons = dialog.querySelectorAll("button")
+  const done = dialog.querySelector<HTMLButtonElement>(".dismiss")!
+  const choose = dialog.querySelector<HTMLButtonElement>(".choose")!
+  if (sources.sheetVisible) enableSwipe(dialog, done)
   const error = dialog.querySelector("[role=alert]")!
   const summary = dialog.querySelector("small")!
+  const progress = dialog.querySelector("progress")!
+  const previews = new WeakMap<Upload, HTMLElement>()
   const list = dialog.querySelector("ul")!
   let files: Upload[] = []
   let lastTap = -Infinity
@@ -53,7 +121,9 @@ export function attachments(trigger: HTMLButtonElement, change?: (files: Upload[
     const total = files.reduce((sum, file) => sum + file.size, 0)
     summary.textContent = files.length
       ? `${files.length} of 16 files · ${bytes(total)} of ${attachmentMiB} MiB`
-      : `Up to 16 files · ${attachmentMiB} MiB total`
+      : ""
+    progress.value = total
+    progress.hidden = !files.length
     list.replaceChildren(...files.map((file, index) => {
       const row = document.createElement("li")
       const remove = document.createElement("button")
@@ -66,22 +136,49 @@ export function attachments(trigger: HTMLButtonElement, change?: (files: Upload[
       remove.className = "dismiss"
       remove.append(done.querySelector("svg")!.cloneNode(true))
       remove.onclick = () => update(files.filter((_, i) => i !== index))
-      row.append(name, size, remove)
+      const details = document.createElement("div")
+      details.append(name, size)
+      const preview = previews.get(file) ?? thumbnail(file)
+      previews.set(file, preview)
+      row.append(preview, details, remove)
       return row
     }))
   }
-  async function update(next: Upload[], added: File[] = []) {
-    done.disabled = choose.disabled = list.inert = true
+  async function update(next: Upload[], added: File[] = [], read?: () => Promise<Upload | null>) {
+    if (done.disabled) return
+    buttons.forEach(button => button.disabled = true)
+    list.inert = true
     error.textContent = ""
     try {
-      if (next.length + added.length > 16 || [...next, ...added].reduce((n, file) => n + file.size, 0) > attachmentMiB * 1024 * 1024)
+      const current = files
+      if (next.length + added.length + Number(!!read) > 16)
+        throw Error("Select up to 16 files.")
+      if (read) {
+        const upload = await read()
+        if (!upload?.name) return
+        next = [...next, upload]
+      }
+      if ([...next, ...added].reduce((n, file) => n + file.size, 0) > attachmentMiB * 1024 * 1024)
         throw Error(`Select up to 16 files totaling at most ${attachmentMiB} MiB.`)
       const result = [...next, ...await Promise.all(added.map(encode))]
-      if (next !== files && added.length) return
+      if (current !== files) return
       await change?.(result)
-      render(result)
+      if (current === files) render(result)
     } catch (e) { error.textContent = String(e) }
-    finally { done.disabled = choose.disabled = list.inert = false }
+    finally {
+      buttons.forEach(button => button.disabled = false)
+      list.inert = false
+    }
+  }
+  const camera = dialog.querySelector<HTMLButtonElement>(".camera")
+  if (camera) camera.onclick = () => update(files, [], sources.camera)
+  const paste = dialog.querySelector<HTMLButtonElement>(".clipboard")!
+  paste.onclick = () => update(files, [], sources.clipboard)
+  dialog.onkeydown = e => {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "v") {
+      e.preventDefault()
+      if (!e.repeat) paste.click()
+    }
   }
   let picking = false
   choose.onclick = () => {
@@ -112,17 +209,22 @@ export function attachments(trigger: HTMLButtonElement, change?: (files: Upload[
     if (dialog.open && !picking && !done.disabled) dialog.close()
   })
   dialog.oncancel = e => { if (done.disabled) e.preventDefault() }
-  dialog.onclose = () => layout?.()
+  dialog.onclose = () => {
+    sources.sheetVisible?.(false)
+    layout?.()
+  }
   function open() {
     picking = false
     error.textContent = ""
     render(files)
     dialog.showModal()
+    sources.sheetVisible?.(true)
     layout?.()
   }
   return {
     dialog,
     open,
+    close: () => done.click(),
     get files() { return files },
     clear() { render([]); lastTap = -Infinity },
     tap(time: number) {

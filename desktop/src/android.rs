@@ -468,7 +468,7 @@ async fn voice(
     // Local gestures and system navigation must not wait on a network request.
     if matches!(
         op.as_str(),
-        "start" | "cancel" | "settingsVisible" | "saveDock"
+        "start" | "cancel" | "settingsVisible" | "saveDock" | "camera" | "clipboard"
     ) {
         return native
             .run_mobile_plugin_async::<Value>(op, input)

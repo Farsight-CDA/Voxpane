@@ -26,6 +26,7 @@ try {
           return document.createElement("canvas").toDataURL().split(",")[1]
         }
         if (op !== "layout") window.calls.push({ op, value })
+        if (op === "clipboard") return { name: "clipboard.txt", data: "YWJj", size: 3 }
         if (op === "mouseHold") return new Promise(resolve => { window.finishHold = resolve })
       },
     }
@@ -54,6 +55,17 @@ try {
   await dialog.evaluate(d => Promise.all(d.getAnimations().map(a => a.finished)))
   const rect = await dialog.boundingBox()
   assert.ok(Math.abs(rect.y + rect.height / 2 - 160) <= 1)
+  assert.equal(await dialog.locator(".camera").count(), 0)
+  assert.deepEqual(await dialog.locator(".sources button").allInnerTexts(), ["Files", "Paste"])
+  assert.equal(await dialog.locator("progress").isVisible(), false)
+  await page.keyboard.press("Control+v")
+  await page.getByText("clipboard.txt").waitFor()
+  assert.equal(await dialog.locator("progress").evaluate(p => p.value), 3)
+  assert.equal(await dialog.locator(".thumbnail svg").count(), 1)
+  assert.deepEqual(await page.evaluate(() => calls.at(-1)), {
+    op: "attachments", value: [{ name: "clipboard.txt", data: "YWJj", size: 3 }],
+  })
+  await page.getByRole("button", { name: "Remove clipboard.txt" }).click()
   const chooser = page.waitForEvent("filechooser")
   await page.click("#attachments .choose")
   await page.evaluate(() => window.dispatchEvent(new Event("blur")))

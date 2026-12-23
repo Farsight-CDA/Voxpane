@@ -3,7 +3,10 @@ package de.farsightcda.voxpane
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ClipboardManager
 import android.content.Intent
+import android.provider.MediaStore
+import androidx.core.content.FileProvider
 import android.net.Uri
 import android.webkit.MimeTypeMap
 import android.webkit.WebView
@@ -28,6 +31,8 @@ import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.InputStream
 import kotlin.concurrent.thread
 
 @TauriPlugin(permissions = [Permission(alias = "mic", strings = [Manifest.permission.RECORD_AUDIO])])
@@ -71,6 +76,96 @@ class VoicePlugin(private val host: Activity) : Plugin(host) {
                 invoke.reject("No browser available.")
             }
         }
+    }
+
+    private var photo: File? = null
+
+    @Command
+    fun camera(invoke: Invoke) {
+        host.runOnUiThread {
+            if (photo != null) {
+                invoke.reject("Camera already open.")
+                return@runOnUiThread
+            }
+            try {
+                val file = File.createTempFile("photo-", ".jpg", host.cacheDir)
+                photo = file
+                val uri = FileProvider.getUriForFile(host, "${host.packageName}.fileprovider", file)
+                val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE)
+                    .putExtra(MediaStore.EXTRA_OUTPUT, uri)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                startActivityForResult(invoke, intent, "captured")
+            } catch (_: Exception) {
+                photo?.delete()
+                photo = null
+                invoke.reject("Could not open the camera.")
+            }
+        }
+    }
+
+    @ActivityCallback
+    fun captured(invoke: Invoke, result: ActivityResult) {
+        val file = photo
+        photo = null
+        if (result.resultCode != Activity.RESULT_OK || file == null) {
+            file?.delete()
+            invoke.resolve(JSObject())
+            return
+        }
+        thread {
+            try {
+                attach(invoke, file.name, file.inputStream())
+            } catch (_: Exception) {
+                invoke.reject("Could not read the photo.")
+            } finally {
+                file.delete()
+            }
+        }
+    }
+
+    @Command
+    fun clipboard(invoke: Invoke) {
+        thread {
+            try {
+                val clip = host.getSystemService(ClipboardManager::class.java)?.primaryClip
+                val item = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)
+                val uri = item?.uri
+                val name = "clipboard-${System.currentTimeMillis()}"
+                val text = item?.text?.toString()
+                if (uri?.scheme == "content") {
+                    val resolver = host.contentResolver
+                    val mime = resolver.getType(uri)
+                    if (mime != null && mime.startsWith("image/")) {
+                        val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mime) ?: "img"
+                        attach(invoke, "$name.$ext", checkNotNull(resolver.openInputStream(uri)))
+                        return@thread
+                    }
+                }
+                if (!text.isNullOrEmpty()) attach(invoke, "$name.txt", text.byteInputStream())
+                else invoke.reject("Copy an image or text first.")
+            } catch (_: Exception) {
+                invoke.reject("Could not read the clipboard.")
+            }
+        }
+    }
+
+    private fun attach(invoke: Invoke, name: String, input: InputStream) {
+        val output = ByteArrayOutputStream()
+        input.use {
+            val buffer = ByteArray(8192)
+            while (true) {
+                val count = it.read(buffer)
+                if (count < 0) break
+                if (output.size() + count > 64 * 1024 * 1024) {
+                    invoke.reject("Attachment exceeds 64 MiB.")
+                    return
+                }
+                output.write(buffer, 0, count)
+            }
+        }
+        check(output.size() > 0)
+        invoke.resolve(JSObject().put("name", name).put("size", output.size())
+            .put("data", Base64.encodeToString(output.toByteArray(), Base64.NO_WRAP)))
     }
 
     @Command

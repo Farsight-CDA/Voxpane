@@ -40,6 +40,8 @@ try {
     window.__TAURI_INTERNALS__ = {
       async invoke(_, { op, input }) {
         window.calls.push(op)
+        if (op === "camera") return window.photo ?? {}
+        if (op === "clipboard") return { name: "clipboard.png", data: "YWJj", size: 3 }
         if (op === "settingsVisible") window.settingsBackEnabled = input.visible
         if (op === "profiles") return { profiles: window.profiles }
         if (op === "protect") {
@@ -149,6 +151,46 @@ try {
   await page.dblclick("#talk")
   await page.locator("#attachments").waitFor()
   assert.equal(await page.evaluate(() => calls.includes("send")), false)
+  assert.equal(await page.evaluate(() => calls.includes("clipboard")), false)
+  const sheet = page.locator("#attachments")
+  await sheet.evaluate(d => Promise.all(d.getAnimations().map(a => a.finished)))
+  assert.equal(await sheet.evaluate(d => d.getBoundingClientRect().bottom), 915)
+  assert.equal(await sheet.locator("small").isVisible(), false)
+  assert.deepEqual(await sheet.locator(".sources button").allInnerTexts(), ["Camera", "Files", "Paste"])
+  const buttonsY = (await sheet.locator(".camera").boundingBox()).y
+  await page.tap("#attachments .camera")
+  assert.equal(await page.locator("#attachments li").count(), 0)
+  await page.evaluate(() => {
+    const data = document.createElement("canvas").toDataURL("image/jpeg").split(",")[1]
+    window.photo = { name: "photo.jpg", data, size: atob(data).length }
+  })
+  await page.tap("#attachments .camera")
+  await sheet.locator(".thumbnail img").evaluate(img => img.decode())
+  assert.equal(await sheet.locator("progress").evaluate(p => p.value), await page.evaluate(() => window.photo.size))
+  assert.equal((await sheet.locator(".camera").boundingBox()).y, buttonsY)
+  const heading = await sheet.locator("h2").boundingBox()
+  await page.mouse.move(heading.x + 5, heading.y + 5)
+  await page.mouse.down()
+  await page.mouse.move(heading.x + 5, heading.y + 115, { steps: 5 })
+  await page.mouse.up()
+  await sheet.waitFor({ state: "hidden" })
+  await page.dblclick("#talk")
+  await sheet.evaluate(d => Promise.all(d.getAnimations().map(a => a.finished)))
+  await page.tap("#attachments .clipboard")
+  await page.getByText("clipboard.png").waitFor()
+  assert.equal(await page.locator("#attachments li").count(), 2)
+  await page.getByRole("button", { name: "Remove photo.jpg" }).tap()
+  await page.getByRole("button", { name: "Remove clipboard.png" }).tap()
+  await page.setInputFiles("#attachments input", Array.from({ length: 16 }, (_, i) =>
+    ({ name: `item-${i}.txt`, mimeType: "text/plain", buffer: Buffer.from("x") })))
+  await sheet.locator("li").nth(15).waitFor({ state: "attached" })
+  assert.ok(await sheet.evaluate(d => d.offsetHeight <= Math.ceil(innerHeight * .75) && d.scrollHeight === d.clientHeight))
+  assert.ok(await sheet.locator("ul").evaluate(l => l.scrollHeight > l.clientHeight))
+  assert.equal((await sheet.locator(".camera").boundingBox()).y, buttonsY)
+  await page.evaluate(() => window.dispatchEvent(new Event("settings-back")))
+  await sheet.waitFor({ state: "hidden" })
+  await page.dblclick("#talk")
+  for (let i = 0; i < 16; i++) await sheet.locator("li button").first().click()
   await page.locator("#attachments input").evaluate(input => {
     const selection = new DataTransfer()
     selection.items.add(new File([new Uint8Array(64 * 1024 * 1024)], "full.bin"))
@@ -157,6 +199,8 @@ try {
   })
   const removeFull = page.getByRole("button", { name: "Remove full.bin" })
   await removeFull.waitFor()
+  await page.tap("#attachments .clipboard")
+  assert.match(await page.locator("#attachments [role=alert]").textContent(), /64 MiB/)
   await page.setInputFiles("#attachments input", { name: "extra", mimeType: "text/plain", buffer: Buffer.from("x") })
   assert.match(await page.locator("#attachments [role=alert]").textContent(), /64 MiB/)
   await removeFull.click()

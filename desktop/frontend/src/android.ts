@@ -14,7 +14,11 @@ const menu = el("menu") as HTMLDialogElement
 let current = ""
 const frame = document.querySelector("iframe")!
 const talk = button("talk")
-const sheet = attachments(talk)
+const sheet = attachments(talk, {
+  camera: () => invoke("camera"),
+  clipboard: () => invoke("clipboard"),
+  sheetVisible: registerBack,
+})
 const tapDuration = 180
 talk.onclick = e => { if (e.detail === 0) sheet.open() }
 const retry = button("retry")
@@ -534,6 +538,7 @@ function closeSettings() {
 }
 button("done").onclick = closeSettings
 window.addEventListener("settings-back", () => {
+  if (sheet.dialog.open) return sheet.close()
   const remove = el("removeProfile") as HTMLDialogElement
   if (remove.open) remove.close()
   else if (editor.open) void updateProfile(true)
