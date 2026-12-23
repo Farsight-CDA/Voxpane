@@ -241,7 +241,7 @@ test("input originals precede delivery, survive edits and never replace the work
     get: async () => ({ ...voiceInfo(sessionId), location: workspace }),
     prompt: async ({ sessionID, id, files, text, metadata }) => {
       expect(files).toEqual([{ name: "question.wav", uri: "data:audio/wav;base64,YQ==" }])
-      expect(await readdir(workspace.directory)).toEqual(["answer", "attachments"])
+      expect((await readdir(workspace.directory)).sort()).toEqual(["answer", "attachments"])
       expect((await resource({ sessionId, messageId: id, path: "attachments/a_b.txt" })).data).toBe("Yg==")
       prompt = { sessionID, messageID: id, prompt: { files, text }, metadata }
       await hooks.prompt(prompt)
