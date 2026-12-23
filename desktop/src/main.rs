@@ -49,9 +49,14 @@ struct Preferences {
     tap: bool,
     forward: u8,
     delay: u64,
+    #[serde(default = "default_modifier_delay")]
+    modifier_delay: u64,
     sounds: bool,
     #[serde(default)]
     always_on_top: bool,
+}
+fn default_modifier_delay() -> u64 {
+    220
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -62,6 +67,7 @@ impl Default for Preferences {
             tap: false,
             forward: 0,
             delay: 220,
+            modifier_delay: default_modifier_delay(),
             sounds: true,
             always_on_top: false,
         }

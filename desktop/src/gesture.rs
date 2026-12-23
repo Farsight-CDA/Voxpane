@@ -29,6 +29,11 @@ pub struct Gesture {
 }
 
 impl Gesture {
+    // The modifier's delay already filters out taps before recording starts.
+    pub fn modifier_started(&mut self) {
+        self.tap_until = 0;
+    }
+
     pub fn down(&mut self, now: u64, immediate: bool, forward: u8, delay: u64) -> Action {
         if self.held() {
             return if matches!(self.press, Press::Passing) {
@@ -96,6 +101,16 @@ impl Gesture {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn short_modifier_delay_replaces_tap_threshold() {
+        let mut g = super::Gesture::default();
+        assert_eq!(g.down(10, true, 0, 220), super::Action::Start);
+        g.modifier_started();
+        assert_eq!(g.up(110, 500), super::Action::Finish);
+        assert_eq!(g.down(200, true, 0, 220), super::Action::Start);
+        assert_eq!(g.up(300, 500), super::Action::Cancel);
+    }
+
     use super::{Action::*, Gesture};
     #[test]
     fn double_click_and_follow_up() {

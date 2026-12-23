@@ -3,7 +3,7 @@ import { modelPicker } from "./modelPicker"
 import { answerDocument } from "./answer"
 import { settingsTabs } from "./tabs"
 
-function $(id: "delay" | "link" | "launch" | "alwaysOnTop" | "newName" | "profileName"): HTMLInputElement
+function $(id: "modifierDelay" | "delay" | "link" | "launch" | "alwaysOnTop" | "newName" | "profileName"): HTMLInputElement
 function $(id: "mic" | "activation" | "forward"): HTMLSelectElement
 function $(id: "stop" | "prev" | "next" | "pair" | "clear" | "pin" | "sessionModel"): HTMLButtonElement
 function $(id: string): HTMLElement
@@ -44,8 +44,13 @@ settingsTabs(tab => {
   if (picking) picked()
   if (tab.id === "modelTab") defaults.reveal()
 })
+const modifier = /^(Alt|Control|Shift)(Left|Right)$/
+let pendingKey = ""
 function gestures() {
-  const available = isWindows && /^(Middle|Mouse[45]|F(?:[1-9]|1\d|2[0-4]))$/.test(prefs.shortcut)
+  const reserved = isWindows && modifier.test(prefs.shortcut)
+  $("modifierWarning").hidden = !reserved
+  if (reserved) $("activation").value = "hold"
+  const available = isWindows && /^(ContextMenu|Middle|Mouse[45]|F(?:[1-9]|1\d|2[0-4]))$/.test(prefs.shortcut)
   $("gestures").hidden = !isWindows
   $("activation").disabled = !available
   $("forward").disabled = !available || $("activation").value !== "tap"
@@ -223,6 +228,7 @@ function configure(s: Settings, opened = false) {
       $("forward").append(new Option(`Send F${i} to another app`, String(i + 111)))
     $("forward").value = String(s.settings.forward)
     $("delay").value = String(s.settings.delay)
+    $("modifierDelay").value = String(s.settings.modifier_delay)
     $("activation").value = s.settings.tap ? "tap" : "hold"
     gestures()
     action("autostart").then((enabled) => {
@@ -495,8 +501,18 @@ document.querySelector("header")!.onmousedown = (e) => {
 $("prev").onclick = () => refresh(current - 1)
 $("next").onclick = () => refresh(current + 1)
 $("stop").onclick = () => action("stop")
+$("modifierDelay").onchange = () => {
+  const field = $("modifierDelay")
+  if (!field.reportValidity()) {
+    field.value = String(prefs.modifier_delay)
+    return
+  }
+  prefs.modifier_delay = field.valueAsNumber
+  save()
+}
 for (const id of ["mic", "activation", "forward", "delay", "alwaysOnTop"]) $(id).onchange = () => save()
 function picked(value?: string) {
+  pendingKey = ""
   picking = false
   if (value !== undefined) {
     prefs.shortcut = value
@@ -509,7 +525,7 @@ $("clear").onclick = () => picked("")
 $("pick").onclick = () => {
   if (picking) return picked()
   picking = true
-  $("pick").textContent = isWindows ? "F1–F24 or mouse…" : "Press shortcut…"
+  $("pick").textContent = isWindows ? "Press key or mouse button…" : "Press shortcut…"
 }
 document.addEventListener(
   "mousedown",
@@ -548,15 +564,35 @@ function save() {
       $("forward").value = String(prefs.forward)
       $("mic").value = prefs.mic
       $("delay").value = String(prefs.delay)
+      $("modifierDelay").value = String(prefs.modifier_delay)
       gestures()
       configure(s)
       error(e)
     })
 }
+window.addEventListener("blur", () => { pendingKey = "" })
+document.addEventListener("contextmenu", (e) => {
+  if (isWindows && picking) e.preventDefault()
+})
+document.addEventListener("keyup", (e) => {
+  if (!picking || !pendingKey) return
+  if (e.code === pendingKey) {
+    e.preventDefault()
+    picked(pendingKey)
+  } else pendingKey = ""
+})
 document.addEventListener("keydown", (e) => {
   if (!picking) return keys(e)
   e.preventDefault()
   if (e.key === "Escape") return picked()
+  if (isWindows && !e.repeat) {
+    const active = Number(e.ctrlKey) + Number(e.shiftKey) + Number(e.altKey) + Number(e.metaKey)
+    pendingKey = ""
+    if ((modifier.test(e.code) && active <= 1) || (e.code === "ContextMenu" && !active)) {
+      pendingKey = e.code
+      return
+    }
+  }
   if (["Control", "Shift", "Alt", "Meta"].includes(e.key)) return
   const key = e.code.replace(/^Key|^Digit/, "")
   if (!/^F([1-9]|1\d|2[0-4])$/.test(key) && !e.ctrlKey && !e.metaKey && !e.altKey) return

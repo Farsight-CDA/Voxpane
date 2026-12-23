@@ -20,6 +20,7 @@ struct Binding {
     tap: bool,
     forward: u8,
     delay: u64,
+    modifier_delay: u64,
     tx: Sender<Input>,
     clock: Instant,
     gesture: Gesture,
@@ -27,6 +28,7 @@ struct Binding {
     mouse: HHOOK,
     timer: usize,
     modified: bool,
+    pending: Option<(u64, Option<String>)>,
     escape: bool,
 }
 
@@ -52,6 +54,13 @@ pub fn key(value: &str) -> Option<u32> {
         "Middle" => Some(4),
         "Mouse4" => Some(5),
         "Mouse5" => Some(6),
+        "ContextMenu" => Some(0x5D),
+        "ShiftLeft" => Some(0xA0),
+        "ShiftRight" => Some(0xA1),
+        "ControlLeft" => Some(0xA2),
+        "ControlRight" => Some(0xA3),
+        "AltLeft" => Some(0xA4),
+        "AltRight" => Some(0xA5),
         _ => value
             .strip_prefix('F')?
             .parse::<u32>()
@@ -62,10 +71,11 @@ pub fn key(value: &str) -> Option<u32> {
 }
 
 pub fn install(prefs: &Preferences, tx: Sender<Input>) -> Result<()> {
+    ensure!(prefs.modifier_delay <= 1000, "Recording delay must be 0–1000 ms");
     let Some(key) = key(&prefs.shortcut) else {
         ensure!(
             !prefs.tap && prefs.forward == 0,
-            "Click then hold requires a mouse button or F-key"
+            "Click then hold requires a mouse button, F-key, context menu key or modifier"
         );
         clear();
         return Ok(());
@@ -94,9 +104,10 @@ pub fn install(prefs: &Preferences, tx: Sender<Input>) -> Result<()> {
         clear();
         BINDING.set(Some(Binding {
             key,
-            tap: prefs.tap,
+            tap: prefs.tap && !(0xA0..=0xA5).contains(&key),
             forward: prefs.forward,
             delay: prefs.delay,
+            modifier_delay: prefs.modifier_delay,
             tx,
             clock: Instant::now(),
             gesture: Gesture::default(),
@@ -104,6 +115,7 @@ pub fn install(prefs: &Preferences, tx: Sender<Input>) -> Result<()> {
             mouse,
             timer: 0,
             modified: false,
+            pending: None,
             escape: false,
         }));
     }
@@ -127,6 +139,15 @@ fn forward(key: u8, down: bool) {
     unsafe { keybd_event(key, 0, if down { 0 } else { KEYEVENTF_KEYUP }, MARKER) }
 }
 impl Binding {
+    fn start_modifier(&mut self, target: Option<String>) {
+        if matches!(self.key, 0xA4 | 0xA5) {
+            // An unused VK prevents a held Alt from opening the menu.
+            forward(0xE8, true);
+            forward(0xE8, false);
+        }
+        self.gesture.modifier_started();
+        let _ = self.tx.send(Input::Native(target));
+    }
     fn stop_timer(&mut self) {
         if self.timer != 0 {
             unsafe {
@@ -137,6 +158,21 @@ impl Binding {
     }
     fn event(&mut self, key: u32, down: bool) -> bool {
         let now = self.clock.elapsed().as_millis() as u64;
+        // Let Windows see both edges of a modifier. A second key or mouse
+        // button during the initial hold belongs to the foreground app.
+        if self.pending.is_some() {
+            if key == self.key && down {
+                return false;
+            }
+            if down || key == self.key {
+                self.pending = None;
+                self.stop_timer();
+                self.gesture.cancel();
+                self.gesture.up(now, 0);
+                self.modified = down;
+                return false;
+            }
+        }
         let mut target = None;
         let action = if key == 27 {
             if self.escape {
@@ -159,9 +195,10 @@ impl Binding {
             return false;
         } else if down {
             if !self.gesture.held() {
-                if [16, 17, 18, 91, 92]
-                    .iter()
-                    .any(|&v| unsafe { GetAsyncKeyState(v) < 0 })
+                // Generic VK_MENU/CONTROL/SHIFT also include the bound side.
+                if (0xA0..=0xA5).chain([91, 92]).any(|v| {
+                    v != key && unsafe { GetAsyncKeyState(v as i32) < 0 }
+                })
                 {
                     self.modified = true;
                     self.gesture.disarm();
@@ -180,6 +217,13 @@ impl Binding {
         match action {
             Action::Pass => return false,
             Action::Forward(k, down) => forward(k, down),
+            Action::Start if (0xA0..=0xA5).contains(&key) => {
+                if self.modifier_delay == 0 {
+                    self.start_modifier(target);
+                } else {
+                    self.pending = Some((now + self.modifier_delay, target));
+                }
+            }
             Action::Start => {
                 let _ = self.tx.send(Input::Native(target));
             }
@@ -191,7 +235,7 @@ impl Binding {
             }
             Action::Suppress => {}
         }
-        true
+        !(0xA0..=0xA5).contains(&key)
     }
 }
 unsafe extern "system" fn tick(_: *mut std::ffi::c_void, _: u32, id: usize, _: u32) {
@@ -199,6 +243,7 @@ unsafe extern "system" fn tick(_: *mut std::ffi::c_void, _: u32, id: usize, _: u
         if let Some(b) = b.as_mut().filter(|b| b.timer == id) {
             let now = b.clock.elapsed().as_millis() as u64;
             if GetForegroundWindow().is_null() {
+                b.pending = None;
                 // A desktop switch can lose key-up. Discard rather than submit.
                 if b.gesture.cancel() == Action::Cancel {
                     let _ = b.tx.send(Input::Cancel);
@@ -208,6 +253,8 @@ unsafe extern "system" fn tick(_: *mut std::ffi::c_void, _: u32, id: usize, _: u
                 }
                 b.gesture.disarm();
                 b.stop_timer();
+            } else if let Some((_, target)) = b.pending.take_if(|(at, _)| now >= *at) {
+                b.start_modifier(target);
             } else if let Action::Forward(k, true) = b.gesture.tick(now) {
                 forward(k, true)
             }
@@ -217,11 +264,16 @@ unsafe extern "system" fn tick(_: *mut std::ffi::c_void, _: u32, id: usize, _: u
 unsafe extern "system" fn keyboard_proc(code: i32, msg: usize, data: isize) -> isize {
     if code >= 0 {
         let info = &*(data as *const KBDLLHOOKSTRUCT);
+        // Some input sources supply an unsided virtual key.
+        let extended = u32::from(info.flags & LLKHF_EXTENDED != 0);
+        let key = match info.vkCode {
+            16 => 0xA0 + u32::from(info.scanCode == 0x36),
+            17 => 0xA2 + extended,
+            18 => 0xA4 + extended,
+            vk => vk,
+        };
         if info.dwExtraInfo != MARKER
-            && handle(
-                info.vkCode,
-                matches!(msg as u32, WM_KEYDOWN | WM_SYSKEYDOWN),
-            )
+            && handle(key, matches!(msg as u32, WM_KEYDOWN | WM_SYSKEYDOWN))
         {
             return 1;
         }

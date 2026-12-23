@@ -97,6 +97,10 @@
   <p>Choose your microphone and how to start recording.</p>
   <label>Microphone<select id="mic"></select></label>
   <h3>Global shortcut</h3>
+  <section id="modifierWarning" hidden>
+    <label>Recording delay (ms)<input id="modifierDelay" type="number" min="0" max="1000" required /></label>
+    <p>Press another key during the delay to use a shortcut. Set to 0 to record immediately.</p>
+  </section>
   <div class="binding">
     <span>Shortcut</span><button id="pick">Set shortcut</button><button id="clear">Clear</button>
   </div>

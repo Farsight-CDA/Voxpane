@@ -5,6 +5,7 @@ export interface Preferences {
   tap: boolean
   forward: number
   delay: number
+  modifier_delay: number
   sounds: boolean
   always_on_top: boolean
 }
