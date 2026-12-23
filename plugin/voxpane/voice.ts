@@ -8,9 +8,9 @@ import { viewTitle } from "./response.ts"
 
 const marker = "[Voxpane]"
 const defaultTitle = "Voxpane voice question"
-export const maxCardBytes = 128 * 1024
+export const maxCardBytes = 1024 * 1024
 const htmlSupport = "Prefer Tailwind CSS v4 utilities for styling. Inline CSS, SVG and HTTP(S) links supported. No scripts."
-export const cardDesign = `${htmlSupport} Max ${maxCardBytes / 1024} KiB.`
+export const cardDesign = `${htmlSupport} Max ${maxCardBytes / (1024 * 1024)} MiB.`
 
 const instructions = `Use the following response format for ${marker} requests and their subsequent background results. Reply normally to other messages.
 Response = Actions* View? (nonempty).

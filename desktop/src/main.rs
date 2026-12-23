@@ -222,7 +222,7 @@ async fn listen(app: &AppHandle, api: &Client, client: &str) -> Result<()> {
                         let _activity=update::Activity::begin(app);
                         let title=data["title"].as_str().unwrap_or_default();
                         let html=data["html"].as_str().unwrap_or_default();
-                        let accepted=_activity.is_some() && response::title(title) && html.len()<=128*1024 && !html.contains('\0') && html.trim_start().starts_with('<')
+                        let accepted=_activity.is_some() && response::title(title) && html.len()<=response::MAX_CARD_BYTES && !html.contains('\0') && html.trim_start().starts_with('<')
                             && open(app,Card{title:title.into(),pages:vec![Page{html:html.into(),..Default::default()}],..Default::default()}).is_ok();
                         api.rpc("acknowledge",json!({"client":client,"request":data["request"],"accepted":accepted})).await?;
                     }

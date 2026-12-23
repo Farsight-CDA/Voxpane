@@ -3,6 +3,8 @@ use regex::Regex;
 use serde::Serialize;
 use std::{collections::HashMap, sync::LazyLock};
 
+pub const MAX_CARD_BYTES: usize = 1024 * 1024;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ViewSize {
@@ -55,7 +57,7 @@ fn parse_answer(input: &str, history: bool) -> Result<Answer> {
         LazyLock::new(|| Regex::new(r#"^\s+([a-zA-Z]+)\s*=\s*(?:"([^"<]*)"|'([^'<]*)')"#).unwrap());
     let mut text = input.trim();
     ensure!(
-        !text.is_empty() && !text.contains('\0') && text.len() <= 128 * 1024,
+        !text.is_empty() && !text.contains('\0') && text.len() <= MAX_CARD_BYTES,
         "Invalid answer size or content"
     );
     let mut answer = Answer::default();
@@ -119,6 +121,16 @@ fn parse_answer(input: &str, history: bool) -> Result<Answer> {
         answer.html = Some(text.into())
     }
     Ok(answer)
+}
+
+#[test]
+fn view_limit_counts_utf8_bytes_including_markup() {
+    let mut view = String::from("<view title='✓'></view>");
+    let end = view.len() - "</view>".len();
+    view.insert_str(end, &"a".repeat(1024 * 1024 - view.len()));
+    assert!(parse(&view).is_ok());
+    view.insert(end, 'b');
+    assert!(parse(&view).is_err());
 }
 
 #[test]

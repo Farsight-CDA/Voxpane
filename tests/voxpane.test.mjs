@@ -677,8 +677,8 @@ test("listen resolves the requested attachment, isolates generation and cleans u
 test("presence is shared, card requests require acknowledgment and disconnect removes the skill", async () => {
   const a = await location()
   const client = crypto.randomUUID()
-  const card = { title: "Test", html: `<p>${"✓".repeat((128 * 1024 - 8) / 3)}!</p>` }
-  expect(Buffer.byteLength(card.html)).toBe(128 * 1024)
+  const card = { title: "Test", html: `<p>${"✓".repeat((1024 * 1024 - 7) / 3)}</p>` }
+  expect(Buffer.byteLength(card.html)).toBe(1024 * 1024)
   expect(a.visible()).toBeFalse()
   expect(await a.handlers.show_card(card)).toEqual({ ok: false })
   await a.handlers.presence({ client, capabilities: ["show_card"] })
