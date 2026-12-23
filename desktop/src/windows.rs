@@ -171,7 +171,6 @@ fn layout(w: &Popup, v: &Value) -> Result<()> {
 }
 
 async fn download(w: &Popup, value: &Value) -> Result<()> {
-    use base64::{engine::general_purpose::STANDARD, Engine};
     let path = value["path"].as_str().context("Missing path")?.to_owned();
     let index = value["index"].as_u64().context("Missing page")? as usize;
     let (session, message) = {
@@ -183,11 +182,8 @@ async fn download(w: &Popup, value: &Value) -> Result<()> {
             p.message.clone(),
         )
     };
-    let bytes = STANDARD.decode(
-        connected(w.app_handle())?
-            .file(&session, &message, &path)
-            .await?,
-    )?;
+    let api = connected(w.app_handle())?;
+    let download = api.download(&session, &message, &path).await?;
     let name = path.rsplit('/').next().unwrap().to_owned();
     let parent = w.clone();
     let destination = tauri::async_runtime::spawn_blocking(move || {
@@ -198,7 +194,11 @@ async fn download(w: &Popup, value: &Value) -> Result<()> {
     })
     .await?;
     if let Some(file) = destination {
-        std::fs::write(file, bytes)?;
+        let parent = file.parent().context("Missing destination directory")?;
+        let mut local = tempfile::NamedTempFile::new_in(parent)?;
+        download.save(local.as_file_mut()).await?;
+        local.as_file().sync_all()?;
+        local.persist(file)?;
     }
     Ok(())
 }

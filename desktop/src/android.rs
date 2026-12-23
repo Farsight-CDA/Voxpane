@@ -272,22 +272,30 @@ impl Connection {
                 let index = input["index"].as_u64().context("Missing page")? as usize;
                 let message = self.messages.get(index).context("Unknown page")?;
                 let path = input["path"].as_str().context("Missing file")?;
-                let encoded = api
-                    .file(session, message, path)
-                    .await
-                    .context("Download failed. File missing or over the 16 MiB limit.")?;
-                let bytes = STANDARD.decode(encoded)?;
-                // The connection mutex serializes downloads through the Android picker.
-                let file = app.path().app_cache_dir()?.join("voxpane-download.tmp");
-                std::fs::write(&file, bytes)?;
-                let result = native
+                use std::os::fd::FromRawFd;
+                let download = api.download(session, message, path).await?;
+                let picked: Value = native
+                    .run_mobile_plugin_async("saveFile", json!({"name":path.rsplit('/').next()}))
+                    .await?;
+                if picked["saved"] == false {
+                    return Ok(json!({"saved":false}));
+                }
+                let fd = picked["fd"]
+                    .as_u64()
+                    .and_then(|n| i32::try_from(n).ok())
+                    .context("Missing destination descriptor")?;
+                // SAFETY: the native picker transfers sole ownership with detachFd.
+                let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
+                let result = download.save(&mut file).await;
+                drop(file);
+                let finished = native
                     .run_mobile_plugin_async::<Value>(
-                        "saveFile",
-                        json!({"name":path.rsplit('/').next()}),
+                        "finishSave",
+                        json!({"success":result.is_ok()}),
                     )
                     .await;
-                let _ = std::fs::remove_file(file);
-                Ok(result?)
+                result?;
+                Ok(finished?)
             }
             "sessionModel" => {
                 let id = input["id"].as_str().context("Missing session ID")?;

@@ -4,7 +4,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use reqwest::{header, RequestBuilder};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::time::Duration;
+use std::{io::Write, time::Duration};
 use tauri::Url;
 use zeroize::Zeroizing;
 
@@ -419,7 +419,88 @@ impl Client {
             )
             .await
             .with_context(|| format!("Could not load {path}"))?;
-        Ok(field(&result, "data")?.into())
+        Ok(result["data"].as_str().context("Missing data")?.into())
+    }
+
+    // Resolve metadata before opening the picker. No file bytes are requested
+    // until the user has selected a destination.
+    pub async fn download(&self, session: &str, message: &str, path: &str) -> Result<Download> {
+        ensure!(response::path(path), "Invalid artifact path");
+        let meta = self
+            .rpc(
+                "artifact_download",
+                json!({
+                    "sessionId":session,"messageId":message,"path":path
+                }),
+            )
+            .await
+            .with_context(|| format!("Could not download {path}"))?;
+        let size = meta["size"].as_u64().context("Missing download size")?;
+        let directory = meta["directory"]
+            .as_str()
+            .context("Missing object directory")?;
+        let hash = meta["hash"].as_str().context("Missing object hash")?;
+        ensure!(
+            size <= 256 * 1024 * 1024
+                && !directory.is_empty()
+                && hash.len() == 64
+                && hash.bytes().all(|b| b.is_ascii_hexdigit()),
+            "Invalid download metadata"
+        );
+        // Never send credentials to a URL supplied by the plugin.
+        let request = self
+            .http
+            .get(format!("{}/api/fs/read/{}/{hash}", self.server, &hash[..2]))
+            .query(&[("location[directory]", directory)]);
+        Ok(Download {
+            request,
+            hash: hash.to_owned(),
+            size,
+        })
+    }
+}
+
+pub struct Download {
+    request: RequestBuilder,
+    hash: String,
+    size: u64,
+}
+
+impl Download {
+    pub async fn save(self, file: &mut (impl Write + Send)) -> Result<()> {
+        use ring::digest::{Context as Digest, SHA256};
+        let Self {
+            request,
+            hash,
+            size,
+        } = self;
+        let idle = Duration::from_secs(60);
+        let mut response = tokio::time::timeout(idle, request.send())
+            .await??
+            .error_for_status()?;
+        ensure!(
+            response.status() == reqwest::StatusCode::OK,
+            "Expected complete file"
+        );
+        let mut remaining = size;
+        let mut digest = Digest::new(&SHA256);
+        while let Some(bytes) = tokio::time::timeout(idle, response.chunk()).await?? {
+            remaining = remaining
+                .checked_sub(bytes.len() as u64)
+                .context("Oversized download")?;
+            digest.update(&bytes);
+            file.write_all(&bytes)?;
+        }
+        ensure!(remaining == 0, "Incomplete download");
+        let actual = digest
+            .finish()
+            .as_ref()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        ensure!(actual == hash, "Download checksum mismatch");
+        file.flush()?;
+        Ok(())
     }
 }
 
@@ -435,6 +516,91 @@ fn is_voice(info: &Value, session: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn download_streams_verified_objects_only_after_picking() -> Result<()> {
+        use std::io::{BufRead, BufReader, Read};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let api =
+            Client::authenticated(format!("http://{}", listener.local_addr()?), "test", true)?;
+        let data = vec![0xab; 2 * 1024 * 1024 + 1];
+        let expected = data.clone();
+        let hash = ring::digest::digest(&ring::digest::SHA256, &data)
+            .as_ref()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        let server = std::thread::spawn(move || -> Result<()> {
+            for i in 0..7 {
+                let (mut socket, _) = listener.accept()?;
+                let mut reader = BufReader::new(&socket);
+                let mut lines = reader.by_ref().lines();
+                let request = lines.next().unwrap()?;
+                let mut len = 0;
+                let mut authenticated = false;
+                for line in lines {
+                    let header = line?.to_ascii_lowercase();
+                    if header.is_empty() {
+                        break;
+                    }
+                    if let Some(value) = header.strip_prefix("content-length: ") {
+                        len = value.parse()?
+                    }
+                    authenticated |= header.starts_with("authorization: basic ");
+                }
+                assert!(authenticated);
+                if matches!(i, 2 | 4 | 6) {
+                    assert_eq!(request, format!("GET /api/fs/read/{}/{hash}?location%5Bdirectory%5D=%2Fobjects+dir HTTP/1.1", &hash[..2]));
+                    let mut payload = data.clone();
+                    if i == 4 {
+                        payload.pop();
+                    }
+                    if i == 6 {
+                        payload[0] = 0;
+                    }
+                    write!(
+                        socket,
+                        "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
+                        payload.len()
+                    )?;
+                    socket.write_all(&payload)?;
+                    continue;
+                }
+                assert_eq!(request, "POST /api/rpc/voxpane/artifact_download HTTP/1.1");
+                let mut body = vec![0; len];
+                reader.read_exact(&mut body)?;
+                let request: Value = serde_json::from_slice(&body)?;
+                assert_eq!(request["input"]["path"], "large.bin");
+                let body =
+                    json!({"output":{"size":data.len(),"hash":hash,"directory":"/objects dir"}})
+                        .to_string();
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+                    body.len(),
+                    body
+                )?;
+            }
+            Ok(())
+        });
+        let download = || api.download("ses_a", "msg_a", "large.bin");
+        drop(download().await?);
+        let mut out = Vec::new();
+        download().await?.save(&mut out).await?;
+        assert_eq!(out, expected);
+        for error in ["Incomplete download", "Download checksum mismatch"] {
+            assert_eq!(
+                download()
+                    .await?
+                    .save(&mut std::io::sink())
+                    .await
+                    .unwrap_err()
+                    .to_string(),
+                error
+            );
+        }
+        server.join().unwrap()
+    }
     #[test]
     fn history_ownership() {
         let mut info =

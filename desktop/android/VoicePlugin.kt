@@ -10,7 +10,7 @@ import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.ActivityResult
 import app.tauri.annotation.ActivityCallback
-import java.io.File
+import android.provider.DocumentsContract
 import android.content.pm.PackageManager
 import android.media.AudioFormat
 import android.media.AudioRecord
@@ -85,6 +85,8 @@ class VoicePlugin(private val host: Activity) : Plugin(host) {
         startActivityForResult(invoke, intent, "destination")
     }
 
+    @Volatile private var destinationFile: Pair<Uri, String>? = null
+
     @ActivityCallback
     fun destination(invoke: Invoke, result: ActivityResult) {
         val uri = result.data?.data
@@ -95,14 +97,29 @@ class VoicePlugin(private val host: Activity) : Plugin(host) {
         val name = invoke.getArgs().getString("name")
         thread {
             try {
-                File(host.cacheDir, "voxpane-download.tmp").inputStream().use { input ->
-                    checkNotNull(host.contentResolver.openOutputStream(uri, "wt")).use { input.copyTo(it) }
-                }
-                invoke.resolve(JSObject().put("saved", true))
+                val descriptor = checkNotNull(host.contentResolver.openFileDescriptor(uri, "wt"))
+                destinationFile = uri to name
+                invoke.resolve(JSObject().put("fd", descriptor.detachFd()))
             } catch (_: Exception) {
+                destinationFile = null
+                runCatching { DocumentsContract.deleteDocument(host.contentResolver, uri) }
                 invoke.reject("Could not save the file. Check free space and destination.")
+            }
+        }
+    }
+
+    @Command
+    fun finishSave(invoke: Invoke) {
+        val (uri, name) = destinationFile ?: return invoke.reject("Missing destination")
+        destinationFile = null
+        val success = invoke.getArgs().getBoolean("success")
+        thread {
+            if (!success) {
+                runCatching { DocumentsContract.deleteDocument(host.contentResolver, uri) }
+                invoke.resolve(JSObject().put("saved", false))
                 return@thread
             }
+            invoke.resolve(JSObject().put("saved", true))
             if (name.endsWith(".apk", ignoreCase = true)) host.runOnUiThread {
                 if (host.isFinishing || host.isDestroyed) return@runOnUiThread
                 AlertDialog.Builder(host)

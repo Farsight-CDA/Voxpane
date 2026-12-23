@@ -144,7 +144,7 @@ class API(BaseHTTPRequestHandler):
         elif op == "acknowledge":
             assert data["input"]["accepted"]
             self.reply(output={"ok":True})
-        elif op == "artifact_file":
+        elif op in ("artifact_file", "artifact_download"):
             path = data["input"]["path"]
             artifacts.append((data["input"]["messageId"], path))
             if path == "missing.json":
