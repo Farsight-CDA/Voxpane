@@ -20,14 +20,14 @@ Each voice message accepts up to 16 attachments totaling 64 MiB, plus
 a separate recording. Recordings have no time limit in the clients. One
 minute takes about 2.6 MB on the wire, sent to `voice_send` with attachments and
 to the session's `prompt` route without. Allow for this in proxy request
-limits. The server refuses recordings above 512 MiB (more than four hours).
+limits.
 Attachments count toward the workspace limit; the recording stays outside the
 workspace.
 
-Recordings longer than five minutes are kept in the archive only. The message
-carries a short silent placeholder, and `listen` transcribes the original in
-parts of up to five minutes, cut at quiet moments. Without a listening model
-the conversation's own model transcribes if it accepts audio.
+OpenCode stores the recording with the message; it is not part of the archive.
+Enable `experimental.media_blob` in the OpenCode configuration to keep
+recordings as files under `opencode/blobs/` instead of inside the database.
+OpenCode refuses files above 20 MiB, which is just under eleven minutes.
 
 Clients choose the message ID. Sending a recording again after a lost response
 does not create a second message or store its attachments twice.

@@ -251,16 +251,15 @@ async function install(temp: string, folder: string, name: string) {
 // Input manifests contain just this message's originals. They must never
 // replace latest.json, the incremental cache for whole-workspace snapshots.
 // A repeated delivery keeps the files of the first one.
-export async function receive<T>(snapshot: Snapshot, workspace: string, wav: string, uploads: Upload[],
+export async function receive<T>(snapshot: Snapshot, workspace: string, uploads: Upload[],
   accept: (attachments: { path: string; hash: string; size: number }[]) => Promise<T>) {
   const dir = directory(snapshot)
   if (uploads.length > 16) throw Error("Too many attachments")
-  const recording = decode(wav, budget)
-  const stage = uploads.length ? await mkdtemp(join(workspace, "..", "voxpane-")) : undefined
+  const stage = await mkdtemp(join(workspace, "..", "voxpane-"))
   try {
     let remaining = attachmentLimit
     const pending: { name: string; temp: string; bytes: Buffer }[] = []
-    if (stage) for (const [index, input] of uploads.entries()) {
+    for (const [index, input] of uploads.entries()) {
       const bytes = decode(input.data, remaining)
       remaining -= bytes.length
       const temp = join(stage, String(index))
@@ -272,24 +271,21 @@ export async function receive<T>(snapshot: Snapshot, workspace: string, wav: str
       const dest = join(dir, snapshot.messageId + ".json")
       const previous = await manifest(dest)
       if (previous) {
+        // Older plugin versions also archived the recording.
         return accept(Object.entries(previous.files).filter(([path]) => path !== recordingName)
           .map(([path, { hash, size }]) => ({ path, hash, size })))
       }
       const folder = join(workspace, "attachments")
-      if (stage) {
-        if (!(await lstat(workspace)).isDirectory()) throw Error("Expected workspace directory")
-        await mkdir(folder, { recursive: true, mode: 0o700 })
-        if (!(await lstat(folder)).isDirectory()) throw Error("Expected attachments directory")
-      }
+      if (!(await lstat(workspace)).isDirectory()) throw Error("Expected workspace directory")
+      await mkdir(folder, { recursive: true, mode: 0o700 })
+      if (!(await lstat(folder)).isDirectory()) throw Error("Expected attachments directory")
       const files: Manifest["files"] = Object.create(null)
       const attachments = []
-      const original = (bytes: Buffer) => store(bytes.length, "", async output => {
-        await output.writeFile(bytes)
-        return new Bun.CryptoHasher("sha256").update(bytes).digest("hex")
-      })
-      files[recordingName] = await original(recording)
       for (const { name, temp, bytes } of pending) {
-        const entry = await original(bytes)
+        const entry = await store(bytes.length, "", async output => {
+          await output.writeFile(bytes)
+          return new Bun.CryptoHasher("sha256").update(bytes).digest("hex")
+        })
         const path = await install(temp, folder, name)
         files[path] = entry
         attachments.push({ path, hash: entry.hash, size: entry.size })
@@ -297,7 +293,7 @@ export async function receive<T>(snapshot: Snapshot, workspace: string, wav: str
       await publishManifest(dir, dest, files)
       return accept(attachments)
     })
-  } finally { if (stage) await rm(stage, { recursive: true, force: true }) }
+  } finally { await rm(stage, { recursive: true, force: true }) }
 }
 
 async function lookup(input: Artifact) {
@@ -323,11 +319,6 @@ export async function resource(input: Artifact) {
   const { size, hash } = await lookup(input)
   if (size > inlineLimit) throw Error("Resource exceeds 16 MiB. Use a download link.")
   return { data: (await read(hash, size)).toString("base64") }
-}
-
-export async function recording(snapshot: Snapshot) {
-  const { size, hash } = await lookup({ ...snapshot, path: recordingName })
-  return read(hash, size)
 }
 
 async function read(hash: string, size: number) {

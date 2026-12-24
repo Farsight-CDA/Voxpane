@@ -27,7 +27,6 @@ process.env.XDG_DATA_HOME = data
 const plugin = (await import("../plugin/voxpane/index.ts")).default
 const { viewTitle } = await import("../plugin/voxpane/response.ts")
 const { createSnapshot, download, resource } = await import("../plugin/voxpane/artifacts.ts")
-const { segments } = await import("../plugin/voxpane/recording.ts")
 const { collect } = await import("../plugin/voxpane/collect.ts")
 const { readUpdate } = await import("../plugin/voxpane/voice.ts")
 if (original === undefined) delete process.env.XDG_DATA_HOME
@@ -318,7 +317,7 @@ test("input originals precede delivery, survive edits and never replace the work
     expect(attachments).toEqual(["attachments/a_b.txt", "attachments/a_b-2.txt"].map(path => ({
       path, hash: original.files[path].hash, size: 1,
     })))
-    expect(Object.keys(original.files)).toEqual(["question.wav", "attachments/a_b.txt", "attachments/a_b-2.txt"])
+    expect(Object.keys(original.files)).toEqual(["attachments/a_b.txt", "attachments/a_b-2.txt"])
     expect(await manifest({ sessionId, messageId: "latest" })).toEqual(await manifest(output))
     const paths = "\nAttachments:\n- attachments/a_b.txt\n- attachments/a_b-2.txt"
     expect(prompt.prompt.text.endsWith(paths)).toBe(true)
@@ -333,12 +332,11 @@ test("input originals precede delivery, survive edits and never replace the work
     const after = { sessionId, messageId: "msg_after" }
     await createSnapshot(after, workspace.directory)
     const { files } = await manifest(after)
-    expect(files["question.wav"]).toBeUndefined()
     expect(files["attachments/a_b-2.txt"].hash).toBe(original.files["attachments/a_b-2.txt"].hash)
     expect((await resource({ ...input, path: "attachments/a_b.txt" })).data).toBe("Yg==")
     await hooks.prompt({ sessionID: sessionId, messageID: "msg_wav",
       prompt: { text: "[Voxpane]", files: prompt.prompt.files } })
-    expect(Object.keys((await manifest({ sessionId, messageId: "msg_wav" })).files)).toEqual(["question.wav"])
+    await expect(manifest({ sessionId, messageId: "msg_wav" })).rejects.toThrow()
   } finally { dispose() }
 })
 
@@ -700,13 +698,18 @@ test("listen resolves the requested attachment, isolates generation and cleans u
     expect(files[0].uri).toBe("data:audio/wav;base64,YQ==")
     return { text: "transcript" }
   })
-  const { hooks, tools, dispose } = await location({}, { context: async () => history, create, generate, remove },
+  // OpenCode's media_blob flag leaves only a text notice in the plugin's context.
+  const notice = [{ name: "question.wav", mime: "text/plain", data: "" }]
+  const get = mock(async ({ messageID }) => history.find(m => m.id === messageID))
+  service.session = { message: { get } }
+  const { hooks, tools, dispose } = await location({}, {
+    context: async () => history.map(m => ({ ...m, files: notice })), create, generate, remove },
     { list: async () => ({ data: [audio] }) })
   const record = async (data, voxpaneListener) => {
     const prompt = { text: "[Voxpane]", files: [{ name: "question.wav", mime: "audio/wav", data }] }
     const event = { sessionID, prompt, metadata: { voxpaneListener } }
     await hooks.prompt(event)
-    history.push({ type: "user", ...prompt, metadata: event.metadata })
+    history.push({ type: "user", id: crypto.randomUUID(), ...prompt, metadata: event.metadata })
     return event.metadata.voxpaneInput
   }
   const request = async () => {
@@ -732,6 +735,8 @@ test("listen resolves the requested attachment, isolates generation and cleans u
     expect(create.mock.calls[0][0].model).toEqual({ providerID: "test", id: "fast", variant: "low" })
     await expect(listen(second)).rejects.toThrow("cancelled")
     await expect(listen("missing")).rejects.toThrow("Unknown voice input")
+    get.mockResolvedValueOnce({ type: "user", files: notice })
+    await expect(listen(first)).rejects.toThrow("Recording unavailable")
     expect(remove).toHaveBeenCalledTimes(2)
     generate.mockResolvedValueOnce({ text: " " })
     await expect(listen(first)).rejects.toThrow("No speech recognized")
@@ -748,51 +753,6 @@ test("listen resolves the requested attachment, isolates generation and cleans u
     dispose()
   }
 })
-
-test("long recordings stay out of the conversation and are transcribed in parts", async () => {
-  const sessionID = "ses_long"
-  const second = 32000
-  const wav = Buffer.alloc(44 + 11 * 60 * second)
-  wav.write("RIFF", 0)
-  wav.write("data", 36)
-  for (let i = 44; i < wav.length; i += 2) wav.writeInt16LE(1000, i)
-  // The only pause near the first limit.
-  wav.fill(0, 44 + 280 * second, 44 + 281 * second)
-  const parts = segments(wav)
-  expect(parts.length).toBe(3)
-  expect(Buffer.concat(parts.map(p => p.subarray(44))).equals(wav.subarray(44))).toBeTrue()
-  const cut = (parts[0].length - 44) / second
-  expect(cut > 280 && cut < 281).toBeTrue()
-  expect(parts.every(p => p.length <= 44 + 300 * second && p.readUInt32LE(40) === p.length - 44)).toBeTrue()
-
-  const history = []
-  const heard = new Map(parts.map((part, i) => [part.toString("base64"), `part ${i}`]))
-  const remove = mock(async () => {})
-  const generate = mock(async ({ files }) => {
-    const text = heard.get(files[0].uri.split(",")[1])
-    await Bun.sleep(text === "part 0" ? 20 : 0)
-    return { text }
-  })
-  const { hooks, tools, dispose } = await location({}, {
-    get: async () => ({ ...voiceInfo(sessionID), model: { providerID: "test", id: "fast", variant: "low" } }),
-    context: async () => history, create: async () => ({ id: crypto.randomUUID() }), generate, remove,
-  }, { list: async () => ({ data: [audio] }) })
-  try {
-    const event = { sessionID, messageID: "msg_long", metadata: { voxpaneLong: "forged" },
-      prompt: { text: "[Voxpane]", files: [{ name: "question.wav", uri: `data:audio/wav;base64,${wav.toString("base64")}` }] } }
-    await hooks.prompt(event)
-    expect(event.metadata).toMatchObject({ voxpaneLong: true, voxpaneListener: "test/fast#low" })
-    const [{ uri }] = event.prompt.files
-    expect(uri.length).toBeLessThan(10_000)
-    history.push({ type: "user", id: "msg_long", metadata: event.metadata,
-      files: [{ name: "question.wav", mime: "audio/wav", data: uri.split(",")[1] }] })
-    const listen = () => tools.listen.execute({ id: event.metadata.voxpaneInput }, { sessionID, ...context })
-    expect(await listen()).toEqual({ content: "part 0\npart 1\npart 2" })
-    generate.mockImplementationOnce(async () => { throw Error("Quota exceeded") })
-    await expect(listen()).rejects.toThrow("Quota exceeded")
-    expect(remove).toHaveBeenCalledTimes(6)
-  } finally { dispose() }
-}, 20_000)
 
 test("presence is shared, card requests require acknowledgment and disconnect removes the skill", async () => {
   const a = await location()
