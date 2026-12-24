@@ -567,7 +567,12 @@ try {
   await later(() => { remote("changed", recording); remote("delivered") })
   assert.equal(await page.locator(".session-row:not(.active)").count(), 0)
   await page.tap("#close")
-  await later(() => { emit("changed", { ...recording, progress: 1 }); emit("delivered") })
+  // The spinner is enough once there is an answer on screen.
+  assert.equal(await later(() => {
+    emit("changed", { ...recording, progress: 1 })
+    emit("delivered")
+    return document.querySelector("footer").textContent
+  }), "")
   await line.waitFor({ state: "detached" })
   // While the agent works, only the spinner next to the title moves.
   const moving = (selector, pseudo) => page.locator(selector).evaluate((e, pseudo) => getComputedStyle(e, pseudo).animationName, pseudo)

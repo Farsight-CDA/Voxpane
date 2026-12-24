@@ -723,7 +723,7 @@ window.addEventListener("voice-upload", e => {
   pendingSend = true
   sentAt = Date.now()
   workingState(true)
-  status("Working… Hold to add a follow-up")
+  status(pages.length ? "" : "Working…")
   schedule()
 })
 
