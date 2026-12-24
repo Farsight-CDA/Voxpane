@@ -196,6 +196,24 @@ input[type=search] { flex: none; background: #ffffff0c; padding-left: 16px }
 #talk svg { width: 30px; pointer-events: none }
 #talk.dragging { opacity: .8; background: #a4eff0 }
 #talk.live { background: #ff8585; box-shadow: 0 0 0 8px #ff858526 }
+body:not([data-hold=locked]) .send-icon, [data-hold=locked] .live svg:not(.send-icon) { display: none }
+[data-hold=discard] #conversation :is(#talk, .question-mic).live { background: #2a2f3c; color: #8b93a7; box-shadow: none }
+/* Where to slide the finger while recording. Above the question dialog, which has its own microphone. */
+.hold-target { position: fixed; z-index: 4; display: grid; place-items: center; width: 56px; height: 56px; min-height: 0; margin: -28px 0 0 -28px; padding: 0;
+  border: 1.5px dashed; border-radius: 50%; background: #1b1e28; pointer-events: none; transition: scale .12s, background .12s }
+body:not([data-hold]) .hold-target, [data-hold=locked] #lock { display: none }
+/* A short press or a swipe ends before they appear. */
+[data-hold] .hold-target { animation: hold-target .15s .15s both }
+@keyframes hold-target { from { opacity: 0 } }
+.hold-target svg { width: 25px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round }
+#discard { color: #ffb1b1 }
+#lock { color: #a4eff0 }
+[data-hold=discard] #discard { background: #d9485a; color: #fff; border-color: transparent; scale: 1.25 }
+[data-hold=lock] #lock { background: #a4eff0; color: #07252d; border-color: transparent; scale: 1.25 }
+[data-hold=locked] #discard { background: #452531; border-color: transparent; pointer-events: auto }
+/* The chip would open the dialog over the microphone in use. */
+#conversation #question.live .question-chip { pointer-events: none }
+#conversation #question.live .question-hint { padding-right: 130px }
 .open-session.sending small { color: #c4adff }
 .open-session.unsent small, #new small { color: #ffc870 }
 .open-session.sending::after { content: ""; position: absolute; left: 32px; bottom: 6px; height: 2px; border-radius: 2px; width: calc((100% - 46px) * var(--sent)); background: #b79bff }
@@ -212,5 +230,10 @@ footer { z-index: 2; text-align: center; font-size: 14px; padding: 8px 14px; poi
 body.in-chat footer { position: fixed; top: calc(max(32px, env(safe-area-inset-top)) + 56px); left: 50%;
   transform: translateX(-50%); background: #101218ed; border-radius: 18px; width: max-content; max-width: 82% }
 footer:empty { display: none }
+body.low-hint[data-hold] footer { translate: 0 105px }
+body[data-hold=discard] footer { background: #452531; color: #ffb1b1 }
+body[data-hold=lock] footer { background: #17363b; color: #a4eff0 }
+body[data-hold=locked] footer { color: #f4f6ff; font-variant-numeric: tabular-nums }
+body[data-hold=locked] footer::before { content: ""; display: inline-block; width: 9px; height: 9px; margin-right: 8px; border-radius: 50%; background: #ff8585 }
 body.in-chat.unsent footer { margin-top: 44px }
 body.in-chat #retry { position: fixed; bottom: 36px; left: 50%; transform: translateX(-50%) }

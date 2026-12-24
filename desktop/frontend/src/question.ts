@@ -52,6 +52,7 @@ export function questions(panel: HTMLElement, mic: HTMLButtonElement, { submit, 
   let settled = ""
   let step = 0
   let live = false
+  let note = ""
   // The question whose answer is on its way. Another one can be on screen meanwhile.
   let submitted = ""
   let replies = new Map<string, Set<string> | "voice">()
@@ -172,7 +173,7 @@ export function questions(panel: HTMLElement, mic: HTMLButtonElement, { submit, 
     confirm.hidden = live || (last() ? !many && !field().multiple : !field().multiple && !replies.has(field().key))
     confirm.textContent = !last() ? "Next" : many ? "Send all" : "Send"
     confirm.disabled = last() && !replies.size
-    $("hint").textContent = spoken ? "Answered by voice" : live ? many ? "Answers this question" : "Listening"
+    $("hint").textContent = spoken ? "Answered by voice" : live ? note || (many ? "Answers this question" : "Listening")
       : confirm.hidden ? "Hold to answer by voice" : "Hold to talk"
     chip.querySelector("b")!.textContent = field().text || field().title
     chip.querySelector("small")!.textContent = many ? `Question ${step + 1} of ${fields.length}` : "Waiting for your answer"
@@ -216,8 +217,9 @@ export function questions(panel: HTMLElement, mic: HTMLButtonElement, { submit, 
     render,
     settle,
     go: (delta: number) => go(step + delta),
-    live(value: boolean) {
+    live(value: boolean, text = "") {
       live = value
+      note = text
       update()
     },
     // The native app kept a recording for one of several questions.

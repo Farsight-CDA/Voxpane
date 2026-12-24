@@ -22,6 +22,7 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 import android.util.Base64
 import android.view.HapticFeedbackConstants
+import android.view.WindowManager
 import androidx.appcompat.app.AppCompatActivity
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
@@ -274,7 +275,16 @@ class VoicePlugin(private val host: Activity) : Plugin(host) {
             .putFloat("micY", args.getDouble("y").toFloat().coerceIn(0f, 1f)).apply()
         invoke.resolve()
     }
-    private var active: Capture? = null
+
+    @Command
+    fun haptic(invoke: Invoke) {
+        host.runOnUiThread {
+            host.window.decorView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            invoke.resolve()
+        }
+    }
+
+    @Volatile private var active: Capture? = null
     private var prepared: AudioRecord? = null
 
     @Command
@@ -396,6 +406,7 @@ class VoicePlugin(private val host: Activity) : Plugin(host) {
                     }
                 }
             }
+            keepAwake()
         } catch (_: Exception) {
             recorder?.release()
             invoke.reject("Cannot start microphone. Check microphone permissions.")
@@ -403,7 +414,16 @@ class VoicePlugin(private val host: Activity) : Plugin(host) {
     }
 
     @Synchronized
-    private fun take(): Capture? = active.also { active = null }
+    private fun take(): Capture? = active.also {
+        active = null
+        keepAwake()
+    }
+
+    // Nobody touches the screen during a locked recording. Turning it off would pause the app.
+    private fun keepAwake() = host.runOnUiThread {
+        if (active != null) host.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        else host.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
 
     @Synchronized
     private fun release() {

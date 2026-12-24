@@ -441,14 +441,40 @@ try {
   await page.mouse.up()
   await shown.getByText("Push it right away?").waitFor()
   assert.deepEqual(await page.evaluate(() => window.sent.draft), { id: "frm_b", key: "q1" })
-  // Sliding far off the microphone discards the recording.
-  const cancels = await page.evaluate(() => calls.filter(c => c === "cancel").length)
+  // Only the bin discards the recording. The finger can leave it again.
+  const count = name => page.evaluate(name => calls.filter(c => c === name).length, name)
+  const center = async selector => {
+    const box = await page.locator(selector).boundingBox()
+    return [box.x + box.width / 2, box.y + box.height / 2]
+  }
+  const cancels = await count("cancel"), sends = await count("send")
   await page.mouse.move(x + width / 2, y + height / 2)
   await page.mouse.down()
   await question.getByText("Answers this question").waitFor()
-  await page.mouse.move(x - 150, y)
-  await page.waitForFunction(n => calls.filter(c => c === "cancel").length > n, cancels)
+  await page.mouse.move(...await center("#discard"))
+  await question.getByText("Release to discard").waitFor()
+  await page.waitForTimeout(400)
+  await shot("question-discard")
+  await page.mouse.move(150, 300)
+  await question.getByText("Answers this question").waitFor()
+  assert.equal(await count("cancel"), cancels)
+  await page.mouse.move(...await center("#discard"))
   await page.mouse.up()
+  await page.waitForFunction(n => calls.filter(c => c === "cancel").length > n, cancels)
+  // Without a finger on it, the locked recording goes on until a button is pressed.
+  await page.mouse.move(x + width / 2, y + height / 2)
+  await page.mouse.down()
+  await question.getByText("Answers this question").waitFor()
+  await page.mouse.move(...await center("#lock"))
+  await question.getByText("Release to lock").waitFor()
+  await page.mouse.up()
+  await question.getByText("Recording 0:01").waitFor()
+  await shot("question-locked")
+  assert.equal(await count("send"), sends)
+  await page.locator("#discard").tap()
+  await page.locator("#discard").waitFor({ state: "hidden" })
+  assert.equal(await count("cancel"), cancels + 2)
+  assert.equal(await count("send"), sends)
   await page.evaluate(() => { window.hold = false })
   await choice("Local fix only").tap()
   await shot("last")
@@ -613,6 +639,101 @@ try {
   await page.frameLocator("iframe").getByText("Background result").waitFor()
   await page.getByText("2/2").waitFor()
   assert.equal(await page.locator("#stop").isVisible(), false)
+  // A finger that wanders while speaking neither moves the button nor ends the recording.
+  const footer = page.locator("footer")
+  const touch = (type, ...point) => cdp.send("Input.dispatchTouchEvent",
+    { type, touchPoints: point.length ? [{ x: point[0], y: point[1] }] : [] })
+  const press = async () => {
+    await touch("touchStart", ...await center("#talk"))
+    await page.locator("#talk.live").waitFor()
+    await page.waitForTimeout(400)
+  }
+  const home = await center("#talk")
+  const before = { cancel: await count("cancel"), send: await count("send"), haptic: await count("haptic") }
+  await press()
+  await shot("hold")
+  await touch("touchMove", home[0] + 70, home[1] - 70)
+  assert.ok(await page.locator("#talk.live").isVisible())
+  await touch("touchEnd")
+  await page.waitForFunction(n => calls.filter(c => c === "send").length > n, before.send)
+  assert.equal(await count("cancel"), before.cancel)
+  assert.deepEqual(await center("#talk"), home)
+  await page.locator("#talk:enabled").waitFor()
+  await press()
+  await touch("touchMove", ...await center("#lock"))
+  await footer.getByText("Release to lock").waitFor()
+  await page.waitForTimeout(200)
+  await shot("hold-lock")
+  await touch("touchMove", ...await center("#discard"))
+  await footer.getByText("Release to discard").waitFor()
+  await page.waitForTimeout(200)
+  await shot("hold-discard")
+  await touch("touchMove", ...await center("#lock"))
+  await touch("touchEnd")
+  await footer.getByText("Recording 0:01").waitFor()
+  await shot("locked")
+  assert.equal(await count("haptic"), before.haptic + 3)
+  assert.equal(await count("send"), before.send + 1)
+  // The answer can still be read meanwhile, but nothing else may take over.
+  assert.ok(await page.locator("#switcher").isDisabled())
+  await page.getByRole("button", { name: "Send recording" }).tap()
+  await page.waitForFunction(n => calls.filter(c => c === "send").length === n + 2, before.send)
+  await page.getByRole("button", { name: "Hold to talk" }).waitFor()
+  // Leaving the app ends a locked recording, too.
+  await press()
+  await touch("touchMove", ...await center("#lock"))
+  await touch("touchEnd")
+  await footer.getByText("Recording 0:01").waitFor()
+  await later(() => {
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => true })
+    document.dispatchEvent(new Event("visibilitychange"))
+  })
+  await page.waitForFunction(n => calls.filter(c => c === "send").length === n + 3, before.send)
+  assert.equal(await later(() => window.sent.keep), true)
+  await later(() => {
+    delete document.hidden
+    document.dispatchEvent(new Event("visibilitychange"))
+  })
+  // The targets fit on the screen and stay clear of the hint wherever the button is.
+  const resize = async width => {
+    await page.setViewportSize({ width, height: 915 })
+    // The button follows the new size a frame later.
+    await page.waitForTimeout(100)
+  }
+  for (const width of [412, 360]) {
+    await resize(width)
+    for (const [dx, dy] of [[0, 0], [.5, 0], [1, 0], [1, .1], [1, .2], [0, .5], [0, 1], [.5, 1], [1, 1]]) {
+      const from = await center("#talk")
+      const area = await page.locator("#overlay").boundingBox()
+      await touch("touchStart", ...from)
+      const to = [area.x + 33 + dx * (area.width - 66), area.y + 33 + dy * (area.height - 66)]
+      await touch("touchMove", from[0], from[1] + (from[1] > 450 ? -60 : 60))
+      await touch("touchMove", ...to)
+      await touch("touchEnd")
+      await page.locator("#talk:enabled").waitFor()
+      const [cx, cy] = await center("#talk")
+      assert.ok(Math.hypot(cx - to[0], cy - to[1]) < 2, `${dx} ${dy}`)
+      await press()
+      await touch("touchMove", ...await center("#discard"))
+      await page.waitForTimeout(200)
+      const boxes = await Promise.all(["footer", "#discard", "#lock", "#talk"].map(s => page.locator(s).boundingBox()))
+      await shot(`dock-${width}-${dx}-${dy}`)
+      for (const [i, a] of boxes.entries()) {
+        assert.ok(a.x >= 0 && a.x + a.width <= width && a.y >= 0 && a.y + a.height <= 915, `${width} ${dx} ${dy} ${i}`)
+        for (const b of boxes.slice(i + 1)) assert.ok(a.x + a.width <= b.x || b.x + b.width <= a.x
+          || a.y + a.height <= b.y || b.y + b.height <= a.y, `${width} ${dx} ${dy} ${JSON.stringify([a, b])}`)
+      }
+      await touch("touchEnd")
+      await page.locator("#talk:enabled").waitFor()
+    }
+  }
+  await resize(412)
+  // Later checks expect the button on the left.
+  const last = await center("#talk")
+  await touch("touchStart", ...last)
+  for (const x of [last[0] - 60, 200, 30]) await touch("touchMove", x, 500)
+  await touch("touchEnd")
+  await page.locator("#talk:enabled").waitFor()
   await page.tap("#switcher")
   await page.tap("#new")
   await page.tap("#switcher")
@@ -724,7 +845,7 @@ try {
   assert.equal(await page.locator("#sessions button").count(), 0)
   await page.tap("#close")
   assert.deepEqual(await page.evaluate(() => window.calls.filter(c => ["send", "stop"].includes(c))),
-    ["send", "send", "stop", "send", "send", "send", "send", "send"])
+    ["send", "send", "stop", "send", "send", "send", "send", "send", "send", "send", "send"])
   assert.equal(saved.model, "voice/a#high")
   assert.equal(saved.dock.x, 0)
   assert.deepEqual(saved.open, [])

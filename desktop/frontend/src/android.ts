@@ -32,7 +32,7 @@ const invoke = <T = void>(op: string, input = {}) =>
 const pages: Page[] = []
 const answerMic = document.createElement("button")
 answerMic.setAttribute("aria-label", "Answer by voice")
-answerMic.append(talk.querySelector("svg")!.cloneNode(true))
+answerMic.append(...Array.from(talk.children, icon => icon.cloneNode(true)))
 const asked = questions(el("question"), answerMic, {
   submit: async (id, reply) => {
     if (busy) throw Error("Try again in a moment")
@@ -177,7 +177,7 @@ function lock(value: boolean) {
   for (const id of ["pairing", "connection", "editStorage", "editName", "closeProfile"]) el(id).inert = value
   button("switcher").disabled = value
   for (const id of ["attach", "settings", "new", "connect", "forget", "done", "doneModels", "backModels"]) button(id).disabled = value
-  talk.disabled = answerMic.disabled = value && pointer === undefined
+  talk.disabled = answerMic.disabled = value && pointer === undefined && hold !== "locked"
   stopButton.disabled = value
   if (!busy && (dirty || deferred)) schedule()
 }
@@ -723,6 +723,8 @@ window.addEventListener("voice-upload", e => {
   followUpload(id, item)
   if (event !== "delivered") return
   asked.settle()
+  // Its microphone is gone, and with it the way to send.
+  if (mic === answerMic && !asked.asking) void finish("keep")
   pendingSend = true
   sentAt = Date.now()
   workingState(true)
@@ -1051,7 +1053,10 @@ function place(x = dock.x, y = dock.y) {
   talk.style.left = `${x * width}px`
   talk.style.top = `${y * height}px`
 }
-new ResizeObserver(() => place()).observe(overlay)
+new ResizeObserver(() => {
+  place()
+  if (hold) spread()
+}).observe(overlay)
 
 function moveMic(e: PointerEvent, snap: boolean) {
   const rect = overlay.getBoundingClientRect()
@@ -1068,7 +1073,73 @@ function moveMic(e: PointerEvent, snap: boolean) {
   place(x / w, y / h)
 }
 
+// While recording, the finger can go to one of two targets next to the microphone.
+// Anywhere else it changes nothing, and releasing it sends.
+type Hold = "free" | "discard" | "lock" | "locked"
+const targets = { discard: button("discard"), lock: el("lock") }
+const spots = { discard: { x: 0, y: 0 }, lock: { x: 0, y: 0 } }
+let hold: Hold | undefined
+let began = 0, lockedAt = 0
+let clock: number
+
+// Place the targets on the sides with room for them.
+function spread() {
+  const reach = 140, radius = 28
+  const room = overlay.getBoundingClientRect(), box = mic.getBoundingClientRect()
+  const x = box.left + box.width / 2, y = box.top + box.height / 2
+  const side = x > room.left + room.width / 2 ? -reach : reach
+  const above = y - reach - radius >= room.top || y > room.top + room.height / 2
+  spots.discard = { x: Math.min(room.right - radius, Math.max(room.left + radius, x + side)), y }
+  spots.lock = { x, y: Math.min(room.bottom - radius, Math.max(room.top + radius, y + (above ? -reach : reach))) }
+  for (const name of ["discard", "lock"] as const) {
+    targets[name].style.left = `${spots[name].x}px`
+    targets[name].style.top = `${spots[name].y}px`
+  }
+  // Keep the hint clear of a target at the top.
+  document.body.classList.toggle("low-hint", y < room.top + 65)
+}
+
+function aim(e: PointerEvent): Hold {
+  const hit = (["discard", "lock"] as const).find(name =>
+    Math.hypot(e.clientX - spots[name].x, e.clientY - spots[name].y) < 48)
+  return hit ?? "free"
+}
+
+function setHold(next?: Hold) {
+  if (hold === next) return
+  hold = next
+  clearInterval(clock)
+  if (next) document.body.dataset.hold = next
+  else delete document.body.dataset.hold
+  const locked = next === "locked"
+  mic.setAttribute("aria-label", locked ? "Send recording" : mic === talk ? "Hold to talk" : "Answer by voice")
+  // Do not read every second aloud into the recording.
+  document.querySelector("footer")!.ariaLive = locked ? "off" : null
+  if (!next) return asked.live(false)
+  const hint = (text: string) => {
+    if (mic === talk) status(text)
+    asked.live(true, text)
+  }
+  if (!locked) hint(next === "free" ? "" : `Release to ${next}`)
+  else {
+    const tick = () => {
+      const seconds = Math.floor((performance.now() - began) / 1000)
+      hint(`Recording ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`)
+    }
+    lockedAt = performance.now()
+    clock = setInterval(tick, 500)
+    tick()
+  }
+  if (next === "discard" || next === "lock") void invoke("haptic").catch(() => {})
+}
+
+// The mouse click that ends the locking gesture must not press a button as well.
+const pressed = () => hold === "locked" && performance.now() - lockedAt > 300
+targets.discard.onclick = () => { if (pressed()) void finish("cancel") }
+
 function microphone(target: HTMLButtonElement) {
+  let pressedAt = 0
+  target.onclick = () => { if (mic === target && pressed()) void finish("send") }
   target.oncontextmenu = e => e.preventDefault()
   target.addEventListener("touchmove", e => {
     if (e.cancelable) e.preventDefault()
@@ -1084,6 +1155,7 @@ function microphone(target: HTMLButtonElement) {
     pointer = e.pointerId
     originX = e.clientX
     originY = e.clientY
+    pressedAt = e.timeStamp
     mic.setPointerCapture(pointer)
     lock(true)
     retry.hidden = true
@@ -1095,7 +1167,9 @@ function microphone(target: HTMLButtonElement) {
       if (started !== capture || pointer !== e.pointerId || dragging) return
       mic.classList.remove("starting")
       mic.classList.add("live")
-      asked.live(true)
+      began = performance.now()
+      spread()
+      setHold("free")
     }).catch(e => {
       if (started !== capture || pointer === undefined || dragging) return
       ready = false
@@ -1105,14 +1179,16 @@ function microphone(target: HTMLButtonElement) {
 
   target.onpointermove = e => {
     if (pointer !== e.pointerId) return
-    if (mic === answerMic) {
-      // This one is not draggable. Sliding far off it discards the recording.
-      if (Math.hypot(e.clientX - originX, e.clientY - originY) > 110) void finish("cancel")
-      return
-    }
     if (!dragging) {
-      if (Math.hypot(e.clientX - originX, e.clientY - originY) < 22) return
+      // Only a swipe right after the press moves the button. Later the finger may wander while speaking.
+      const swiped = mic === talk && e.timeStamp - pressedAt < 250
+        && Math.hypot(e.clientX - originX, e.clientY - originY) >= 22
+      if (!swiped) {
+        if (hold) setHold(aim(e))
+        return
+      }
       dragging = true
+      setHold()
       talk.classList.remove("live", "starting")
       talk.classList.add("dragging")
       status("")
@@ -1125,7 +1201,11 @@ function microphone(target: HTMLButtonElement) {
   target.onpointerup = e => {
     if (pointer !== e.pointerId) return
     if (dragging) moveMic(e, true)
-    void finish("send")
+    else if (hold) setHold(aim(e))
+    if (hold === "lock") {
+      pointer = undefined
+      setHold("locked")
+    } else void finish(hold === "discard" ? "cancel" : "send")
   }
   target.onpointercancel = target.onlostpointercapture = e => {
     if (pointer === e.pointerId) void finish("keep")
@@ -1136,7 +1216,7 @@ microphone(answerMic)
 
 // Keep a recording that was interrupted, so the user can decide whether to send it.
 async function finish(end: "send" | "keep" | "cancel") {
-  if (pointer === undefined) return
+  if (pointer === undefined && hold !== "locked") return
   pointer = undefined
   const moved = dragging
   dragging = false
@@ -1145,12 +1225,13 @@ async function finish(end: "send" | "keep" | "cancel") {
   const early = !mic.classList.contains("live")
   if (moved || early) end = "cancel"
   mic.classList.remove("live", "starting", "dragging")
-  asked.live(false)
+  setHold()
+  if (mic === talk) status("")
   lock(true)
   try {
     if (end === "cancel") {
       await Promise.all([cancelDrag ?? invoke("cancel"), started.catch(() => {})])
-      status(moved || early ? "Hold to talk" : "Recording cancelled")
+      status("Hold to talk")
       return
     }
     await started
