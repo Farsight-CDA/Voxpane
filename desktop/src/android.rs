@@ -312,10 +312,7 @@ impl Connection {
                 // Keep the previous connection intact until the destination is usable.
                 let models = api.models().await?;
                 let mut settings: Value = native
-                    .run_mobile_plugin_async(
-                        "loadSettings",
-                        json!({"server":profile,"legacyServer":server}),
-                    )
+                    .run_mobile_plugin_async("loadSettings", json!({"server":profile}))
                     .await?;
                 let listening_model = client::listening_choice(
                     &models,
@@ -469,9 +466,7 @@ impl Connection {
                 if active {
                     ensure!(!self.voice.busy, "Wait for the current response");
                 } else {
-                    api.session_info(id)
-                        .await?
-                        .context("Not a voice conversation")?;
+                    ensure!(api.exists(id).await?, "Not a voice conversation");
                 }
                 tokio::time::timeout(Duration::from_secs(10), api.set_model(id, model)).await??;
                 if active {
@@ -486,14 +481,9 @@ impl Connection {
                 requests.extend(status_requests(&input)?);
                 let mut summaries = api.voice_updates(&requests).await?;
                 let item = summaries.remove(0);
-                if let Some(error) = item["error"].as_str() {
-                    if matches!(api.session_info(id).await, Ok(None)) {
-                        return Ok(json!({"deleted":true}));
-                    }
-                    anyhow::bail!("{error}");
-                }
-                let mut update = serde_json::from_value(item)?;
-                let pages = api.history_pages(&mut update).await?;
+                let Some((pages, update)) = api.history(id, item).await? else {
+                    return Ok(json!({"deleted":true}));
+                };
                 self.open(Some(id));
                 self.voice = update;
                 self.failures = 0;
@@ -717,7 +707,7 @@ async fn voice(
         for item in &mut items {
             if item["error"].is_string() {
                 if let Some(id) = item["id"].as_str() {
-                    if matches!(api.session_info(id).await, Ok(None)) {
+                    if matches!(api.exists(id).await, Ok(false)) {
                         item["deleted"] = json!(true);
                     }
                 }

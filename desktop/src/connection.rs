@@ -174,6 +174,7 @@ pub fn setup(app: &AppHandle, client: String) -> Result<bool> {
             app.clone(),
             client,
             api,
+            None,
         )));
         return Ok(false);
     }
@@ -371,7 +372,8 @@ pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<()> {
         if let Some(info) = registration {
             api.verify_service(info.pid, &info.version).await?;
         }
-        api.models()
+        let models = api
+            .models()
             .await
             .context("Check OpenCode, the voxpane plugin and audio models")?;
         let profile = target
@@ -385,7 +387,7 @@ pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<()> {
             op != "pair",
         )?;
         Some((
-            api,
+            (api, models),
             Session {
                 id: profile,
                 sessions,
@@ -411,7 +413,7 @@ pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<()> {
             tokio::time::timeout(Duration::from_secs(2), api.presence(&config.client, false)).await;
     }
     let (mut api, session) = next.map_or((None, Session::default()), |(api, s)| (Some(api), s));
-    if let Some(api) = &mut api {
+    if let Some((api, _)) = &mut api {
         api.cache = crate::cache::connect(app, &session.id);
     } else {
         let old = state(app).connection.id.clone();
@@ -438,12 +440,13 @@ pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<()> {
     }
     drop(switching);
     feedback::connections(app);
-    if let Some(api) = api {
+    if let Some((api, models)) = api {
         status(app, "Connecting…");
         state(app).listener = Some(tauri::async_runtime::spawn(crate::network(
             app.clone(),
             config.client.clone(),
             api,
+            Some(models),
         )));
     } else {
         status(app, "Disconnected");

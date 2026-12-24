@@ -192,7 +192,6 @@ export async function registerVoice(ctx: Plugin.Context) {
     delete event.metadata.voxpaneInput
     delete event.metadata.voxpaneLong
     if (!event.metadata.voxpane) return
-    event.metadata.voxpaneTitled = true
     if (!refreshed.has(sessionID)) {
       await ctx.session.instructions.entry.put({ sessionID, key: "voxpane", value: instructions })
       refreshed.add(sessionID)
@@ -379,9 +378,7 @@ async function completed(client: OpenCodeClient, sessionID: string, after: strin
   const messages: SessionMessageInfo[] = []
   let cursor: string | undefined
   let collecting = after !== undefined
-  let voice: { legacy: boolean } | false | undefined
-  const owner = (m: Extract<SessionMessageInfo, { type: "user" }>) =>
-    m.metadata?.voxpane === true ? { legacy: m.metadata.voxpaneTitled !== true } : false
+  let voice: boolean | undefined
   let candidate = ""
   let lastAnswerId = ""
   // Scan newest first. Even a status-only read needs the user marker behind
@@ -396,7 +393,7 @@ async function completed(client: OpenCodeClient, sessionID: string, after: strin
         candidate = message.id
       }
       if (message.type !== "user") continue
-      const marked = owner(message)
+      const marked = message.metadata?.voxpane === true
       if (marked && candidate && !lastAnswerId) lastAnswerId = candidate
       if (!collecting) voice ??= marked
       if (!collecting && lastAnswerId) break scan
@@ -412,7 +409,7 @@ async function completed(client: OpenCodeClient, sessionID: string, after: strin
   for (const m of messages.reverse()) {
     start ??= m.time.created
     if (m.type === "user") {
-      voice = owner(m)
+      voice = m.metadata?.voxpane === true
       start = m.time.created
     } else if (stopped(m)) {
       after = m.id
@@ -421,10 +418,10 @@ async function completed(client: OpenCodeClient, sessionID: string, after: strin
       if (!voice) continue
       const text = m.content.filter(p => p.type === "text").map(p => p.text).join("\n").trim()
       const { providerID, id, variant } = m.model
-      if (text) answers.push({ ...voice, id: m.id, text, seconds, model: `${providerID}/${id}${variant ? "#" + variant : ""}` })
+      if (text) answers.push({ id: m.id, text, seconds, model: `${providerID}/${id}${variant ? "#" + variant : ""}` })
     } else if (m.type === "idle") {
       after = m.id
-      if (voice && m.outcome === "failed") answers.push({ ...voice, id: m.id, text: "", model: "", seconds: 0 })
+      if (voice && m.outcome === "failed") answers.push({ id: m.id, text: "", model: "", seconds: 0 })
       start = undefined
     }
   }

@@ -11,11 +11,10 @@ until the user chooses a destination. Desktop clients rename
 the finished file within the selected directory. Android writes through the
 document provider and requests deletion if the transfer fails.
 
-Display is limited to 16 MiB per file, including on cache hits. Clients can
-still use the Base64 `artifact_file` RPC on older servers without download
-metadata. Use `<a download href="file.zip">`
-for larger files. The entire workspace must fit in 512 MiB and 512 entries
-(including directories), even when files are shared with older answers.
+Display is limited to 16 MiB per file, including on cache hits. Use
+`<a download href="file.zip">` for larger files. The entire workspace must fit
+in 512 MiB and 512 entries (including directories), even when files are shared
+with older answers.
 
 Each voice message accepts up to 16 attachments totaling 64 MiB, plus
 a separate recording. Recordings have no time limit in the clients. One

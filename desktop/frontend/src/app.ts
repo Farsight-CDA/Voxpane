@@ -591,7 +591,7 @@ async function openPage({ index, path, hash }: { index: number; path: string; ha
 }
 async function refresh(index: number | null = null, opened = false): Promise<void> {
   const request = ++revision
-  const s = await snapshot(index)
+  const s = await snapshot(index, displayed?.index ?? null)
   if (request !== revision) return
   $("status").textContent = s.status
   if ("settings" in s) return configure(s, opened)
@@ -637,8 +637,8 @@ async function refresh(index: number | null = null, opened = false): Promise<voi
   $("position").textContent = count ? `${current + 1} / ${count}` : ""
   $("prev").disabled = current === 0
   $("next").disabled = current + 1 >= count
-  if (s.page && displayed?.index !== current) {
-    await display(s.page, current, request)
+  if (s.page?.html != null) {
+    await display({ html: s.page.html }, current, request)
     if (request === revision) asked.render(s.question, count > 0)
     return
   }
@@ -737,7 +737,7 @@ function save() {
       $("status").textContent = ""
     })
     .catch(async (e) => {
-      const s = await snapshot(null)
+      const s = await snapshot(null, null)
       if (!("settings" in s)) throw e
       prefs = s.settings
       $("activation").value = prefs.tap ? "tap" : "hold"

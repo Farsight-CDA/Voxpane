@@ -29,7 +29,6 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 internal const val RP = "voxpane.farsight-cda.de"
-private const val LEGACY = "voxpane.pairing"
 private const val FLAGS = Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING
 private fun ByteArray.encoded() = Base64.encodeToString(this, FLAGS)
 private fun String.decoded() = Base64.decode(this, FLAGS)
@@ -158,7 +157,6 @@ internal class ConnectionVault(private val host: MainActivity) {
             val next = json("id" to id, "mode" to mode)
             if (mode == "device") next.put("alias", "voxpane.${UUID.randomUUID()}")
             try {
-                // Authenticate before reading a legacy automatically stored token.
                 val device = if (mode == "device") operation(next, true) else null
                 data = prepare()
                 next.put("name", data.getString("name")).put("server", data.getString("server"))
@@ -167,14 +165,12 @@ internal class ConnectionVault(private val host: MainActivity) {
                 try {
                     next.put("data", encrypt.doFinal(plain).encoded())
                 } finally { plain.fill(0) }
-                if (id == "legacy") edit.remove("connection")
                 check(edit.putString("profile:$id", next.toString()).commit())
             } catch (e: Exception) {
                 erase(next.optString("alias"))
                 throw e
             }
             temporary.remove(id)
-            if (id == "legacy") erase(LEGACY)
         }
         erase(old)
         return data
@@ -182,17 +178,6 @@ internal class ConnectionVault(private val host: MainActivity) {
 
     private suspend fun open(id: String): JSONObject {
         temporary[id]?.let { return JSONObject(it.toString()) }
-        if (id == "legacy" && prefs.contains("connection")) {
-            // Migrate the previous automatic connection only after confirming
-            // device authentication. Never return the old token on cancellation.
-            return save(id, "device", "") {
-                val bytes = Base64.decode(prefs.getString("connection", null), Base64.NO_WRAP)
-                val decrypt = cipher()
-                decrypt.init(Cipher.DECRYPT_MODE, keystore().getKey(LEGACY, null), GCMParameterSpec(128, bytes, 0, 12))
-                val plain = decrypt.doFinal(bytes, 12, bytes.size - 12)
-                try { JSONObject(String(plain)) } finally { plain.fill(0) }
-            }
-        }
         val stored = record(id)
         check(stored.getString("id") == id)
         val plain = operation(stored, false).doFinal(stored.getString("data").decoded())
@@ -207,7 +192,6 @@ internal class ConnectionVault(private val host: MainActivity) {
     private fun ids() = prefs.all.keys.filter { it.startsWith("profile:") }.map { it.removePrefix("profile:") }
     private fun list(): JSONObject {
         val profiles = JSONArray()
-        if (prefs.contains("connection")) profiles.put(json("id" to "legacy", "name" to "Upgrade saved connection", "mode" to "device"))
         for (profile in ids().map(::record) + temporary.values) {
             profiles.put(json("id" to profile.getString("id"), "mode" to profile.getString("mode"),
                 "server" to profile.getString("server"), "name" to profile.getString("name")))
@@ -235,7 +219,6 @@ internal class ConnectionVault(private val host: MainActivity) {
                 val selected = id.ifEmpty {
                     val last = prefs.getString("last", null)
                     when {
-                        prefs.contains("connection") -> "legacy"
                         last != null && last in ids() -> last
                         else -> ids().firstOrNull() ?: return JSONObject()
                     }
@@ -260,12 +243,9 @@ internal class ConnectionVault(private val host: MainActivity) {
             }
             "remove" -> {
                 val alias = if (prefs.contains("profile:$id")) record(id).optString("alias") else ""
-                val edit = prefs.edit().remove("profile:$id")
-                if (id == "legacy") edit.remove("connection")
-                check(edit.commit())
+                check(prefs.edit().remove("profile:$id").commit())
                 temporary.remove(id)
                 erase(alias)
-                if (id == "legacy") erase(LEGACY)
                 list()
             }
             else -> error("Unknown operation")

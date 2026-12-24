@@ -103,13 +103,13 @@ test("voice updates pair completed pages with job activity across idle boundarie
     } } },
   }
   const update = (after = "") => readUpdate(client, sessionID, after, context.signal)
-  add("user", { metadata: { voxpane: true, voxpaneTitled: true } })
+  add("user", { metadata: { voxpane: true } })
   answer("first")
   stop()
   idle()
   const first = await update()
   expect(first).toMatchObject({ busy: true, owners: [sessionID, "ses_child"], after: "msg_2",
-    answers: [{ id: "msg_1", text: "first", legacy: false, seconds: 2, model: "test/audio#high" }] })
+    answers: [{ id: "msg_1", text: "first", seconds: 2, model: "test/audio#high" }] })
   expect((await update(first.after)).answers).toEqual([])
   add("synthetic")
   answer("second")
@@ -125,7 +125,7 @@ test("voice updates pair completed pages with job activity across idle boundarie
     client.experimental.job.list = listJobs
     return listJobs(input)
   }
-  expect(await update(first.after)).toMatchObject({ busy: false, answers: [{ text: "second", legacy: false }] })
+  expect(await update(first.after)).toMatchObject({ busy: false, answers: [{ text: "second" }] })
   add("synthetic")
   answer("third")
   stop()
@@ -176,12 +176,12 @@ test("voice updates pair completed pages with job activity across idle boundarie
   add("synthetic")
   answer("before queued prompt")
   stop()
-  add("user", { metadata: { voxpane: true, voxpaneTitled: true } })
+  add("user", { metadata: { voxpane: true } })
   answer("after queued prompt")
   stop()
   const next = await update(live.after)
-  expect(next.answers.map(a => [a.text, a.legacy, a.seconds])).toEqual([
-    ["before queued prompt", true, 2], ["after queued prompt", false, 2],
+  expect(next.answers.map(a => [a.text, a.seconds])).toEqual([
+    ["before queued prompt", 2], ["after queued prompt", 2],
   ])
   expect((await readUpdate(client, sessionID, undefined, context.signal)).lastAnswerId).toBe(next.after)
   idle()
@@ -614,7 +614,7 @@ test("voice turns deny approvals and interactive questions without changing manu
     const prompt = { text: "[Voxpane]", files: [{ name: "question.wav" }] }
     const event = { prompt, sessionID: "original", metadata: { existing: 1 } }
     await hooks.prompt(event)
-    expect(event.metadata).toEqual({ existing: 1, voxpane: true, voxpaneTitled: true, voxpaneInput: expect.any(String) })
+    expect(event.metadata).toEqual({ existing: 1, voxpane: true, voxpaneInput: expect.any(String) })
     messages.push({ type: "user", metadata: event.metadata }, { type: "assistant" })
     expect(await check("allow")).toBe("allow")
     expect(context).not.toHaveBeenCalled()

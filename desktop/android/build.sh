@@ -44,7 +44,4 @@ sed -i 's/<application$/<application android:allowBackup="false"/' "$main/Androi
 rules=gen/android/app/proguard-rules.pro
 grep -q VoicePlugin "$rules" || printf '\n-keep class de.farsightcda.voxpane.VoicePlugin { *; }\n' >> "$rules"
 export CARGO_PROFILE_DEV_STRIP=debuginfo
-export CARGO_PROFILE_RELEASE_OPT_LEVEL=s
-export CARGO_PROFILE_RELEASE_LTO=fat
-export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
 tauri android build --apk --target aarch64 "$@"

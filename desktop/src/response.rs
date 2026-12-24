@@ -42,17 +42,7 @@ pub fn title(s: &str) -> bool {
 
 // Only parse the directive prefix. HTML is not necessarily XML.
 pub fn parse(input: &str) -> Result<Answer> {
-    parse_answer(input, false)
-}
-
-// Older inline answers may predate mandatory titles and the view wrapper.
-pub fn parse_history(input: &str) -> Result<Answer> {
-    parse_answer(input, true)
-}
-
-fn parse_answer(input: &str, history: bool) -> Result<Answer> {
-    static TAG: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"^<(rename|resume|view)\b").unwrap());
+    static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^<(resume|view)\b").unwrap());
     static ATTR: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r#"^\s+([a-zA-Z]+)\s*=\s*(?:"([^"<]*)"|'([^'<]*)')"#).unwrap());
     let mut text = input.trim();
@@ -77,11 +67,6 @@ fn parse_answer(input: &str, history: bool) -> Result<Answer> {
             .context("Malformed directive")?
             .trim_start();
         match &tag[1] {
-            "rename" if history && empty && answer.title.is_none() && attrs.len() == 1 => {
-                let name = attrs.get("title").context("Missing title")?.trim();
-                ensure!(title(name), "Invalid title");
-                answer.title = Some(name.into());
-            }
             "resume" if empty && attrs.len() == 1 => {
                 let session = *attrs.get("sessionId").context("Missing session ID")?;
                 ensure!(id(session, "ses_"), "Invalid session ID");
@@ -90,14 +75,11 @@ fn parse_answer(input: &str, history: bool) -> Result<Answer> {
                 }
             }
             "view" if !empty => {
-                if let Some(name) = attrs.remove("title") {
-                    ensure!(title(name.trim()), "Invalid view title");
-                    answer.title = Some(name.trim().into());
-                }
-                ensure!(history || answer.title.is_some(), "Missing view title");
-                let width = history && attrs.remove("width").is_some();
+                let name = attrs.remove("title").context("Missing view title")?.trim();
+                ensure!(title(name), "Invalid view title");
+                answer.title = Some(name.into());
                 answer.size = match attrs.remove("size") {
-                    None if !width => None,
+                    None => None,
                     Some("small") => Some(ViewSize::Small),
                     Some("full") => Some(ViewSize::Full),
                     _ => Some(ViewSize::Large),
@@ -116,10 +98,7 @@ fn parse_answer(input: &str, history: bool) -> Result<Answer> {
             _ => bail!("Invalid directive"),
         }
     }
-    if !text.is_empty() {
-        ensure!(history, "Expected an inline view with a title");
-        answer.html = Some(text.into())
-    }
+    ensure!(text.is_empty(), "Expected an inline view with a title");
     Ok(answer)
 }
 
@@ -131,17 +110,6 @@ fn view_limit_counts_utf8_bytes_including_markup() {
     assert!(parse(&view).is_ok());
     view.insert(end, 'b');
     assert!(parse(&view).is_err());
-}
-
-#[test]
-fn legacy_inline_history() {
-    assert_eq!(
-        parse_history("<p>Old</p>").unwrap().html.as_deref(),
-        Some("<p>Old</p>")
-    );
-    let old = parse_history("<rename title='Old'/><view>Text</view>").unwrap();
-    assert_eq!(old.title.as_deref(), Some("Old"));
-    assert_eq!(old.html.as_deref(), Some("Text"));
 }
 
 #[test]

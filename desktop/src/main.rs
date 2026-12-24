@@ -58,7 +58,6 @@ struct Preferences {
     delay: u64,
     #[serde(default = "default_modifier_delay")]
     modifier_delay: u64,
-    sounds: bool,
     #[serde(default)]
     always_on_top: bool,
 }
@@ -75,7 +74,6 @@ impl Default for Preferences {
             forward: 0,
             delay: 220,
             modifier_delay: default_modifier_delay(),
-            sounds: true,
             always_on_top: false,
         }
     }
@@ -178,7 +176,12 @@ fn status(app: &AppHandle, message: &str) {
     notify(app, "settings")
 }
 
-async fn listen(app: &AppHandle, api: &Client, client: &str) -> Result<()> {
+async fn listen(
+    app: &AppHandle,
+    api: &Client,
+    client: &str,
+    models: &mut Option<Vec<Model>>,
+) -> Result<()> {
     let mut stream = api.subscribe().await?;
     let mut beat = interval(Duration::from_secs(5));
     let mut pulse = tokio::time::Instant::now();
@@ -202,7 +205,10 @@ async fn listen(app: &AppHandle, api: &Client, client: &str) -> Result<()> {
                     Some("rpc.voxpane.pulse")=>{
                         pulse=tokio::time::Instant::now();
                         if !ready {
-                            let models=timeout(Duration::from_secs(5),api.models()).await??;
+                            let models=match models.take(){
+                                Some(models)=>models,
+                                None=>timeout(Duration::from_secs(5),api.models()).await??,
+                            };
                             {let mut s=state(app);s.models=models;s.client=Some(api.clone());}
                             ready=true;
                             status(app,"Ready");
@@ -236,9 +242,15 @@ async fn listen(app: &AppHandle, api: &Client, client: &str) -> Result<()> {
     }
 }
 
-async fn network(app: AppHandle, client: String, connection: Client) {
+// Connecting has already loaded the models. Load them again only after a reconnect.
+async fn network(
+    app: AppHandle,
+    client: String,
+    connection: Client,
+    mut models: Option<Vec<Model>>,
+) {
     let mut attempt = 0;
-    while let Err(e) = listen(&app, &connection, &client).await {
+    while let Err(e) = listen(&app, &connection, &client, &mut models).await {
         if conversation::permanent(&e) || e.is::<client::PresenceConflict>() {
             connection::disconnected(&app);
             notice(&app, &format!("Disconnected: {e}"));
@@ -657,9 +669,7 @@ fn record(
     if let Some(id) = &target {
         windows::emit(app, id, "voice-recording", &true.into());
     }
-    if prefs.sounds {
-        feedback::sound(true)
-    }
+    feedback::sound(true);
     if let Some(tray) = app.tray_by_id("voxpane") {
         let pixels = [225, 48, 75, 255].repeat(16 * 16);
         let _ = tray.set_icon(Some(tauri::image::Image::new_owned(pixels, 16, 16)));
@@ -727,9 +737,7 @@ fn record(
     }
     if let Some(take) = take? {
         drop(indicator);
-        if prefs.sounds {
-            feedback::sound(false)
-        }
+        feedback::sound(false);
         submit(app, target, model, listener, take, interrupted)?
     } else {
         indicator.quiet();

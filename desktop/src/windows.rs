@@ -562,7 +562,10 @@ async fn load_session(app: &AppHandle, id: &str, startup: bool) -> Result<()> {
         w.set_focus()?;
         return Ok(());
     }
-    let Some((title, model, pages, voice)) = connected(app)?.history(id).await? else {
+    let api = connected(app)?;
+    let request = json!({"id":id,"after":""});
+    let item = api.voice_updates(&[request]).await?.remove(0);
+    let Some((pages, voice)) = api.history(id, item).await? else {
         state(app).connection.sessions.set_open(id, false);
         ensure!(startup, "This conversation was deleted");
         return Ok(());
@@ -573,10 +576,10 @@ async fn load_session(app: &AppHandle, id: &str, startup: bool) -> Result<()> {
     open(
         app,
         Card {
-            title,
+            title: voice.title.clone(),
             session: Some(id.into()),
-            outbox: crate::Outbox::new(Some(id.into()), model.clone()),
-            model,
+            outbox: crate::Outbox::new(Some(id.into()), voice.model.clone()),
+            model: voice.model.clone(),
             pages,
             voice,
             ..Default::default()
@@ -593,6 +596,7 @@ pub fn snapshot(
     window: Popup,
     webview: tauri::Webview,
     index: Option<usize>,
+    shown: Option<usize>,
 ) -> Result<Value, String> {
     if webview.label() != window.label() {
         return Err("Shell only".into());
@@ -610,11 +614,16 @@ pub fn snapshot(
     let index = index
         .unwrap_or(card.view.index)
         .min(card.pages.len().saturating_sub(1));
+    // Answers never change. Leave out the HTML of the one on screen.
+    let page = card.pages.get(index).map(|p| {
+        json!({"title":p.title,"model":p.model,"seconds":p.seconds,
+            "html":(shown != Some(index)).then_some(&p.html)})
+    });
     Ok(
         json!({"title":card.title,"status":card.status,"busy":card.busy,"model":card.model,"windows":cfg!(windows),
         "pinned":card.view.pinned,"listeningModel":s.listening_choice(),
         "elapsed":card.started.map(|t|t.elapsed().as_millis()),"stopping":card.stopping,
-        "session":card.session,"question":card.voice.question,"upload":card.outbox.status(),"connected":s.client.is_some(),"models":s.models,"count":card.pages.len(),"index":index,"scroll":card.view.scroll,"page":card.pages.get(index)}),
+        "session":card.session,"question":card.voice.question,"upload":card.outbox.status(),"connected":s.client.is_some(),"models":s.models,"count":card.pages.len(),"index":index,"scroll":card.view.scroll,"page":page}),
     )
 }
 

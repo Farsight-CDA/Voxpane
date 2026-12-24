@@ -54,5 +54,9 @@ document.addEventListener(
   },
   true,
 )
-window.addEventListener("scroll", () => send({ type: "scroll", y: Math.max(0, Math.round(scrollY)) }))
+let settled: number
+window.addEventListener("scroll", () => {
+  clearTimeout(settled)
+  settled = setTimeout(() => send({ type: "scroll", y: Math.max(0, Math.round(scrollY)) }), 100)
+})
 send({ type: "ready", height: measure() })

@@ -1,5 +1,6 @@
 """Xvfb smoke test. Run through headless.sh on an isolated Linux test desktop."""
 import base64
+import hashlib
 import io
 import json
 import math
@@ -20,6 +21,7 @@ from PIL import Image
 events = queue.Queue()
 calls = []
 artifacts = []
+objects = {}
 model_choices = queue.Queue()
 turns = []
 pending = []
@@ -68,23 +70,12 @@ class API(BaseHTTPRequestHandler):
                     return
                 self.wfile.write(("data: " + json.dumps(item) + "\n\n").encode())
                 self.wfile.flush()
-        elif path == "/api/session/ses_previous":
-            self.reply(data={"title": "Yesterday", "projectID": "scratch-test",
-                             "metadata": {"voxpane": {"voiceSessionID": "ses_previous"}},
-                             "model": {"providerID": "test", "id": "audio"}})
-        elif path == "/api/session/ses_helper":
-            self.reply(data={"title": "Voxpane voice question", "projectID": "scratch-test",
-                             "metadata": {"voxpane": {"voiceSessionID": "ses_helper"}},
-                             "model": {"providerID": "test", "id": "audio"}})
-        elif path == f"/api/session/{session}":
-            calls.append("restore_session")
-            if fail_restore.is_set():
-                self.send_error(503)
-                return
-            assert history_ready.wait(15)
-            self.reply(data={"title": "Demo", "projectID": "scratch-test","parentID":None,"fork":None,
-                             "metadata": {"voxpane": {"voiceSessionID": session}},
-                             "model": {"providerID": "test", "id": "audio"}})
+        elif path.startswith("/api/fs/read/"):
+            body = objects[path.rsplit("/", 1)[1]]
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
         elif path == f"/api/session/{session}/form":
             self.reply(data=[pending[0]] if pending else [])
         else:
@@ -159,8 +150,14 @@ class API(BaseHTTPRequestHandler):
             self.reply()
         elif op == "voice_update":
             request, = data["input"]["sessions"]
+            # Loading a conversation starts without a checkpoint.
+            if request["id"] == session and not request["after"] and first_read.is_set():
+                calls.append("restore_session")
+                if fail_restore.is_set():
+                    return self.send_error(503)
+                assert history_ready.wait(15)
             if request["id"] == "ses_previous":
-                items = ["<view><div style='height:80px;background:#ae4099'>Yesterday</div></view>"]
+                items = ["<view title='Yesterday'><div style='height:80px;background:#ae4099'>Yesterday</div></view>"]
                 busy = False
             elif request["id"] == "ses_helper":
                 items = ['<resume sessionId="ses_previous"/>']
@@ -175,9 +172,9 @@ class API(BaseHTTPRequestHandler):
                 if background_done.is_set():
                     items.insert(1, "<view title='Demo'><a href='sub/detail.html'><div style='height:80px;background:#1278ab'>Background</div></a>"
                                     "<a download href='missing.json'><div style='height:40px;background:#aa8855'>Download</div></a></view>")
-            answers = [dict(id=f"msg_a{i}", text=text, model=model, seconds=1, legacy=request["id"] == "ses_previous")
+            answers = [dict(id=f"msg_a{i}", text=text, model=model, seconds=1)
                        for i, text in enumerate(items) if i >= int(request.get("after") or 0)]
-            self.reply(output={"sessions": [dict(id=request["id"], title="Demo", model=model,
+            self.reply(output={"sessions": [dict(id=request["id"], title="Yesterday" if request["id"] == "ses_previous" else "Demo", model=model,
                 lastAnswerId=f"msg_a{len(items)-1}" if items else "",
                 after=str(len(items)), busy=busy or bool(pending), answers=answers, owners=[],
                 question=dict(id=pending[0]["id"], fields=[dict(key=f["key"], title="Demo", text=f"Continue {f['key']}?", multiple=False,
@@ -185,7 +182,7 @@ class API(BaseHTTPRequestHandler):
         elif op == "acknowledge":
             assert data["input"]["accepted"]
             self.reply(output={"ok":True})
-        elif op in ("artifact_file", "artifact_download"):
+        elif op == "artifact_download":
             path = data["input"]["path"]
             artifacts.append((data["input"]["messageId"], path))
             if path == "missing.json":
@@ -196,7 +193,9 @@ class API(BaseHTTPRequestHandler):
             detail = (b'<link rel="stylesheet" href="../demo.css"><a href="../index.html">'
                       b'<section class="detail dark:bg-[#ff7134]">Back</section></a>')
             content = {"index.html": html, "sub/detail.html": detail, "demo.css": b"div { background:#2185ef; height:70px } .detail{height:70px}"}[path]
-            self.reply(output={"data": base64.b64encode(content).decode()})
+            hash = hashlib.sha256(content).hexdigest()
+            objects[hash] = content
+            self.reply(output={"size": len(content), "hash": hash, "directory": "/objects"})
         else:
             self.send_error(404)
 

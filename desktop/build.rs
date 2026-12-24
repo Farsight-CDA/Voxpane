@@ -46,6 +46,7 @@ fn main() {
         "ui/providers",
         "ui/recording.html",
         "ui/style.css",
+        "ui/upload.css",
         "ui/icon.png",
         "assets",
         "Cargo.toml",

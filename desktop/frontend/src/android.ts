@@ -289,7 +289,7 @@ async function connect(pair?: object, id = "") {
     listener = info.settings.listeningModel || ""
     renderModels()
     selectModel(defaultModel)
-    restoreDock(info.settings.dock)
+    if (validDock(info.settings.dock)) dock = info.settings.dock
     screen("conversation")
     showProfiles(info)
     await enableMic()
@@ -1029,17 +1029,6 @@ function offerRefresh(e: unknown) {
 
 const overlay = el("overlay")
 let dock: Dock = { x: 1, y: 1 }
-function restoreDock(saved?: Dock) {
-  if (!saved) {
-    try {
-      saved = JSON.parse(localStorage.getItem("mic-position") ?? "null")
-    } catch { return }
-    if (validDock(saved)) {
-      void invoke("saveDock", saved).then(() => localStorage.removeItem("mic-position")).catch(() => {})
-    }
-  }
-  if (validDock(saved)) dock = saved
-}
 function validDock(value?: Dock): value is Dock {
   return !!value && [value.x, value.y].every(n => Number.isFinite(n) && n >= 0 && n <= 1)
 }

@@ -30,7 +30,7 @@ const status = { id: text, title: string, model: string, lastAnswerId: string,
   question: { anyOf: [question, { type: "null" }] } }
 const update = object({
   ...status, after: string,
-  answers: { type: "array", items: object({ id: text, text: string, model: string, seconds: { type: "number" }, legacy: { type: "boolean" } }) },
+  answers: { type: "array", items: object({ id: text, text: string, model: string, seconds: { type: "number" } }) },
 })
 const rpc = Rpc.define({
   id: "voxpane",

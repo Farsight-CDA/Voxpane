@@ -13,12 +13,12 @@ try {
   await page.addInitScript(() => {
     window.calls = []
     window.__TAURI_INTERNALS__ = {
-      async invoke(cmd, { op, value }) {
+      async invoke(cmd, { op, value, shown }) {
         if (cmd === "snapshot") return {
           windows: true, session: "ses_demo", model: "test/fast", title: "Test", connected: true,
           models: [{ id: "test/fast", audio: true, variants: [], name: "Fast" }],
           question: window.pendingQuestion, upload: window.pendingUpload, elapsed: window.pendingQuestion || window.pendingUpload ? 42000 : null, count: window.noPage ? 0 : 1, scroll: { 0: 260 }, index: 0, listeningModel: "", status: "",
-          page: window.noPage ? null : { html: "<p>Example</p>", title: "Current answer", model: "test/fast", seconds: 1 },
+          page: window.noPage ? null : { html: shown === 0 ? null : "<p>Example</p>", title: "Current answer", model: "test/fast", seconds: 1 },
         }
         if (op === "display") { window.displayed = value; return }
         if (op === "answerPreview") {

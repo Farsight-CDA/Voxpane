@@ -6,7 +6,6 @@ export interface Preferences {
   forward: number
   delay: number
   modifier_delay: number
-  sounds: boolean
   always_on_top: boolean
 }
 
@@ -63,7 +62,8 @@ interface Card extends Snapshot {
   count: number
   index: number
   scroll: Record<string, number>
-  page: (Page & { model: string; seconds: number }) | null
+  // The HTML is left out if the answer is already on screen.
+  page: { html: string | null; title: string | null; model: string; seconds: number } | null
 }
 
 export type ContentEvent =
@@ -131,8 +131,8 @@ declare global {
   }
 }
 
-export function snapshot(index: number | null) {
-  return window.__TAURI_INTERNALS__.invoke<Settings | Card>("snapshot", { index })
+export function snapshot(index: number | null, shown: number | null) {
+  return window.__TAURI_INTERNALS__.invoke<Settings | Card>("snapshot", { index, shown })
 }
 
 export function asset(index: number, path: string) {

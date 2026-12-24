@@ -332,9 +332,7 @@ impl Takes {
 pub struct VoiceUpdate {
     #[serde(default)]
     pub question: Option<Question>,
-    #[cfg(target_os = "android")]
     pub title: String,
-    #[cfg(target_os = "android")]
     pub model: String,
     #[cfg(target_os = "android")]
     #[serde(rename = "lastAnswerId")]
@@ -347,8 +345,6 @@ pub struct VoiceUpdate {
 
 #[derive(Deserialize)]
 pub struct Completed {
-    #[serde(default)]
-    pub legacy: bool,
     pub id: String,
     pub text: String,
     pub model: String,
@@ -376,12 +372,7 @@ fn history_pages(answers: Vec<Completed>) -> Vec<Page> {
     let mut resume = Vec::new();
     let mut message = String::new();
     for item in answers {
-        let parse = if item.legacy {
-            response::parse_history
-        } else {
-            response::parse
-        };
-        let Ok(mut answer) = parse(&item.text) else {
+        let Ok(mut answer) = response::parse(&item.text) else {
             continue;
         };
         if answer.html.is_some() {
@@ -427,25 +418,10 @@ fn resume_button(titles: &[String], count: usize) -> String {
 }
 
 #[test]
-fn history_requires_titles_after_upgrade() {
-    let answers = [("old", true), ("new", false)].map(|(id, legacy)| Completed {
-        id: id.into(),
-        legacy,
-        text: "<view>Missing title</view>".into(),
-        model: String::new(),
-        seconds: 1.0,
-    });
-    let pages = history_pages(answers.into());
-    assert_eq!(pages.len(), 1);
-    assert_eq!(pages[0].message, "old");
-}
-
-#[test]
 fn loading_offers_commands_that_may_have_been_missed() {
     let load = |texts: &[&str]| {
         let answers = texts.iter().enumerate().map(|(i, text)| Completed {
             id: format!("msg_{i}"),
-            legacy: false,
             text: (*text).into(),
             model: String::new(),
             seconds: 1.0,
@@ -847,7 +823,7 @@ impl Client {
         }
         Ok(serde_json::from_value(item)?)
     }
-    pub async fn session_info(&self, session: &str) -> Result<Option<(String, String)>> {
+    pub async fn exists(&self, session: &str) -> Result<bool> {
         ensure!(response::id(session, "ses_"), "Invalid session ID");
         let response = self
             .http
@@ -856,32 +832,31 @@ impl Client {
             .send()
             .await?;
         if response.status() == reqwest::StatusCode::NOT_FOUND {
-            return Ok(None);
+            return Ok(false);
         }
         let info = response.error_for_status()?.json::<Value>().await?["data"].take();
         ensure!(is_voice(&info, session), "Not a voice conversation");
-        let model = &info["model"];
-        let mut selection = format!("{}/{}", field(model, "providerID")?, field(model, "id")?);
-        if let Some(v) = model["variant"].as_str() {
-            selection.push('#');
-            selection.push_str(v)
-        }
-        Ok(Some((field(&info, "title")?.into(), selection)))
+        Ok(true)
     }
 
+    // The first update holds the whole conversation. None means that it was deleted.
     pub async fn history(
         &self,
         session: &str,
-    ) -> Result<Option<(String, String, Vec<Page>, VoiceUpdate)>> {
-        let Some((title, selection)) = self.session_info(session).await? else {
-            return Ok(None);
-        };
-        let mut update = self.voice_update(session, "").await?;
+        item: Value,
+    ) -> Result<Option<(Vec<Page>, VoiceUpdate)>> {
+        if let Some(error) = item["error"].as_str() {
+            if matches!(self.exists(session).await, Ok(false)) {
+                return Ok(None);
+            }
+            anyhow::bail!("{error}");
+        }
+        let mut update = serde_json::from_value(item)?;
         let pages = self.history_pages(&mut update).await?;
-        Ok(Some((title, selection, pages, update)))
+        Ok(Some((pages, update)))
     }
 
-    pub async fn history_pages(&self, update: &mut VoiceUpdate) -> Result<Vec<Page>> {
+    async fn history_pages(&self, update: &mut VoiceUpdate) -> Result<Vec<Page>> {
         let mut pages = history_pages(std::mem::take(&mut update.answers));
         if let Some(page) = pages.last_mut().filter(|p| !p.resume.is_empty()) {
             let requests: Vec<_> = page.resume.iter().map(|id| json!({"id":id})).collect();
@@ -907,28 +882,16 @@ impl Client {
         const INLINE_LIMIT: u64 = 16 * 1024 * 1024;
         ensure!(response::path(path), "Invalid artifact path");
         // The metadata RPC authorizes the snapshot path even on a cache hit.
-        if let Ok(download) = self.download(session, message, path).await {
-            ensure!(
-                download.size <= INLINE_LIMIT,
-                "Resource exceeds 16 MiB. Use a download link."
-            );
-            let mut data = Vec::with_capacity(download.size as usize);
-            download
-                .save(&mut data)
-                .await
-                .with_context(|| format!("Could not load {path}"))?;
-            return Ok(data);
-        }
-        // Compatibility with servers that only implement the inline RPC.
-        let result = self
-            .rpc(
-                "artifact_file",
-                json!({"sessionId":session,"messageId":message,"path":path}),
-            )
+        let download = self.download(session, message, path).await?;
+        ensure!(
+            download.size <= INLINE_LIMIT,
+            "Resource exceeds 16 MiB. Use a download link."
+        );
+        let mut data = Vec::with_capacity(download.size as usize);
+        download
+            .save(&mut data)
             .await
             .with_context(|| format!("Could not load {path}"))?;
-        let data = STANDARD.decode(result["data"].as_str().context("Missing data")?)?;
-        ensure!(data.len() as u64 <= INLINE_LIMIT, "Resource exceeds 16 MiB");
         Ok(data)
     }
 
@@ -1142,9 +1105,9 @@ mod tests {
                 .unwrap();
             }
         });
-        assert!(api.session_info("ses_a").await?.is_none());
+        assert!(!api.exists("ses_a").await?);
         for _ in 0..3 {
-            assert!(api.session_info("ses_a").await.is_err());
+            assert!(api.exists("ses_a").await.is_err());
         }
         worker.join().unwrap();
         Ok(())
