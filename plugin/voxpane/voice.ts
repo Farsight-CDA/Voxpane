@@ -68,6 +68,18 @@ export async function sendVoice(ctx: Plugin.Context, signal: AbortSignal, input:
   })
 }
 
+type FinishedAnswer = Extract<SessionMessageInfo, { type: "assistant" }> & { time: { completed: number } }
+
+function stopped(message: SessionMessageInfo): message is FinishedAnswer {
+  return message.type === "assistant" && message.finish === "stop"
+    && message.time.completed !== undefined && !message.error
+}
+
+// Updates can be served from a different plugin location while the session
+// hook is still archiving the files referenced by a newly visible answer.
+const host = globalThis as typeof globalThis & { voxpanePublishing?: Map<string, Promise<void>> }
+const publishing = host.voxpanePublishing ??= new Map()
+
 export async function registerVoice(ctx: Plugin.Context) {
   if (!ctx.location.project.id.startsWith("scratch-")) return
   const voice = async (sessionID: string) => isVoice(await ctx.session.get({ sessionID }))
@@ -179,28 +191,42 @@ export async function registerVoice(ctx: Plugin.Context) {
     }
   })
 
-  await ctx.session.hook("experimental.idle", async ({ sessionID }) => {
+  // With queued input OpenCode skips idle. The step hook runs before delivery,
+  // while the previous user still owns the answer and its files are intact.
+  await ctx.session.hook("experimental.step", async ({ sessionID, first }) => {
+    if (!first) await publish(sessionID)
+  })
+  await ctx.session.hook("experimental.idle", ({ sessionID }) => publish(sessionID))
+
+  async function publish(sessionID: string) {
+    const pending = publishAnswer(sessionID)
+    publishing.set(sessionID, pending)
+    try { await pending }
+    finally { if (publishing.get(sessionID) === pending) publishing.delete(sessionID) }
+  }
+
+  async function publishAnswer(sessionID: string) {
     if (!await voice(sessionID)) return
-    const messages = await ctx.session.context({ sessionID })
-    const last = messages.findLast(message => message.type === "assistant" || message.type === "user" || message.type === "idle")
-    if (last?.type !== "assistant") return
-    const text = last.content.filter(part => part.type === "text").map(part => part.text).join("\n").trim()
-    if (!text || Buffer.byteLength(text) > maxCardBytes || text.includes("\0")) return
-    // Background results inherit the last delivered user even across idle and compaction.
-    // A queued prompt is still in the inbox and must not change this answer's owner.
-    let client
+    let client, title, messageId
     try {
       client = await serviceClient()
+      // Avoid loading the entire conversation on every tool step.
+      const [last] = (await client.message.list({ sessionID, order: "desc", limit: 1 })).data
+      if (!last || !stopped(last)) return
+      const text = last.content.filter(part => part.type === "text").map(part => part.text).join("\n").trim()
+      if (!text || Buffer.byteLength(text) > maxCardBytes || text.includes("\0")) return
+      title = viewTitle(text)
+      if (!title) return
+      messageId = last.id
+      // Background results inherit the last delivered user across compaction.
       const { data } = await client.message.list({ sessionID, type: "user", order: "desc", limit: 1 })
       if (data[0]?.metadata?.voxpane !== true) return
     } catch (error) {
       console.warn("Voxpane could not determine snapshot ownership", error)
       return
     }
-    const title = viewTitle(text)
-    if (!title) return
     try {
-      await createSnapshot({ sessionId: sessionID, messageId: last.id }, ctx.location.directory)
+      await createSnapshot({ sessionId: sessionID, messageId }, ctx.location.directory)
     } catch (error) {
       console.warn("Voxpane could not snapshot inline resources", error)
     }
@@ -214,7 +240,7 @@ export async function registerVoice(ctx: Plugin.Context) {
     } catch (error) {
       console.warn("Voxpane could not save the conversation title", error)
     }
-  })
+  }
 
   // Check the delivered turn, not a queued prompt or the session's origin.
   await ctx.permission.hook("evaluate", async event => {
@@ -315,7 +341,6 @@ async function completed(client: OpenCodeClient, sessionID: string, after: strin
   let voice: { legacy: boolean } | false | undefined
   const owner = (m: Extract<SessionMessageInfo, { type: "user" }>) =>
     m.metadata?.voxpane === true ? { legacy: m.metadata.voxpaneTitled !== true } : false
-  let succeeded = false
   let candidate = ""
   let lastAnswerId = ""
   // Scan newest first. Even a status-only read needs the user marker behind
@@ -325,8 +350,7 @@ async function completed(client: OpenCodeClient, sessionID: string, after: strin
     for (const message of page.data) {
       if (message.id === after) collecting = false
       if (collecting) messages.push(message)
-      if (message.type === "idle") succeeded = message.outcome === "succeeded"
-      if (succeeded && !candidate && message.type === "assistant"
+      if (!candidate && stopped(message)
         && message.content.some(p => p.type === "text" && p.text.trim())) {
         candidate = message.id
       }
@@ -336,7 +360,6 @@ async function completed(client: OpenCodeClient, sessionID: string, after: strin
       if (!collecting) voice ??= marked
       if (!collecting && lastAnswerId) break scan
       candidate = ""
-      succeeded = false
     }
     cursor = page.cursor.next ?? undefined
   } while (cursor)
@@ -344,26 +367,27 @@ async function completed(client: OpenCodeClient, sessionID: string, after: strin
   if (after === undefined) return { lastAnswerId }
 
   const answers = []
-  let last: { id: string, text: string, model: string } | undefined
   let start: number | undefined
   for (const m of messages.reverse()) {
     start ??= m.time.created
     if (m.type === "user") {
       voice = owner(m)
-      last = undefined
-    } else if (voice && m.type === "assistant") {
+      start = m.time.created
+    } else if (stopped(m)) {
+      after = m.id
+      const seconds = Math.max(0, m.time.completed - start) / 1000
+      start = undefined
+      if (!voice) continue
       const text = m.content.filter(p => p.type === "text").map(p => p.text).join("\n").trim()
       const { providerID, id, variant } = m.model
-      if (text) last = { id: m.id, text, model: `${providerID}/${id}${variant ? "#" + variant : ""}` }
+      if (text) answers.push({ ...voice, id: m.id, text, seconds, model: `${providerID}/${id}${variant ? "#" + variant : ""}` })
     } else if (m.type === "idle") {
       after = m.id
       if (voice && m.outcome === "failed") answers.push({ ...voice, id: m.id, text: "", model: "", seconds: 0 })
-      if (voice && last && m.outcome === "succeeded") {
-        answers.push({ ...voice, ...last, seconds: Math.max(0, m.time.created - start) / 1000 })
-      }
-      start = last = undefined
+      start = undefined
     }
   }
+  if (answers.length) await publishing.get(sessionID)
   return { after, answers, lastAnswerId }
 }
 

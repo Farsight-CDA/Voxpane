@@ -43,7 +43,7 @@ test("voice_update mixes status, history and isolated errors in request order", 
   service.experimental = { job: { list: async () => [] } }
   listMessages.mockResolvedValue({ data: [
     { type: "idle", id: "msg_done", outcome: "succeeded", time: { created: 2000 } },
-    { type: "assistant", id: "msg_answer", model, content: [{ type: "text", text: "Hello" }], time: { created: 1000 } },
+    { type: "assistant", id: "msg_answer", model, finish: "stop", content: [{ type: "text", text: "Hello" }], time: { created: 1000, completed: 1900 } },
     { type: "user", metadata: { voxpane: true }, time: { created: 0 } },
   ], cursor: {} })
   try {
@@ -79,6 +79,10 @@ test("voice updates pair completed pages with job activity across idle boundarie
     messages.push({ type, id: `msg_${messages.length}`, time: { created: messages.length * 1000 }, ...fields })
   }
   const answer = text => add("assistant", { model, content: [{ type: "text", text }] })
+  const stop = () => {
+    messages.at(-1).finish = "stop"
+    messages.at(-1).time.completed = messages.length * 1000
+  }
   const idle = () => add("idle", { outcome: "succeeded" })
   let jobs = [{ kind: "subagent", sessionID }, { kind: "shell", sessionID: "ses_child" }]
   let time = { busy: 1, idle: 2 }
@@ -100,6 +104,7 @@ test("voice updates pair completed pages with job activity across idle boundarie
   const update = (after = "") => readUpdate(client, sessionID, after, context.signal)
   add("user", { metadata: { voxpane: true, voxpaneTitled: true } })
   answer("first")
+  stop()
   idle()
   const first = await update()
   expect(first).toMatchObject({ busy: true, owners: [sessionID, "ses_child"], after: "msg_2",
@@ -113,6 +118,7 @@ test("voice updates pair completed pages with job activity across idle boundarie
   // Finish during the read, after the last page but before sampling jobs.
   const listJobs = client.experimental.job.list
   client.experimental.job.list = input => {
+    stop()
     idle()
     time = { busy: 3, idle: 4 }
     client.experimental.job.list = listJobs
@@ -121,6 +127,7 @@ test("voice updates pair completed pages with job activity across idle boundarie
   expect(await update(first.after)).toMatchObject({ busy: false, answers: [{ text: "second", legacy: false }] })
   add("synthetic")
   answer("third")
+  stop()
   idle()
   const final = await update(first.after)
   expect(final.busy).toBe(false)
@@ -151,6 +158,34 @@ test("voice updates pair completed pages with job activity across idle boundarie
   add("idle", { outcome: "failed" })
   expect((await readUpdate(client, sessionID, undefined, context.signal)).lastAnswerId).toBe(final.answers[1].id)
   await expect(update("missing")).rejects.toThrow("checkpoint")
+
+  const checkpoint = messages.at(-1).id
+  time = { busy: 5, idle: 4 }
+  add("user", { metadata: { voxpane: true } })
+  answer("tool commentary")
+  messages.at(-1).finish = "tool-calls"
+  messages.at(-1).time.completed = messages.length * 1000
+  answer("before background")
+  messages.at(-1).finish = "stop"
+  expect((await update(checkpoint)).answers).toEqual([])
+  stop()
+  const live = await update(checkpoint)
+  expect(live).toMatchObject({ busy: true, after: messages.at(-1).id, lastAnswerId: messages.at(-1).id,
+    answers: [{ text: "before background", seconds: 3 }] })
+  add("synthetic")
+  answer("before queued prompt")
+  stop()
+  add("user", { metadata: { voxpane: true, voxpaneTitled: true } })
+  answer("after queued prompt")
+  stop()
+  const next = await update(live.after)
+  expect(next.answers.map(a => [a.text, a.legacy, a.seconds])).toEqual([
+    ["before queued prompt", true, 2], ["after queued prompt", false, 2],
+  ])
+  expect((await readUpdate(client, sessionID, undefined, context.signal)).lastAnswerId).toBe(next.after)
+  idle()
+  expect((await update(next.after)).answers).toEqual([])
+  expect((await update(checkpoint)).answers).toEqual([...live.answers, ...next.answers])
 })
 
 test("only complete inline views supply a title", async () => {
@@ -366,11 +401,11 @@ test("idle publishes immutable voice artifacts and confines reads to the request
   const rename = mock(async () => {})
   service.session = { update: rename }
   const user = { type: "user", metadata: { voxpane: true } }
-  listMessages.mockResolvedValue({ data: [user] })
-  const assistant = { type: "assistant", id: snapshot.messageId, content: [
+  const assistant = { type: "assistant", id: snapshot.messageId, finish: "stop", time: { completed: 1 }, content: [
     { type: "text", text: `<resume sessionId="ses_other" />\n<view title="Test" size="large"><a href="index.html">Open</a></view>` },
   ] }
   let messages = [user, assistant]
+  listMessages.mockImplementation(async ({ type }) => ({ data: [type === "user" ? user : messages.at(-1)] }))
   const info = { ...voiceInfo(sessionId), title: "Voxpane voice question" }
   const { hooks, handlers, dispose } = await location({}, { context: async () => messages, get: async () => info }, {}, workspace)
   const idle = () => hooks["experimental.idle"]({ sessionID: sessionId })
@@ -382,7 +417,14 @@ test("idle publishes immutable voice artifacts and confines reads to the request
     await writeFile(join(workspace, "index.html"), "first")
     await writeFile(join(workspace, "notes.txt"), "also published")
     await writeFile(join(workspace, "assets/image.png"), Buffer.from([0, 255, 1]))
-    await idle()
+    const step = first => hooks["experimental.step"]({ sessionID: sessionId, first })
+    await step(true)
+    assistant.finish = "tool-calls"
+    await step(false)
+    expect(rename).not.toHaveBeenCalled()
+    await expect(read("index.html")).rejects.toThrow()
+    assistant.finish = "stop"
+    await step(false)
     expect(rename).toHaveBeenCalledWith({ sessionID: sessionId, title: "Test", metadata: { ...info.metadata, voxpaneViewTitle: "Test" } })
     Object.assign(info, rename.mock.calls[0][0])
     expect((await read("index.html")).toString()).toBe("first")
@@ -420,13 +462,14 @@ test("compacted inline answers follow delivered voice prompts across background 
   const { directory } = await scratch()
   await writeFile(join(directory, "logo.svg"), "<svg/>")
   await writeFile(join(directory, "index.html"), "manual")
-  const assistant = { type: "assistant", id: "msg_inline", content: [{ type: "text", text: '<view title="Logo"><img src="logo.svg"></view>' }] }
+  const assistant = { type: "assistant", id: "msg_inline", finish: "stop", time: { completed: 1 }, content: [{ type: "text", text: '<view title="Logo"><img src="logo.svg"></view>' }] }
   const messages = [{ type: "compaction" }, assistant]
   const { hooks, handlers, dispose } = await location({}, { context: async () => messages }, {}, directory)
   const idle = () => hooks["experimental.idle"]({ sessionID: sessionId })
   const file = (path = "logo.svg") => handlers.artifact_file({ sessionId, messageId: assistant.id, path })
   listMessages.mockReset()
-  listMessages.mockResolvedValue({ data: [{ type: "user", metadata: { voxpane: true } }] })
+  let users = [{ type: "user", metadata: { voxpane: true } }]
+  listMessages.mockImplementation(async ({ type }) => ({ data: type === "user" ? users : [messages.at(-1)] }))
   try {
     await hooks.prompt({ sessionID: sessionId, prompt: { text: "queued manual input" } })
     await idle()
@@ -436,7 +479,7 @@ test("compacted inline answers follow delivered voice prompts across background 
     assistant.id = "msg_background"
     await idle()
     expect((await file()).data).toBeDefined()
-    listMessages.mockResolvedValue({ data: [{ type: "user", metadata: { voxpane: false } }] })
+    users = [{ type: "user", metadata: { voxpane: false } }]
     assistant.id = "msg_manual_inline"
     await idle()
     await expect(file()).rejects.toThrow()
@@ -444,7 +487,7 @@ test("compacted inline answers follow delivered voice prompts across background 
     assistant.id = "msg_manual_file"
     await idle()
     await expect(file("index.html")).rejects.toThrow()
-    listMessages.mockResolvedValue({ data: [] })
+    users = []
     assistant.id = "msg_missing"
     await idle()
     await expect(file()).rejects.toThrow()
