@@ -48,6 +48,10 @@ try {
       async invoke(_, { op, input }) {
         window.calls.push(op)
         if (op === "camera") return window.photo ?? {}
+        if (op === "gallery") {
+          window.galleryLimit = input.limit
+          return { files: window.picked ?? [] }
+        }
         if (op === "clipboard") return { name: "clipboard.png", data: "YWJj", size: 3 }
         if (op === "settingsVisible") window.settingsBackEnabled = input.visible
         if (op === "profiles") return { profiles: window.profiles }
@@ -217,7 +221,7 @@ try {
   await sheet.evaluate(d => Promise.all(d.getAnimations().map(a => a.finished)))
   assert.equal(await sheet.evaluate(d => d.getBoundingClientRect().bottom), 915)
   assert.equal(await sheet.locator("small").isVisible(), false)
-  assert.deepEqual(await sheet.locator(".sources button").allInnerTexts(), ["Camera", "Files", "Paste"])
+  assert.deepEqual(await sheet.locator(".sources button").allInnerTexts(), ["Camera", "Gallery", "Files", "Paste"])
   const buttonsY = (await sheet.locator(".camera").boundingBox()).y
   await page.tap("#attachments .camera")
   assert.equal(await page.locator("#attachments li").count(), 0)
@@ -242,6 +246,23 @@ try {
   assert.equal(await page.locator("#attachments li").count(), 2)
   await page.getByRole("button", { name: "Remove photo.jpg" }).tap()
   await page.getByRole("button", { name: "Remove clipboard.png" }).tap()
+  await page.tap("#attachments .gallery")
+  assert.equal(await page.evaluate(() => window.galleryLimit), 16)
+  assert.equal(await page.locator("#attachments li").count(), 0)
+  await page.evaluate(() => {
+    window.picked = ["a.jpg", "b.jpg"].map(name => ({ ...window.photo, name }))
+  })
+  await page.tap("#attachments .gallery")
+  await page.getByText("b.jpg").waitFor()
+  assert.equal(await page.locator("#attachments li").count(), 2)
+  await page.evaluate(() => {
+    window.picked = Array.from({ length: 15 }, (_, i) => ({ ...window.photo, name: `${i}.jpg` }))
+  })
+  await page.tap("#attachments .gallery")
+  await page.getByText("Select up to 16 files.").waitFor()
+  assert.equal(await page.evaluate(() => window.galleryLimit), 14)
+  assert.equal(await page.locator("#attachments li").count(), 2)
+  for (const name of ["a.jpg", "b.jpg"]) await page.getByRole("button", { name: `Remove ${name}` }).tap()
   await page.setInputFiles("#attachments input", Array.from({ length: 16 }, (_, i) =>
     ({ name: `item-${i}.txt`, mimeType: "text/plain", buffer: Buffer.from("x") })))
   await sheet.locator("li").nth(15).waitFor({ state: "attached" })

@@ -6,12 +6,16 @@ import android.app.AlertDialog
 import android.content.ClipboardManager
 import android.content.Intent
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import androidx.core.content.FileProvider
 import android.net.Uri
 import android.webkit.MimeTypeMap
 import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.ActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia
+import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
 import app.tauri.annotation.ActivityCallback
 import android.provider.DocumentsContract
 import android.content.pm.PackageManager
@@ -31,12 +35,15 @@ import app.tauri.annotation.PermissionCallback
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Channel
 import app.tauri.plugin.Invoke
+import app.tauri.plugin.JSArray
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
 import kotlin.concurrent.thread
+
+private const val MAX_ATTACHMENT_BYTES = 64 * 1024 * 1024
 
 @InvokeArg
 class StartArgs {
@@ -132,6 +139,54 @@ class VoicePlugin(private val host: Activity) : Plugin(host) {
     }
 
     @Command
+    fun gallery(invoke: Invoke) {
+        val limit = invoke.getArgs().getInt("limit")
+        host.runOnUiThread {
+            try {
+                val request = PickVisualMediaRequest(PickVisualMedia.ImageOnly)
+                // The multiple picker rejects a limit of one.
+                val intent = if (limit > 1) PickMultipleVisualMedia(limit).createIntent(host, request)
+                else PickVisualMedia().createIntent(host, request)
+                startActivityForResult(invoke, intent, "picked")
+            } catch (_: Exception) {
+                invoke.reject("Could not open the gallery.")
+            }
+        }
+    }
+
+    @ActivityCallback
+    fun picked(invoke: Invoke, result: ActivityResult) {
+        val uris = PickMultipleVisualMedia().parseResult(result.resultCode, result.data)
+        thread {
+            try {
+                val files = JSArray()
+                var room = MAX_ATTACHMENT_BYTES
+                for ((index, uri) in uris.withIndex()) {
+                    val file = encode(imageName(uri, index), checkNotNull(host.contentResolver.openInputStream(uri)), room)
+                    if (file == null) {
+                        invoke.reject("Selected photos exceed 64 MiB.")
+                        return@thread
+                    }
+                    room -= file.getInt("size")
+                    files.put(file)
+                }
+                invoke.resolve(JSObject().put("files", files))
+            } catch (_: Exception) {
+                invoke.reject("Could not read the selected photos.")
+            }
+        }
+    }
+
+    private fun imageName(uri: Uri, index: Int): String {
+        val resolver = host.contentResolver
+        val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { if (it.moveToFirst()) it.getString(0) else null }
+        if (!name.isNullOrEmpty()) return name
+        val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(resolver.getType(uri)) ?: "img"
+        return "gallery-${System.currentTimeMillis()}-$index.$ext"
+    }
+
+    @Command
     fun clipboard(invoke: Invoke) {
         thread {
             try {
@@ -158,22 +213,26 @@ class VoicePlugin(private val host: Activity) : Plugin(host) {
     }
 
     private fun attach(invoke: Invoke, name: String, input: InputStream) {
+        val file = encode(name, input, MAX_ATTACHMENT_BYTES)
+        if (file == null) invoke.reject("Attachment exceeds 64 MiB.")
+        else invoke.resolve(file)
+    }
+
+    /** Returns null when the input is larger than [limit] bytes. */
+    private fun encode(name: String, input: InputStream, limit: Int): JSObject? {
         val output = ByteArrayOutputStream()
         input.use {
             val buffer = ByteArray(8192)
             while (true) {
                 val count = it.read(buffer)
                 if (count < 0) break
-                if (output.size() + count > 64 * 1024 * 1024) {
-                    invoke.reject("Attachment exceeds 64 MiB.")
-                    return
-                }
+                if (output.size() + count > limit) return null
                 output.write(buffer, 0, count)
             }
         }
         check(output.size() > 0)
-        invoke.resolve(JSObject().put("name", name).put("size", output.size())
-            .put("data", Base64.encodeToString(output.toByteArray(), Base64.NO_WRAP)))
+        return JSObject().put("name", name).put("size", output.size())
+            .put("data", Base64.encodeToString(output.toByteArray(), Base64.NO_WRAP))
     }
 
     @Command

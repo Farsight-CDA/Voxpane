@@ -1,5 +1,5 @@
 import { answerDocument } from "./answer"
-import { attachments } from "./attachments"
+import { attachments, type Upload as Attachment } from "./attachments"
 import { questions, type Draft, type Question } from "./question"
 import { uploads, type Upload } from "./upload"
 import { settingsTabs } from "./tabs"
@@ -19,6 +19,7 @@ const talk = button("talk")
 const attach = button("attach")
 const sheet = attachments(attach, {
   camera: () => invoke("camera"),
+  gallery: async limit => (await invoke<{ files: Attachment[] }>("gallery", { limit })).files,
   clipboard: () => invoke("clipboard"),
   sheetVisible: registerBack,
 })

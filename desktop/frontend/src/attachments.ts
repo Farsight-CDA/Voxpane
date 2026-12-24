@@ -1,5 +1,6 @@
 export interface Upload { name: string; data: string; size: number }
 const attachmentMiB = 64
+const maxFiles = 16
 
 function bytes(size: number) {
   if (size < 1024) return `${size} B`
@@ -21,6 +22,7 @@ function encode(file: File): Promise<Upload> {
 type Sources = {
   clipboard: () => Promise<Upload>
   camera?: () => Promise<Upload | null>
+  gallery?: (limit: number) => Promise<Upload[]>
   sheetVisible?: (visible: boolean) => void
 }
 
@@ -93,6 +95,10 @@ export function attachments(trigger: HTMLButtonElement, sources: Sources, change
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h3l2-3h6l2 3h3a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2Z"/><circle cx="12" cy="13" r="4"/></svg>
       Camera
     </button>` : ""}
+    ${sources.gallery ? `<button class="gallery">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>
+      Gallery
+    </button>` : ""}
     <button class="choose" autofocus>
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 6a2 2 0 0 1 2-2h6l3 3h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2ZM2 10h20"/></svg>
       Files
@@ -119,7 +125,7 @@ export function attachments(trigger: HTMLButtonElement, sources: Sources, change
     badge.textContent = files.length ? String(files.length) : ""
     const total = files.reduce((sum, file) => sum + file.size, 0)
     summary.textContent = files.length
-      ? `${files.length} of 16 files · ${bytes(total)} of ${attachmentMiB} MiB`
+      ? `${files.length} of ${maxFiles} files · ${bytes(total)} of ${attachmentMiB} MiB`
       : ""
     progress.value = total
     progress.hidden = !files.length
@@ -143,22 +149,25 @@ export function attachments(trigger: HTMLButtonElement, sources: Sources, change
       return row
     }))
   }
-  async function update(next: Upload[], added: File[] = [], read?: () => Promise<Upload | null>) {
+  async function update(next: Upload[], added: File[] = [], read?: () => Promise<Upload | Upload[] | null>) {
     if (done.disabled) return
     buttons.forEach(button => button.disabled = true)
     list.inert = true
     error.textContent = ""
     try {
       const current = files
-      if (next.length + added.length + Number(!!read) > 16)
-        throw Error("Select up to 16 files.")
+      if (next.length + added.length + Number(!!read) > maxFiles)
+        throw Error(`Select up to ${maxFiles} files.`)
       if (read) {
-        const upload = await read()
-        if (!upload?.name) return
-        next = [...next, upload]
+        // A cancelled camera resolves without a name, a cancelled gallery without files.
+        const uploads = [await read()].flat().filter(upload => !!upload?.name) as Upload[]
+        if (!uploads.length) return
+        next = [...next, ...uploads]
+        // Some document pickers ignore the requested limit.
+        if (next.length > maxFiles) throw Error(`Select up to ${maxFiles} files.`)
       }
       if ([...next, ...added].reduce((n, file) => n + file.size, 0) > attachmentMiB * 1024 * 1024)
-        throw Error(`Select up to 16 files totaling at most ${attachmentMiB} MiB.`)
+        throw Error(`Select up to ${maxFiles} files totaling at most ${attachmentMiB} MiB.`)
       const result = [...next, ...await Promise.all(added.map(encode))]
       if (current !== files) return
       await change?.(result)
@@ -171,6 +180,8 @@ export function attachments(trigger: HTMLButtonElement, sources: Sources, change
   }
   const camera = dialog.querySelector<HTMLButtonElement>(".camera")
   if (camera) camera.onclick = () => update(files, [], sources.camera)
+  const gallery = dialog.querySelector<HTMLButtonElement>(".gallery")
+  if (gallery) gallery.onclick = () => update(files, [], () => sources.gallery!(maxFiles - files.length))
   const paste = dialog.querySelector<HTMLButtonElement>(".clipboard")!
   paste.onclick = () => update(files, [], sources.clipboard)
   dialog.onkeydown = e => {
