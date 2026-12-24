@@ -1,6 +1,7 @@
 import { answerDocument } from "./answer"
 import { attachments } from "./attachments"
 import { questions, type Draft, type Question } from "./question"
+import { uploads, type Upload } from "./upload"
 import { settingsTabs } from "./tabs"
 import { modelPicker, modelSummary } from "./modelPicker"
 import type { Model, Page } from "./ipc"
@@ -22,8 +23,6 @@ const sheet = attachments(attach, {
   sheetVisible: registerBack,
 })
 attach.onclick = () => sheet.open()
-// Shorter presses are accidental.
-const tapDuration = 180
 const retry = button("retry")
 const status = (text: string) => {
   document.querySelector("footer")!.textContent = text === "Hold to talk" && pages.length ? "" : text
@@ -37,14 +36,22 @@ answerMic.append(talk.querySelector("svg")!.cloneNode(true))
 const asked = questions(el("question"), answerMic, {
   submit: async (id, reply) => {
     if (busy) throw Error("Try again in a moment")
-    lock(true)
-    try {
-      await invoke("answer", { id, ...reply, model: choices.get(current) || defaultModel, files: reply.voice.length ? sheet.files : [] })
-      if (reply.voice.length) sheet.clear()
-    } finally { lock(false) }
+    // Other conversations stay usable while the recordings are sent.
+    const session = current
+    await invoke("answer", { id, ...reply, files: reply.voice.length ? sheet.files : [] })
+    if (session !== current) return
+    if (reply.voice.length) sheet.clear()
     schedule()
   },
 })
+const upload = uploads({
+  retry: () => invoke("retryUpload"),
+  discard: () => invoke("discardUpload"),
+  change: () => workingState(working),
+})
+// Recordings of the other conversations. The new one has no ID yet.
+let elsewhere = new Map<string, Upload>()
+const unsent = () => [...elsewhere.values()].some(u => u.error)
 // Keep only snapshot paths and scroll positions, not another copy of each document.
 type Visit = { path: string | null; y: number }
 let trail: Visit[] = []
@@ -53,7 +60,6 @@ let generation = 0
 let ready = false
 let busy = false
 let pointer: number | undefined
-let deadline: number
 let started: Promise<void>
 type Dock = { x: number; y: number }
 type Profile = { id: string; name: string; mode: string; server?: string }
@@ -122,12 +128,15 @@ function saveChoice(id: string, value: string, listening = false) {
     }
   })
 }
-type Update = Snapshot & { pages: Page[]; session: string; resume: string[]; errors: string[]; refresh: boolean }
+type Update = Snapshot & { pages: Page[]; session: string; resume: string[]; errors: string[]; refresh: boolean; upload?: Upload | null }
 type Failure = { error: string; retry: boolean; delay: number }
 const stopButton = button("stop")
+let working = false
 function workingState(active: boolean) {
+  working = active
   const session = sessions.get(current)
   if (session) session.busy = active
+  active ||= upload.sending
   stopButton.hidden = !active
   button("switcher").setAttribute("aria-busy", String(active))
   el("sessions").querySelector('[aria-current="true"]')?.setAttribute("aria-busy", String(active))
@@ -229,6 +238,7 @@ function saveSessions() {
 function removeSession(id: string) {
   if (!sessions.delete(id)) return
   queued.delete(id)
+  elsewhere.delete(id)
   choices.delete(id)
   recent = recent.filter(s => s !== id)
   saveSessions()
@@ -241,6 +251,7 @@ function changeProfile(id: string, open: string[] = []) {
   current = ""
   clearPages()
   queued.clear()
+  elsewhere.clear()
   const previous = conversations.get(id)
   sessions = previous?.sessions ?? new Map()
   choices = previous?.choices ?? new Map()
@@ -405,7 +416,8 @@ function missingSessions(except = "") {
 function updateBadge() {
   const unread = [...sessions.values()].some(s => s.unread)
   button("switcher").classList.toggle("unread", unread)
-  button("switcher").setAttribute("aria-description", unread ? "Unread replies" : "")
+  button("switcher").classList.toggle("unsent", unsent())
+  button("switcher").setAttribute("aria-description", unsent() ? "Recording not sent" : unread ? "Unread replies" : "")
 }
 
 function applySnapshot(id: string, info: Snapshot) {
@@ -559,9 +571,23 @@ function renderSessions() {
     row.classList.toggle("unread", session.unread)
     if (session.unread) row.setAttribute("aria-description", "Unread reply")
     sessionOptions(item, id, label)
+    // Takes the place of the model.
+    const note = (text: string) => {
+      const summary = item.querySelector("small")!
+      delete summary.dataset.provider
+      summary.textContent = text
+    }
     if (session.question) {
       row.classList.add("asking")
-      item.querySelector("small")!.textContent = "Waiting for your answer"
+      note("Waiting for your answer")
+    }
+    const sending = current === id ? upload.current : elsewhere.get(id)
+    const kept = !!sending?.error || (current === id && asked.recorded)
+    if (sending || kept) {
+      row.dataset.session = id
+      row.classList.add(kept ? "unsent" : "sending")
+      row.style.setProperty("--sent", String(sending?.progress ?? 0))
+      note(kept ? "Recording not sent" : "Sending recording")
     }
     row.setAttribute("aria-current", String(current === id))
     row.setAttribute("aria-busy", String(session.busy))
@@ -571,20 +597,35 @@ function renderSessions() {
     }
     const close = item.querySelector<HTMLButtonElement>(".close-session")!
     close.setAttribute("aria-label", `Close conversation: ${label}`)
+    let asking = kept
     close.onclick = async () => {
+      if (asking) {
+        asking = false
+        note("Close again to discard the recording")
+        return
+      }
       // Closing dismisses the question like Escape in OpenCode, which also ends the turn.
       if (session.question) void invoke("dismiss", { session: id, id: session.question }).catch(() => {})
+      const active = current === id
       removeSession(id)
       renderSessions()
-      if (current !== id) return
-      menu.close()
+      if (active) {
+        menu.close()
+        await reset()
+      }
+      if (kept) {
+        await invoke("discardUpload", { session: id }).catch(e => status(String(e)))
+        elsewhere.delete(id)
+        updateBadge()
+      }
+      if (!active) return
       const next = recent[0] ?? sessions.keys().next().value
-      await reset()
       if (next && !current) await switchTo(next)
     }
     return item
   })
   el("sessions").replaceChildren(...rows.reverse())
+  button("new").querySelector("small")!.hidden = !elsewhere.get("")?.error
 }
 button("switcher").onclick = () => {
   menu.showModal()
@@ -630,6 +671,7 @@ function clearPages() {
   epoch++
   clearTimeout(timer)
   asked.render(null)
+  upload.clear()
   dirty = pendingSend = false
   deferred = undefined
   workingState(false)
@@ -640,12 +682,58 @@ function clearPages() {
   el("title").textContent = "New conversation"
 }
 
+type Outbox = { upload: Upload | null; elsewhere: [string, Upload][] }
+function showUploads(box: Outbox) {
+  upload.render(box.upload)
+  elsewhere = new Map(box.elsewhere)
+  updateBadge()
+}
+
+type UploadEvent = { event: "changed" | "created" | "delivered" | "failed"; session: string | null; upload: Upload | null }
+// Rebuild the open list only for a new state. Progress arrives too often for that.
+function followUpload(id: string, item: Upload | null) {
+  if (!menu.open || editing) return
+  const row = el("sessions").querySelector<HTMLElement>(`[data-session="${id}"]`)
+  if (item && !item.error && (row || !sessions.has(id))) row?.style.setProperty("--sent", String(item.progress))
+  else renderSessions()
+}
+window.addEventListener("voice-upload", e => {
+  const { event, session, upload: item } = (e as CustomEvent<UploadEvent>).detail
+  if (event === "created" && session && !current) {
+    current = session
+    selectModel(defaultModel)
+    remember(session)
+  }
+  const id = session ?? ""
+  if (id !== current) {
+    // A closed conversation finishes in the background. It comes back only if the user has to act.
+    if (session && (event === "created" || event === "failed")) remember(session)
+    if (session && !sessions.has(session)) return
+    if (item) elsewhere.set(id, item)
+    else elsewhere.delete(id)
+    if (event === "delivered" && session) queueStatus(session)
+    updateBadge()
+    followUpload(id, item)
+    return
+  }
+  upload.render(item)
+  followUpload(id, item)
+  if (event !== "delivered") return
+  asked.settle()
+  pendingSend = true
+  sentAt = Date.now()
+  workingState(true)
+  status("Working… Hold to add a follow-up")
+  schedule()
+})
+
 async function reset() {
   lock(true)
   try {
-    await invoke("new")
+    const box = await invoke<Outbox>("new")
     current = ""
     clearPages()
+    showUploads(box)
     selectModel(defaultModel)
     pollWorking()
     screen("conversation")
@@ -787,7 +875,7 @@ async function resume(id: string) {
   retry.hidden = true
   try {
     const ids = missingSessions(id).slice(0, 63)
-    const history = await invoke<Snapshot & {pages: Page[]; summaries: Summary[]; deleted?: boolean}>("resume", { id, ids })
+    const history = await invoke<Snapshot & Outbox & {pages: Page[]; summaries: Summary[]; deleted?: boolean}>("resume", { id, ids })
     if (history.deleted) {
       removeSession(id)
       status("Conversation deleted")
@@ -799,6 +887,7 @@ async function resume(id: string) {
     remember(id, history)
     cacheSummaries(history.summaries)
     pages.push(...history.pages)
+    showUploads(history)
     if (pages.length) await show(pages.length - 1)
     status(ready ? "Hold to talk" : "Tap to enable the microphone")
     workingState(history.busy)
@@ -870,8 +959,8 @@ async function updates() {
       return
     }
     if (update.busy || update.pages.length || update.errors.length || Date.now() - sentAt > 5000) pendingSend = false
-    const working = update.busy || pendingSend
-    workingState(working)
+    upload.render(update.upload)
+    workingState(update.busy || pendingSend)
     asked.render(update.question, pages.length > 0)
     status(update.errors.join(" · ") || (working ? pages.length || update.question ? "" : "Working…" :
       ready ? "Hold to talk" : "Tap to enable the microphone"))
@@ -890,7 +979,7 @@ stopButton.onclick = async () => {
   lock(true)
   status("Stopping…")
   try {
-    await invoke("stop")
+    upload.render(await invoke<Upload | null>("stop"))
     pendingSend = false
     schedule()
   } catch (e) { offerRefresh(e) }
@@ -921,7 +1010,6 @@ function validDock(value?: Dock): value is Dock {
 }
 let mic = talk
 let originX = 0, originY = 0
-let pressedAt = 0
 let dragging = false
 let cancelDrag: Promise<void> | undefined
 
@@ -962,7 +1050,6 @@ function microphone(target: HTMLButtonElement) {
     }
     mic = target
     pointer = e.pointerId
-    pressedAt = e.timeStamp
     originX = e.clientX
     originY = e.clientY
     mic.setPointerCapture(pointer)
@@ -970,7 +1057,7 @@ function microphone(target: HTMLButtonElement) {
     retry.hidden = true
     mic.classList.add("starting")
     status("")
-    started = invoke("start")
+    started = invoke("start", { model: choices.get(current) || defaultModel })
     const capture = started
     void started.then(() => {
       if (started !== capture || pointer !== e.pointerId || dragging) return
@@ -980,17 +1067,15 @@ function microphone(target: HTMLButtonElement) {
     }).catch(e => {
       if (started !== capture || pointer === undefined || dragging) return
       ready = false
-      void finish(false)
-      status(String(e))
+      void finish("cancel").then(() => status(String(e)))
     })
-    deadline = setTimeout(() => finish(false), 120000)
   }
 
   target.onpointermove = e => {
     if (pointer !== e.pointerId) return
     if (mic === answerMic) {
       // This one is not draggable. Sliding far off it discards the recording.
-      if (Math.hypot(e.clientX - originX, e.clientY - originY) > 110) void finish(false)
+      if (Math.hypot(e.clientX - originX, e.clientY - originY) > 110) void finish("cancel")
       return
     }
     if (!dragging) {
@@ -1008,59 +1093,50 @@ function microphone(target: HTMLButtonElement) {
   target.onpointerup = e => {
     if (pointer !== e.pointerId) return
     if (dragging) moveMic(e, true)
-    const tap = !dragging && e.timeStamp - pressedAt < tapDuration
-    void finish(!tap, tap)
+    void finish("send")
   }
   target.onpointercancel = target.onlostpointercapture = e => {
-    if (pointer === e.pointerId) void finish(false)
+    if (pointer === e.pointerId) void finish("keep")
   }
 }
 microphone(talk)
 microphone(answerMic)
 
-async function finish(send: boolean, tap = false) {
+// Keep a recording that was interrupted, so the user can decide whether to send it.
+async function finish(end: "send" | "keep" | "cancel") {
   if (pointer === undefined) return
   pointer = undefined
-  clearTimeout(deadline)
   const moved = dragging
   dragging = false
   if (moved) place()
-  send = send && !moved && mic.classList.contains("live")
+  // Released before the microphone was on.
+  const early = !mic.classList.contains("live")
+  if (moved || early) end = "cancel"
   mic.classList.remove("live", "starting", "dragging")
   asked.live(false)
   lock(true)
   try {
-    if (!send) {
+    if (end === "cancel") {
       await Promise.all([cancelDrag ?? invoke("cancel"), started.catch(() => {})])
-      status(moved || tap ? "Hold to talk" : "Recording cancelled")
+      status(moved || early ? "Hold to talk" : "Recording cancelled")
       return
     }
     await started
-    const selected = choices.get(current) || defaultModel
-    const session = await invoke<string | Draft | null>("send", { model: selected, files: sheet.files, draft: asked.draft })
+    const result = await invoke<{ upload: Upload | null } | Draft | null>("send", {
+      model: choices.get(current) || defaultModel, files: sheet.files, draft: asked.draft, keep: end === "keep",
+    })
     if (!document.hidden) void invoke("warmup").catch(() => {})
-    if (!session) {
-      status("Recording too quiet · Nothing sent")
-      return
+    if (!result) status("Too short or quiet · Nothing sent")
+    else if ("key" in result) asked.take(result)
+    else {
+      sheet.clear()
+      upload.render(result.upload)
+      status("")
     }
-    if (typeof session === "object") {
-      asked.take(session)
-      return
-    }
-    sheet.clear()
-    asked.settle()
-    current = session
-    selectModel(selected)
-    remember(current)
-    pendingSend = true
-    sentAt = Date.now()
-    workingState(true)
-    status("Working… Hold to add a follow-up")
-    schedule()
   } catch (e) {
-    if (send && pages.length) offerRefresh(e)
+    if (end !== "cancel" && pages.length) offerRefresh(e)
     else status(String(e))
   } finally { cancelDrag = undefined; lock(false) }
 }
-document.addEventListener("visibilitychange", () => { if (document.hidden) void finish(false) })
+document.addEventListener("visibilitychange", () => { if (document.hidden) void finish("keep") })
 void connect()

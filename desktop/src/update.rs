@@ -157,7 +157,9 @@ impl Startup {
                     let mut s = state(&app);
                     if s.activities != 0
                         || s.recording
-                        || s.cards.values().any(|c| c.busy || !c.files.is_empty())
+                        || s.cards
+                            .values()
+                            .any(|c| c.busy || !c.files.is_empty() || !c.outbox.is_empty())
                     {
                         continue;
                     }

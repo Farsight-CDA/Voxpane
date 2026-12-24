@@ -20,6 +20,7 @@ const MiB = 1024 * 1024
 const budget = 512 * MiB
 const attachmentLimit = 64 * MiB
 const inlineLimit = 16 * MiB
+export const recordingName = "question.wav"
 const segment = /^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$/
 const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)
 
@@ -249,11 +250,12 @@ async function install(temp: string, folder: string, name: string) {
 
 // Input manifests contain just this message's originals. They must never
 // replace latest.json, the incremental cache for whole-workspace snapshots.
+// A repeated delivery keeps the files of the first one.
 export async function receive<T>(snapshot: Snapshot, workspace: string, wav: string, uploads: Upload[],
   accept: (attachments: { path: string; hash: string; size: number }[]) => Promise<T>) {
   const dir = directory(snapshot)
   if (uploads.length > 16) throw Error("Too many attachments")
-  const recording = decode(wav, inlineLimit)
+  const recording = decode(wav, budget)
   const stage = uploads.length ? await mkdtemp(join(workspace, "..", "voxpane-")) : undefined
   try {
     let remaining = attachmentLimit
@@ -267,6 +269,12 @@ export async function receive<T>(snapshot: Snapshot, workspace: string, wav: str
     }
     return await writeSession(snapshot.sessionId, async () => {
       await prepare(dir)
+      const dest = join(dir, snapshot.messageId + ".json")
+      const previous = await manifest(dest)
+      if (previous) {
+        return accept(Object.entries(previous.files).filter(([path]) => path !== recordingName)
+          .map(([path, { hash, size }]) => ({ path, hash, size })))
+      }
       const folder = join(workspace, "attachments")
       if (stage) {
         if (!(await lstat(workspace)).isDirectory()) throw Error("Expected workspace directory")
@@ -279,14 +287,14 @@ export async function receive<T>(snapshot: Snapshot, workspace: string, wav: str
         await output.writeFile(bytes)
         return new Bun.CryptoHasher("sha256").update(bytes).digest("hex")
       })
-      files["question.wav"] = await original(recording)
+      files[recordingName] = await original(recording)
       for (const { name, temp, bytes } of pending) {
         const entry = await original(bytes)
         const path = await install(temp, folder, name)
         files[path] = entry
         attachments.push({ path, hash: entry.hash, size: entry.size })
       }
-      await publishManifest(dir, join(dir, snapshot.messageId + ".json"), files)
+      await publishManifest(dir, dest, files)
       return accept(attachments)
     })
   } finally { if (stage) await rm(stage, { recursive: true, force: true }) }
@@ -314,6 +322,15 @@ export async function download(input: Artifact) {
 export async function resource(input: Artifact) {
   const { size, hash } = await lookup(input)
   if (size > inlineLimit) throw Error("Resource exceeds 16 MiB. Use a download link.")
+  return { data: (await read(hash, size)).toString("base64") }
+}
+
+export async function recording(snapshot: Snapshot) {
+  const { size, hash } = await lookup({ ...snapshot, path: recordingName })
+  return read(hash, size)
+}
+
+async function read(hash: string, size: number) {
   const file = await open(objectPath(hash), flags)
   try {
     const info = await file.stat()
@@ -324,6 +341,6 @@ export async function resource(input: Artifact) {
       if (!bytesRead) throw Error("Truncated artifact")
       n += bytesRead
     }
-    return { data: data.toString("base64") }
+    return data
   } finally { await file.close() }
 }

@@ -3,13 +3,9 @@ use cpal::{
     traits::{DeviceTrait, HostTrait, StreamTrait},
     FromSample, SampleFormat, SizedSample,
 };
-use std::{
-    sync::{Arc, Mutex},
-    time::{Duration, Instant},
-};
+use std::sync::{Arc, Mutex};
 
 use crate::recording::{encode, RATE};
-pub const LIMIT: Duration = Duration::from_secs(300);
 
 pub fn devices() -> Result<Vec<String>> {
     Ok(cpal::default_host()
@@ -26,7 +22,6 @@ struct Buffer {
 
 pub struct Capture {
     stream: cpal::Stream,
-    start: Instant,
     buffer: Arc<Mutex<Buffer>>,
 }
 
@@ -51,24 +46,18 @@ impl Capture {
         };
         let stream = build(&device, &cfg.config(), buffer.clone())?;
         stream.play()?;
-        Ok(Self {
-            stream,
-            start: Instant::now(),
-            buffer,
-        })
+        Ok(Self { stream, buffer })
     }
 
     pub fn finish(self) -> Result<Option<Vec<u8>>> {
-        let elapsed = self.start.elapsed();
         drop(self.stream);
-        if elapsed <= Duration::from_millis(220) {
-            return Ok(None);
+        let b = self.buffer.lock().unwrap();
+        let take = encode(&b.samples)?;
+        // Keep what was recorded before the microphone failed.
+        match &b.error {
+            Some(error) if take.is_none() => bail!("{error}"),
+            _ => Ok(take),
         }
-        let mut b = self.buffer.lock().unwrap();
-        if let Some(error) = b.error.take() {
-            bail!("{error}")
-        }
-        encode(&b.samples)
     }
 }
 
@@ -93,9 +82,6 @@ where
                 count += 1;
                 phase += RATE;
                 while phase >= rate {
-                    if b.samples.len() >= RATE as usize * 300 {
-                        return;
-                    }
                     b.samples.push((sum / count as f32 * 32767.) as i16);
                     phase -= rate;
                 }

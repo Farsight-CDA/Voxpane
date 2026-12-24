@@ -52,14 +52,16 @@ export function questions(panel: HTMLElement, mic: HTMLButtonElement, { submit, 
   let settled = ""
   let step = 0
   let live = false
-  let sending = false
+  // The question whose answer is on its way. Another one can be on screen meanwhile.
+  let submitted = ""
   let replies = new Map<string, Set<string> | "voice">()
 
   const field = () => current!.fields[step]
+  const sending = () => !!current && submitted === current.id
   const last = () => step === current!.fields.length - 1
 
   async function send() {
-    if (!current || sending) return
+    if (!current || submitted) return
     const { id, fields } = current
     const reply: Reply = { answer: {}, voice: [] }
     for (const { key, multiple } of fields) {
@@ -68,14 +70,16 @@ export function questions(panel: HTMLElement, mic: HTMLButtonElement, { submit, 
       else if (value) reply.answer[key] = multiple ? [...value] : [...value][0]
     }
     error.textContent = ""
-    dialog.inert = sending = true
+    submitted = id
+    dialog.inert = true
     try {
       await submit(id, reply)
       settle(id)
     } catch (e) {
-      error.textContent = String(e)
+      if (current?.id === id) error.textContent = String(e)
     } finally {
-      dialog.inert = sending = false
+      submitted = ""
+      dialog.inert = false
     }
   }
 
@@ -87,7 +91,7 @@ export function questions(panel: HTMLElement, mic: HTMLButtonElement, { submit, 
   }
 
   function go(next: number) {
-    if (!current || sending || live || next < 0 || next >= current.fields.length) return
+    if (!current || sending() || live || next < 0 || next >= current.fields.length) return
     step = next
     update()
     moved?.({ id: current.id, key: field().key })
@@ -99,7 +103,7 @@ export function questions(panel: HTMLElement, mic: HTMLButtonElement, { submit, 
   }
 
   function choose({ key, multiple }: Field, value: string) {
-    if (!current || sending || live) return
+    if (!current || sending() || live) return
     const previous = replies.get(key)
     const values = new Set(multiple && previous !== "voice" ? previous : [])
     if (!values.delete(value)) values.add(value)
@@ -186,6 +190,7 @@ export function questions(panel: HTMLElement, mic: HTMLButtonElement, { submit, 
       replies = new Map()
       error.textContent = ""
       panel.classList.remove("collapsed")
+      dialog.inert = sending()
       sizes.disconnect()
       list.replaceChildren(...current?.fields.map(build) ?? [])
       steps.replaceChildren(...current?.fields.map((_, i) => {
@@ -224,6 +229,8 @@ export function questions(panel: HTMLElement, mic: HTMLButtonElement, { submit, 
     },
     get draft(): Draft | null { return current && { id: current.id, key: field().key } },
     get asking() { return !!current },
+    // Some parts were answered by voice but not sent yet.
+    get recorded() { return !!current && [...replies.values()].includes("voice") },
     // Covers the page, unlike the collapsed bar or a question without a page.
     get covers() { return !!current && !panel.classList.contains("collapsed") && !panel.classList.contains("bare") },
     // The height needed to show every option without scrolling.

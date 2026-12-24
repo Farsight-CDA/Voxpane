@@ -1,0 +1,14 @@
+@property --sent { syntax: "<number>"; inherits: true; initial-value: 0 }
+/* The line below the title bar fills while a recording is sent. */
+.progress { position: absolute; inset: auto 0 -1px; height: 2px; pointer-events: none; transition: --sent .2s linear }
+.progress::after { position: absolute; inset: 0 auto 0 0 }
+.progress:is(.sending, .failed) { --line: #b79bff; height: 3px; background: color-mix(in srgb, var(--line) 20%, transparent) }
+.progress.failed { --line: #ffc870 }
+.progress:is(.sending, .failed)::after { content: ""; width: calc(100% * var(--sent)); background: var(--line) }
+#uploadNote { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #ffc870 }
+body:not(.unsent) #uploadNote, .unsent :is(#time, #sessionModel[aria-expanded="false"]) { display: none }
+#upload { display: flex; align-items: center; gap: 4px; flex: none }
+#upload button { display: flex; align-items: center; justify-content: center; gap: 5px; color: #aeb8c9 }
+#upload svg { width: 14px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round }
+#upload .upload-retry { color: #ffc870; font-weight: 600 }
+#upload .armed { color: #ff8585 }

@@ -1,10 +1,22 @@
-use crate::{cache, response};
+use crate::{
+    cache,
+    outbox::{online, Host, Outbox, Recording},
+    response,
+};
 use anyhow::{ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
-use reqwest::{header, RequestBuilder};
+use reqwest::{header, Body, RequestBuilder};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, io::Write, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    io::Write,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
+    time::{Duration, Instant},
+};
 use tauri::Url;
 use zeroize::Zeroizing;
 
@@ -78,6 +90,13 @@ pub async fn redeem(link: &str) -> Result<(String, Zeroizing<String>)> {
     Ok((server, Zeroizing::new(pair.token)))
 }
 
+#[derive(Serialize)]
+struct Request<T> {
+    input: T,
+}
+
+const STALL: Duration = Duration::from_secs(60);
+
 #[derive(Debug)]
 pub struct PresenceConflict;
 impl std::fmt::Display for PresenceConflict {
@@ -92,6 +111,45 @@ pub struct Client {
     http: reqwest::Client,
     server: String,
     pub cache: Option<cache::Cache>,
+    // Bytes per second of the latest upload.
+    speed: Arc<AtomicUsize>,
+}
+
+// Network buffers accept data long before it arrives, and they grow meanwhile. So data is handed
+// over up to three times as fast as it arrives. Within that range, trust the latest upload.
+struct Pace {
+    latest: f64,
+    speed: f64,
+    full: Option<(f64, usize)>,
+    sent: usize,
+    arrived: f64,
+}
+
+impl Pace {
+    fn new(latest: usize) -> Self {
+        Self {
+            latest: latest as f64,
+            speed: latest as f64,
+            full: None,
+            sent: 0,
+            arrived: 0.,
+        }
+    }
+
+    fn arrived(&mut self, time: f64, sent: usize, total: usize) -> f64 {
+        // Buffers take data in bursts. Measure only from one to the next.
+        if sent != self.sent && sent < total && time > 0.5 {
+            let (since, before) = *self.full.get_or_insert((time, sent));
+            if time - since > 1. {
+                let drained = (sent - before) as f64 / (time - since);
+                self.speed = self.latest.clamp(drained / 3., drained);
+            }
+        }
+        self.sent = sent;
+        // Never run backwards or ahead of what was handed over.
+        self.arrived = (self.speed * time).min(sent as f64).max(self.arrived);
+        self.arrived
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -205,11 +263,62 @@ impl Question {
 
 // Recordings held until every part of a question is ready. None was already sent.
 #[derive(Default)]
-pub struct Takes(BTreeMap<(String, String), Option<Vec<u8>>>);
+pub struct Takes(BTreeMap<(String, String), Option<Arc<Recording>>>);
 impl Takes {
-    pub fn hold(&mut self, question: &str, key: &str, wav: Vec<u8>) {
+    pub fn hold(&mut self, question: &str, key: &str, recording: Recording) {
         self.0.retain(|(id, _), _| id == question);
-        self.0.insert((question.into(), key.into()), Some(wav));
+        self.0
+            .insert((question.into(), key.into()), Some(Arc::new(recording)));
+    }
+
+    // A question can close before all of its parts were sent. Let the user decide about these recordings.
+    pub fn rescue(&mut self, outbox: &Outbox, open: Option<&Question>) {
+        self.0.retain(|(id, _), take| {
+            let keep = open.is_some_and(|q| q.id == *id);
+            if !keep {
+                if let Some(recording) = take.take() {
+                    outbox.hold(recording, "Question closed");
+                }
+            }
+            keep
+        });
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn is_empty(&self) -> bool {
+        self.0.values().all(Option::is_none)
+    }
+
+    // Queue the recordings first. Settling the question delivers them to the agent.
+    pub async fn submit(
+        &mut self,
+        host: &dyn Host,
+        outbox: &Outbox,
+        session: &str,
+        question: &Question,
+        reply: &Value,
+        files: &Arc<Vec<Upload>>,
+    ) -> Result<()> {
+        let mut answer = reply["answer"].as_object().cloned().unwrap_or_default();
+        for (i, key) in reply["voice"].as_array().into_iter().flatten().enumerate() {
+            let key = key.as_str().context("Missing question")?;
+            let take = self.0.get_mut(&(question.id.clone(), key.into()));
+            let take = take.context("Recording missing. Record it again.")?;
+            // Keep the entry so that a retry does not upload a delivered recording again.
+            if let Some(recording) = take {
+                if let Some(first) = Arc::get_mut(recording).filter(|_| i == 0) {
+                    first.files = files.clone();
+                }
+                outbox
+                    .answer(host, session, recording, question.text(key))
+                    .await?;
+                *take = None;
+            }
+            answer.insert(key.into(), question.spoken(key));
+        }
+        online(host)?
+            .reply(session, &question.id, &Value::Object(answer))
+            .await
     }
 }
 
@@ -284,6 +393,7 @@ impl Client {
             http: reqwest::Client::builder().no_proxy().build()?,
             server: format!("http://127.0.0.1:{port}"),
             cache: None,
+            speed: Arc::new(AtomicUsize::new(100_000)),
         })
     }
 
@@ -309,6 +419,7 @@ impl Client {
             http,
             server,
             cache: None,
+            speed: Arc::new(AtomicUsize::new(100_000)),
         })
     }
     pub async fn verify_service(&self, pid: u32, version: &str) -> Result<()> {
@@ -334,16 +445,8 @@ impl Client {
             .timeout(Duration::from_secs(30))
     }
     pub async fn rpc(&self, name: &str, input: impl Serialize) -> Result<Value> {
-        #[derive(Serialize)]
-        struct Request<T> {
-            input: T,
-        }
-        let mut request = self.post(&format!("/api/rpc/voxpane/{name}"));
-        if name == "voice_send" {
-            // A 64 MiB upload can take several minutes on a mobile uplink.
-            request = request.timeout(Duration::from_secs(300));
-        }
-        let result = request
+        let result = self
+            .post(&format!("/api/rpc/voxpane/{name}"))
             .json(&Request { input })
             .send()
             .await?
@@ -432,78 +535,138 @@ impl Client {
             .error_for_status()?;
         Ok(())
     }
+    // Recordings have no length limit. Give up only when nothing moves anymore.
+    async fn upload(
+        &self,
+        path: &str,
+        data: &impl Serialize,
+        progress: &(dyn Fn(f64) + Sync),
+    ) -> Result<reqwest::Response> {
+        const CHUNK: usize = 64 * 1024;
+        let body: Arc<[u8]> = serde_json::to_vec(data)?.into();
+        let total = body.len();
+        let sent = Arc::new(AtomicUsize::new(0));
+        let count = sent.clone();
+        let chunks = futures_util::stream::unfold(0, move |start| {
+            let end = (start + CHUNK).min(total);
+            // Nobody asks for more after the last chunk.
+            count.store(end, Ordering::Relaxed);
+            let chunk =
+                (start < end).then(|| (Ok::<_, std::io::Error>(body[start..end].to_vec()), end));
+            std::future::ready(chunk)
+        });
+        let request = self
+            .http
+            .post(format!("{}{path}", self.server))
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::CONTENT_LENGTH, total)
+            .body(Body::wrap_stream(chunks))
+            .send();
+        tokio::pin!(request);
+        let mut tick = tokio::time::interval(Duration::from_millis(100));
+        let start = Instant::now();
+        let (mut seen, mut moved) = (0, start);
+        let mut pace = Pace::new(self.speed.load(Ordering::Relaxed));
+        let response = loop {
+            tokio::select! {
+                response = &mut request => break response?,
+                _ = tick.tick() => {
+                    let now = sent.load(Ordering::Relaxed);
+                    if now != seen {
+                        (seen, moved) = (now, Instant::now());
+                    }
+                    let arrived = pace.arrived(start.elapsed().as_secs_f64(), now, total);
+                    // The server still has to store it.
+                    progress(arrived / total as f64 * 0.98);
+                    let patience = if seen == total { 3 * STALL } else { STALL };
+                    ensure!(moved.elapsed() < patience, "The connection stalled");
+                }
+            }
+        };
+        let response = response.error_for_status()?;
+        let speed = total as f64 / start.elapsed().as_secs_f64();
+        self.speed.store(speed as usize, Ordering::Relaxed);
+        Ok(response)
+    }
+
     pub async fn send(
         &self,
         session: &str,
-        wav: &[u8],
-        listener: Option<&str>,
-        files: &Arc<Vec<Upload>>,
+        recording: &Recording,
         question: Option<&str>,
-    ) -> Result<String> {
-        if !files.is_empty() {
-            // Serialize borrowed attachments directly into the request body.
-            #[derive(Serialize)]
-            #[serde(rename_all = "camelCase")]
-            struct VoiceSend<'a> {
-                session_id: &'a str,
-                wav: String,
-                listener: &'a str,
-                questions: bool,
-                #[serde(skip_serializing_if = "Option::is_none")]
-                question: Option<&'a str>,
-                files: &'a [Upload],
+        progress: &(dyn Fn(f64) + Sync),
+    ) -> Result<()> {
+        let Recording {
+            id,
+            wav,
+            listener,
+            files,
+            ..
+        } = recording;
+        let wav = STANDARD.encode(wav);
+        if files.is_empty() {
+            let mut metadata = json!({"voxpaneQuestions":true});
+            if let Some(model) = listener {
+                metadata["voxpaneListener"] = json!(model);
             }
-            // Older plugins cannot accept attachments. Never retry as audio-only.
-            let result = self
-                .rpc(
-                    "voice_send",
-                    VoiceSend {
-                        session_id: session,
-                        wav: STANDARD.encode(wav),
-                        listener: listener.unwrap_or_default(),
-                        questions: true,
-                        question,
-                        files,
-                    },
-                )
-                .await
-                .context("Could not send attachments. Check the Voxpane plugin version.")?;
-            let id = field(&result, "messageId")?.to_owned();
-            // Older plugins only return the message ID. The recording is never cached.
-            if let Some(cache) = self.cache.clone() {
-                let files = files.clone();
-                let _ = tokio::task::spawn_blocking(move || {
-                    if let Some(entries) = result["attachments"].as_array() {
-                        for (file, entry) in files.iter().zip(entries) {
-                            if let (Some(hash), Some(size)) =
-                                (entry["hash"].as_str(), entry["size"].as_u64())
-                            {
-                                let _ = cache.upload(hash, size, &file.data);
-                            }
+            if let Some(question) = question {
+                metadata["voxpaneQuestion"] = json!(question);
+            }
+            let data = json!({
+                "id":id,"text":"[Voxpane]","delivery":"steer","metadata":metadata,
+                "files":[{"name":"question.wav","uri":format!("data:audio/wav;base64,{wav}")}]
+            });
+            // The response repeats the recording. Do not download it.
+            self.upload(&format!("/api/session/{session}/prompt"), &data, progress)
+                .await?;
+            return Ok(());
+        }
+        // Serialize borrowed attachments directly into the request body.
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct VoiceSend<'a> {
+            session_id: &'a str,
+            id: &'a str,
+            wav: String,
+            listener: &'a str,
+            questions: bool,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            question: Option<&'a str>,
+            files: &'a [Upload],
+        }
+        let input = VoiceSend {
+            session_id: session,
+            id,
+            wav,
+            listener: listener.as_deref().unwrap_or_default(),
+            questions: true,
+            question,
+            files,
+        };
+        // Older plugins cannot accept attachments. Never retry as audio-only.
+        let response = self
+            .upload("/api/rpc/voxpane/voice_send", &Request { input }, progress)
+            .await?;
+        let Ok(Ok(result)) = tokio::time::timeout(STALL, response.json::<Value>()).await else {
+            return Ok(());
+        };
+        // The recording is never cached.
+        if let Some(cache) = self.cache.clone() {
+            let files = files.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Some(entries) = result["output"]["attachments"].as_array() {
+                    for (file, entry) in files.iter().zip(entries) {
+                        if let (Some(hash), Some(size)) =
+                            (entry["hash"].as_str(), entry["size"].as_u64())
+                        {
+                            let _ = cache.upload(hash, size, &file.data);
                         }
                     }
-                })
-                .await;
-            }
-            return Ok(id);
+                }
+            })
+            .await;
         }
-        let mut data = json!({"text":"[Voxpane]","delivery":"steer","metadata":{"voxpaneQuestions":true},"files":[{"name":"question.wav","uri":format!("data:audio/wav;base64,{}",STANDARD.encode(wav))}]});
-        if let Some(model) = listener {
-            data["metadata"]["voxpaneListener"] = json!(model);
-        }
-        if let Some(question) = question {
-            data["metadata"]["voxpaneQuestion"] = json!(question);
-        }
-        // A missing response does not imply the prompt was rejected. Never replay it.
-        let result = self
-            .post(&format!("/api/session/{session}/prompt"))
-            .json(&data)
-            .send()
-            .await?
-            .error_for_status()?
-            .json::<Value>()
-            .await?;
-        Ok(field(&result["data"], "id")?.into())
+        Ok(())
     }
 
     pub async fn reply(&self, session: &str, question: &str, answer: &Value) -> Result<()> {
@@ -529,35 +692,6 @@ impl Client {
             request = request.query(&[("message", message)]);
         }
         settle(request).await
-    }
-
-    // Queue the recordings first. Settling the question delivers them to the agent.
-    pub async fn submit(
-        &self,
-        session: &str,
-        listener: Option<&str>,
-        files: &Arc<Vec<Upload>>,
-        question: &Question,
-        reply: &Value,
-        takes: &mut Takes,
-    ) -> Result<()> {
-        let mut answer = reply["answer"].as_object().cloned().unwrap_or_default();
-        for (i, key) in reply["voice"].as_array().into_iter().flatten().enumerate() {
-            let key = key.as_str().context("Missing question")?;
-            let take = takes.0.get_mut(&(question.id.clone(), key.into()));
-            let take = take.context("Recording missing. Record it again.")?;
-            // Keep the entry so that a retry does not send a delivered recording twice.
-            if let Some(wav) = take {
-                let none = Arc::default();
-                let files = if i == 0 { files } else { &none };
-                self.send(session, wav, listener, files, question.text(key))
-                    .await?;
-                *take = None;
-            }
-            answer.insert(key.into(), question.spoken(key));
-        }
-        self.reply(session, &question.id, &Value::Object(answer))
-            .await
     }
 
     // The recording is already queued and answers whatever is still open.
@@ -835,6 +969,32 @@ fn is_voice(info: &Value, session: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn progress_follows_the_network_instead_of_its_buffers() {
+        // 1 MB at 100 kB/s, while the buffers grow.
+        for latest in [100_000, 90_000, 2_000_000] {
+            let mut pace = Pace::new(latest);
+            let mut last = 0.;
+            for tick in 1..=100 {
+                let time = f64::from(tick) / 10.;
+                let sent = (50_000. + 300_000. * time).min(1_000_000.);
+                let arrived = pace.arrived(time, sent as usize, 1_000_000);
+                assert!(arrived >= last && arrived <= sent);
+                if latest <= 100_000 {
+                    assert!(
+                        (arrived - 100_000. * time).abs() <= 100_001.,
+                        "{time} {arrived}"
+                    );
+                }
+                last = arrived;
+            }
+        }
+        // The connection is down. Wait at what was handed over.
+        let mut pace = Pace::new(10_000);
+        assert_eq!(pace.arrived(1., 400_000, 1_000_000), 10_000.);
+        assert_eq!(pace.arrived(60., 400_000, 1_000_000), 400_000.);
+    }
 
     #[test]
     fn recordings_wait_only_for_questions_with_several_parts() {

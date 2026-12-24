@@ -54,6 +54,7 @@ interface Card extends Snapshot {
   elapsed: number | null
   stopping: boolean
   question?: import("./question").Question | null
+  upload?: import("./upload").Upload | null
   session: string | null
   count: number
   index: number
@@ -79,7 +80,9 @@ type Actions = {
   answerPreview: []
   mouseHold: []
   press: []
-  release: [send: boolean]
+  release: [end: "send" | "keep" | "cancel"]
+  retryUpload: []
+  discardUpload: []
   attachments: [files: import("./attachments").Upload[]]
   clipboard: []
   autostart: [enabled?: boolean]

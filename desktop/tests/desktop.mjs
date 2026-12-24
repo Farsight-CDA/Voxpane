@@ -17,7 +17,7 @@ try {
         if (cmd === "snapshot") return {
           windows: true, session: "ses_demo", model: "test/fast", title: "Test", connected: true,
           models: [{ id: "test/fast", audio: true, variants: [], name: "Fast" }],
-          question: window.pendingQuestion, elapsed: window.pendingQuestion ? 42000 : null, count: window.noPage ? 0 : 1, scroll: { 0: 260 }, index: 0, listeningModel: "", status: "",
+          question: window.pendingQuestion, upload: window.pendingUpload, elapsed: window.pendingQuestion || window.pendingUpload ? 42000 : null, count: window.noPage ? 0 : 1, scroll: { 0: 260 }, index: 0, listeningModel: "", status: "",
           page: window.noPage ? null : { html: "<p>Example</p>", title: "Current answer", model: "test/fast", seconds: 1 },
         }
         if (op === "display") { window.displayed = value; return }
@@ -25,6 +25,7 @@ try {
           if (window.noPreview) return null
           return document.createElement("canvas").toDataURL().split(",")[1]
         }
+        if (op === "retryUpload") window.pendingUpload = { ...window.pendingUpload, progress: 0, error: null }
         if (op === "layout") window.layout = value
         else window.calls.push({ op, value })
         if (op === "answer" && window.rejectAnswer) throw Error("Offline")
@@ -208,7 +209,73 @@ try {
   await shot("bare")
   await ask(undefined)
   assert.equal(await question.isVisible(), false)
-  console.log("Passed: Windows mouse hold, focus changes, file selection, outside dismissal and questions")
+
+  // A recording on its way fills the line below the title bar and takes no space.
+  const upload = page.locator("#upload"), note = page.locator("#uploadNote")
+  await page.evaluate(() => { window.noPage = false; window.pendingQuestion = undefined; return refresh() })
+  await page.waitForFunction(() => window.displayed)
+  const free = await page.evaluate(() => layout.bottom)
+  const send = value => page.evaluate(detail => {
+    window.pendingUpload = detail
+    window.dispatchEvent(new CustomEvent("upload", { detail }))
+  }, value)
+  const item = { progress: .35, waiting: 0, error: null }
+  await send(item)
+  const line = page.getByRole("progressbar", { name: "Sending recording" })
+  await line.waitFor()
+  await page.evaluate(() => refresh())
+  assert.equal(await page.locator("#time").textContent(), "Sending…")
+  assert.equal(await upload.isVisible(), false)
+  assert.equal(await page.evaluate(() => layout.bottom), free)
+  await page.waitForFunction(() => {
+    const line = document.querySelector(".progress")
+    return Math.abs(parseFloat(getComputedStyle(line, "::after").width) - line.offsetWidth * .35) < 1
+  })
+  await shot("upload")
+  await ask({ ...release, id: "frm_e" })
+  await page.waitForFunction(() => layout.modal)
+  await shot("upload-question")
+  await ask(undefined)
+  await send({ ...item, waiting: 1, error: "No connection" })
+  await note.getByText("2 not sent · No connection").waitFor()
+  await page.locator(".progress.failed").waitFor()
+  assert.equal(await page.evaluate(() => layout.bottom), free)
+  assert.equal(await page.locator("#time").isVisible(), false)
+  await shot("upload-failed")
+  // The smallest window still offers both actions.
+  const viewport = page.viewportSize()
+  await page.setViewportSize({ width: 320, height: viewport.height })
+  assert.ok(await page.locator("footer").evaluate(f => f.scrollWidth <= f.clientWidth))
+  await shot("upload-failed-narrow")
+  await page.setViewportSize(viewport)
+  await upload.getByRole("button", { name: "Send" }).click()
+  assert.equal((await calls("retryUpload")).length, 1)
+  await send({ ...item, progress: 1 })
+  await send(null)
+  await line.waitFor({ state: "detached" })
+  assert.equal(await upload.isVisible(), false)
+  await page.waitForFunction(bottom => layout.bottom === bottom, free)
+  await send({ ...item, error: "Interrupted" })
+  await upload.getByRole("button", { name: "Discard" }).click()
+  await note.getByText("Press again to discard").waitFor()
+  assert.equal((await calls("discardUpload")).length, 0)
+  await upload.getByRole("button", { name: "Discard" }).click()
+  assert.equal((await calls("discardUpload")).length, 1)
+  await send(null)
+  await upload.waitFor({ state: "hidden" })
+  // Losing the pointer keeps the recording. Only Escape discards it.
+  const touch = (type, node = "#talk") => page.evaluate(([type, node]) => document.querySelector(node)
+    .dispatchEvent(new PointerEvent(type, { pointerId: 1, isPrimary: true, pointerType: "touch", button: 0 })), [type, node])
+  await page.evaluate(() => { document.querySelector("#talk").setPointerCapture = () => {} })
+  await touch("pointerdown")
+  await touch("pointercancel")
+  await touch("pointerdown")
+  await page.keyboard.press("Escape")
+  await touch("pointerdown")
+  await touch("pointerup")
+  await page.waitForFunction(() => window.calls.filter(c => c.op === "release").length === 3)
+  assert.deepEqual(await calls("release"), ["keep", "cancel", "send"])
+  console.log("Passed: Windows mouse hold, focus changes, file selection, outside dismissal, questions and uploads")
 } finally {
   await browser.close()
 }

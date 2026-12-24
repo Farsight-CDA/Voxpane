@@ -9,6 +9,7 @@ mod conversation;
 mod feedback;
 #[cfg(any(windows, test))]
 mod gesture;
+mod outbox;
 #[cfg(windows)]
 mod passkey;
 mod profiles;
@@ -28,6 +29,7 @@ mod windows;
 use anyhow::{ensure, Context, Result};
 use client::{Client, Model, Page};
 use futures_util::StreamExt;
+use outbox::{Outbox, Recording};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
@@ -79,12 +81,6 @@ impl Default for Preferences {
     }
 }
 
-struct Recording {
-    wav: Vec<u8>,
-    listener: Option<String>,
-    files: Arc<Vec<client::Upload>>,
-}
-
 #[derive(Default)]
 struct Card {
     content: content::Content,
@@ -96,12 +92,14 @@ struct Card {
     status: String,
     busy: bool,
     started: Option<std::time::Instant>,
-    pending: Option<tokio::sync::mpsc::Sender<Recording>>,
+    outbox: Outbox,
     stop: Option<tokio::sync::mpsc::Sender<()>>,
     stopping: bool,
     refresh: Option<tokio::sync::mpsc::Sender<()>>,
     voice: client::VoiceUpdate,
     hidden: bool,
+    // Closing the window again discards a recording that was not sent.
+    closing: bool,
     manual_width: bool,
     manual_height: bool,
     last_width: Option<u32>,
@@ -263,7 +261,9 @@ impl Card {
         }
     }
 
+    // Follow the conversation and its uploads.
     fn activity(&mut self, busy: bool) {
+        let busy = busy || self.outbox.sending();
         self.busy = busy;
         if busy {
             self.started.get_or_insert_with(std::time::Instant::now);
@@ -284,50 +284,69 @@ impl State {
     }
 }
 
-async fn upload(app: &AppHandle, label: &str, recording: Recording) -> Result<()> {
-    let api = connected(app)?;
-    let (session, model) = {
-        let s = state(app);
-        let card = s.cards.get(label).context("Card closed")?;
-        (card.session.clone(), card.model.clone())
-    };
-    let session = match session {
-        Some(id) => id,
-        None => {
-            let id = api.create(&model).await?;
-            {
-                let mut s = state(app);
-                let card = s.cards.get_mut(label).context("Card closed")?;
-                card.session = Some(id.clone());
-                if !card.hidden {
-                    s.connection.sessions.set_open(&id, true);
+// Connects the shared outbox to one popup.
+pub struct CardHost {
+    app: AppHandle,
+    label: String,
+}
+
+impl CardHost {
+    pub fn new(app: &AppHandle, label: &str) -> Arc<Self> {
+        Arc::new(Self {
+            app: app.clone(),
+            label: label.into(),
+        })
+    }
+}
+
+impl outbox::Host for CardHost {
+    fn client(&self) -> Option<Client> {
+        state(&self.app).client.clone()
+    }
+
+    fn event(&self, event: outbox::Event) {
+        let Self { app, label } = self;
+        let mut reveal = false;
+        {
+            let mut s = state(app);
+            let Some(card) = s.cards.get_mut(label) else {
+                return;
+            };
+            match event {
+                outbox::Event::Changed => {
+                    let status = json!(card.outbox.status());
+                    drop(s);
+                    return windows::emit(app, label, "upload", &status);
+                }
+                outbox::Event::Created => {
+                    card.session = card.outbox.session();
+                    if let Some(id) = card.session.clone().filter(|_| !card.hidden) {
+                        s.connection.sessions.set_open(&id, true);
+                    }
+                }
+                outbox::Event::Delivered => card.refresh(),
+                outbox::Event::Failed => {
+                    card.activity(card.voice.busy);
+                    reveal = std::mem::take(&mut card.hidden);
                 }
             }
-            notify(app, label);
-            id
         }
-    };
-    api.send(
-        &session,
-        &recording.wav,
-        recording.listener.as_deref(),
-        &recording.files,
-        None,
-    )
-    .await?;
-    windows::attachments_sent(app, label, &recording.files);
-    api.answer_by_voice(&session).await
+        if reveal {
+            windows::reveal(app, label);
+        }
+        notify(app, label);
+    }
 }
 
 async fn sync_voice(app: &AppHandle, label: &str) -> Result<()> {
     let api = connected(app)?;
-    let (session, after) = {
+    let (session, after, delivered) = {
         let s = state(app);
         let c = s.cards.get(label).context("Card closed")?;
-        (
-            c.session.clone().context("Missing session")?,
-            c.voice.after.clone(),
-        )
+        let Some(session) = c.session.clone() else {
+            return Ok(());
+        };
+        (session, c.voice.after.clone(), c.outbox.delivered())
     };
     let conversation::Changes {
         update,
@@ -374,20 +393,21 @@ async fn sync_voice(app: &AppHandle, label: &str) -> Result<()> {
         if update.discovered_owner(&session, &c.voice) {
             c.refresh();
         }
-        let queued = c
-            .pending
-            .as_ref()
-            .is_some_and(|tx| tx.capacity() < tx.max_capacity());
-        c.activity(update.busy || queued);
+        // This read may not include a recording delivered in the meantime.
+        let outdated = delivered != c.outbox.delivered();
+        if outdated {
+            c.refresh();
+        }
+        c.takes.rescue(&c.outbox, update.question.as_ref());
+        c.activity(update.busy || outdated);
         c.voice = update;
     }
     Ok(())
 }
 
-// A single consumer orders uploads, interrupts and refreshes for this popup.
+// A single consumer orders interrupts and refreshes for this popup.
 // One buffered wakeup covers any events arriving during a snapshot read.
 fn observe(app: &AppHandle, label: &str) {
-    let (tx, mut pending) = tokio::sync::mpsc::channel(4);
     let (stop, mut canceled) = tokio::sync::mpsc::channel(1);
     let (wake, mut refresh) = tokio::sync::mpsc::channel(1);
     {
@@ -398,7 +418,6 @@ fn observe(app: &AppHandle, label: &str) {
         if c.session.is_none() && !c.busy {
             return;
         }
-        c.pending = Some(tx);
         c.stop = Some(stop);
         c.refresh = Some(wake);
         if c.session.is_some() {
@@ -417,8 +436,10 @@ fn observe(app: &AppHandle, label: &str) {
                 biased;
                 stop = canceled.recv() => {
                     if stop.is_none() { break }
-                    while pending.try_recv().is_ok() {}
-                    let session=state(&app).cards.get(&label).and_then(|c|c.session.clone());
+                    let session=state(&app).cards.get(&label).and_then(|c|{
+                        c.outbox.stop();
+                        c.session.clone()
+                    });
                     if let (Ok(api),Some(id))=(connected(&app),session){
                         let _=timeout(Duration::from_secs(3),api.interrupt(&id)).await;
                     }
@@ -428,16 +449,6 @@ fn observe(app: &AppHandle, label: &str) {
                         c.activity(false);
                     }
                     Ok(())
-                }
-                audio = pending.recv() => {
-                    let Some(audio) = audio else { break };
-                    match upload(&app,&label,audio).await {
-                        Ok(()) => {
-                            if let Some(c) = state(&app).cards.get(&label) { c.refresh() }
-                            continue
-                        }
-                        Err(e) => Err(e),
-                    }
                 }
                 wake = async {
                     if busy {
@@ -464,10 +475,12 @@ fn observe(app: &AppHandle, label: &str) {
                     break;
                 };
                 if let Err(e) = result {
-                    c.activity(!pending.is_empty());
+                    c.activity(false);
                     c.status = e.to_string();
                 }
-                !c.busy && (c.hidden || (c.pages.is_empty() && c.status.is_empty()))
+                !c.busy
+                    && c.outbox.is_empty()
+                    && (c.hidden || (c.pages.is_empty() && c.status.is_empty()))
             };
             if close {
                 windows::forget_card(&app, &label);
@@ -481,57 +494,64 @@ fn observe(app: &AppHandle, label: &str) {
     });
 }
 
-fn submit(app: &AppHandle, target: Option<String>, model: String, wav: Vec<u8>) -> Result<()> {
+fn submit(
+    app: &AppHandle,
+    target: Option<String>,
+    model: String,
+    listener: Option<String>,
+    wav: Vec<u8>,
+    interrupted: bool,
+) -> Result<()> {
+    let mut recording = Recording::new(wav, listener, Default::default());
     let label = if let Some(label) = target {
-        let held = state(app).cards.get_mut(&label).and_then(|card| {
-            let question = card.voice.question.as_ref()?;
+        let mut s = state(app);
+        let listener = s.cards.get(&label).map(|c| s.listener_for(&c.model));
+        if let Some(Ok(listener)) = listener {
+            recording.listener = listener;
+        }
+        let card = s.cards.get_mut(&label).context("Card closed")?;
+        let part = card.voice.question.as_ref().and_then(|question| {
             let key = question.part(&card.draft)?;
-            card.takes.hold(&question.id, key, wav.clone());
-            Some(card.draft.clone())
+            Some((question.id.clone(), key.to_owned()))
         });
-        if let Some(draft) = held {
+        if let Some((question, key)) = part {
+            card.takes.hold(&question, &key, recording);
+            let draft = card.draft.clone();
+            drop(s);
             windows::emit(app, &label, "question-take", &draft);
             return Ok(());
         }
         label
     } else {
-        let s = state(app);
-        ensure!(
-            s.models.iter().any(|m| m.supports(&model)),
-            "Choose an available model in Settings"
-        );
-        drop(s);
         open(
             app,
             Card {
                 title: "OpenCode".into(),
+                outbox: Outbox::new(None, model.clone()),
                 model,
                 busy: true,
                 ..Default::default()
             },
         )?
     };
-    {
+    let host = CardHost::new(app, &label);
+    let (outbox, files) = {
         let mut s = state(app);
-        let listener = s.listener_for(&s.cards.get(&label).context("Card closed")?.model)?;
         let card = s.cards.get_mut(&label).context("Card closed")?;
-        ensure!(!card.stopping, "Stopping");
-        ensure!(
-            card.files.is_empty() || Arc::strong_count(&card.files) == 1,
-            "Still sending attachments"
-        );
-        card.pending
-            .as_ref()
-            .context("No conversation")?
-            .try_send(Recording {
-                wav,
-                listener,
-                files: card.files.clone(),
-            })
-            .map_err(|_| anyhow::anyhow!("Follow-up queue full"))?;
-        card.activity(true);
+        recording.files = std::mem::take(&mut card.files);
         card.status.clear();
+        card.closing = false;
+        (card.outbox.clone(), recording.files.clone())
+    };
+    if interrupted {
+        outbox.hold(recording, "Interrupted");
+    } else {
+        outbox.push(recording, host);
     }
+    if let Some(card) = state(app).cards.get_mut(&label) {
+        card.activity(card.voice.busy);
+    }
+    windows::attachments_sent(app, &label, &files);
     notify(app, &label);
     Ok(())
 }
@@ -540,12 +560,21 @@ enum Input {
     Button(String),
     #[cfg(windows)]
     MouseHold(String, tokio::sync::oneshot::Sender<()>),
-    ButtonEnd(String, bool),
+    ButtonEnd(String, End),
     #[cfg(not(windows))]
     Press,
     #[cfg(windows)]
     Native(Option<String>),
     Release,
+    Cancel,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum End {
+    Send,
+    // The gesture was interrupted. Let the user decide.
+    Keep,
     Cancel,
 }
 
@@ -563,7 +592,7 @@ fn record(
     trigger: Trigger,
 ) -> Result<()> {
     let button = !matches!(trigger, Trigger::Hotkey);
-    let (target, prefs, model) = {
+    let (target, prefs, model, listener) = {
         let s = state(app);
         ensure!(s.client.is_some(), "Not connected to OpenCode");
         let target = target.filter(|id| {
@@ -572,22 +601,20 @@ fn record(
                 .is_some_and(|c| c.session.is_some() || c.busy)
         });
         ensure!(!button || target.is_some(), "Conversation closed");
-        if let Some(c) = target.as_ref().and_then(|id| s.cards.get(id)) {
+        let card = target.as_ref().and_then(|id| s.cards.get(id));
+        if let Some(c) = card {
             ensure!(
                 !c.stopping && (!c.busy || c.started.is_some()),
                 "Finishing the current answer"
             );
-            s.listener_for(&c.model)?;
         }
         let model = if s.prefs.model.is_empty() {
             s.models.first().context("No audio models")?.id.clone()
         } else {
             s.prefs.model.clone()
         };
-        if target.is_none() {
-            s.listener_for(&model)?;
-        }
-        (target, s.prefs.clone(), model)
+        let listener = s.listener_for(card.map_or(&model, |c| &c.model))?;
+        (target, s.prefs.clone(), model, listener)
     };
     let indicator = feedback::Indicator::new(app);
     let capture = audio::Capture::start(&prefs.mic)?;
@@ -637,29 +664,33 @@ fn record(
         let pixels = [225, 48, 75, 255].repeat(16 * 16);
         let _ = tray.set_icon(Some(tauri::image::Image::new_owned(pixels, 16, 16)));
     }
-    let deadline = std::time::Instant::now() + audio::LIMIT;
+    let mut interrupted = false;
     let end = loop {
-        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
         #[cfg(windows)]
-        let remaining = if matches!(trigger, Trigger::Mouse) {
+        let input = if matches!(trigger, Trigger::Mouse) {
             if let Some(end) = win_input::microphone_end() {
                 break Ok(end);
             }
-            remaining.min(Duration::from_millis(16))
-        } else {
-            remaining
-        };
-        match rx.recv_timeout(remaining) {
-            #[cfg(windows)]
-            Err(mpsc::RecvTimeoutError::Timeout) if std::time::Instant::now() < deadline => {
-                continue;
+            match rx.recv_timeout(Duration::from_millis(16)) {
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                input => input.map_err(|_| mpsc::RecvError),
             }
+        } else {
+            rx.recv()
+        };
+        #[cfg(not(windows))]
+        let input = rx.recv();
+        match input {
             #[cfg(windows)]
             Ok(Input::MouseHold(..)) => continue,
             Ok(Input::Button(_)) => continue,
-            Ok(Input::ButtonEnd(label, send)) => {
+            Ok(Input::ButtonEnd(label, end)) => {
                 if button && target.as_ref() == Some(&label) {
-                    break Ok(if send { Input::Release } else { Input::Cancel });
+                    interrupted = matches!(end, End::Keep);
+                    break Ok(match end {
+                        End::Cancel => Input::Cancel,
+                        _ => Input::Release,
+                    });
                 }
             }
             Ok(Input::Release) if button => continue,
@@ -670,11 +701,10 @@ fn record(
             event => break event,
         }
     };
-    drop(indicator);
     if let Some(id) = &target {
         windows::emit(app, id, "voice-recording", &false.into());
     }
-    let wav = if matches!(end, Ok(Input::Release)) {
+    let take = if matches!(end, Ok(Input::Release)) {
         capture.finish()
     } else {
         drop(capture);
@@ -692,17 +722,17 @@ fn record(
         s.recording = false;
         s.recording_target = None;
     }
-    if matches!(
-        end.context("Recording canceled after five minutes")?,
-        Input::Cancel
-    ) {
+    if matches!(end?, Input::Cancel) {
         return Ok(());
     }
-    if let Some(wav) = wav? {
+    if let Some(take) = take? {
+        drop(indicator);
         if prefs.sounds {
             feedback::sound(false)
         }
-        submit(app, target, model, wav)?
+        submit(app, target, model, listener, take, interrupted)?
+    } else {
+        indicator.quiet();
     }
     Ok(())
 }

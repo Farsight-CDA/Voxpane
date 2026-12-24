@@ -39,6 +39,11 @@ try {
     window.responses = []
     window.background = {}
     window.profiles = [{ id: "one", server: "https://example.org", name: "Devbox", mode: "device" }]
+    window.recording = { progress: 0, waiting: 0, error: null }
+    window.emit = (event, upload = null, session = window.resumed?.id || "ses_a") => {
+      window.outbox = upload
+      window.dispatchEvent(new CustomEvent("voice-upload", { detail: { event, session, upload } }))
+    }
     window.__TAURI_INTERNALS__ = {
       async invoke(_, { op, input }) {
         window.calls.push(op)
@@ -84,7 +89,15 @@ try {
         if (op === "saveDock" || op === "saveModel" || op === "saveListener" || op === "saveSessions") return window.preferences(op, input)
         if (op === "send") {
           window.sent = input
-          return window.silent ? null : window.hold ? input.draft : "ses_a"
+          if (window.silent) return null
+          if (window.hold) return input.draft
+          if (input.keep) return { upload: window.outbox = { ...window.recording, error: "Interrupted" } }
+          // Delivery continues after the microphone is released.
+          if (!window.manual) setTimeout(() => {
+            if (!window.resumed) window.emit("created")
+            window.emit("delivered")
+          }, 20)
+          return { upload: window.recording }
         }
         if (op === "document") return `https://answer.localhost/doc${input.index}/${input.source ?? "inline.html"}`
         if (op === "page") {
@@ -106,13 +119,29 @@ try {
             summaries: input.ids.map(id => id === "ses_c" ? { id, title: "Third", model: "voice/b#low",
               owners: ["ses_child"], busy: true, lastAnswerId: "msg_old" } : { id, error: "Unavailable" }),
             model: window.lastChange?.id === input.id ? window.lastChange.model : "voice/a",
+            upload: null, elsewhere: window.elsewhere ?? [],
             pages: [{ html: "Session restored" }], busy: false }
         }
-        if (op === "stop") window.busy = false
-        if (op === "answer") window.answered = input
+        if (op === "new") {
+          window.resumed = undefined
+          return { upload: null, elsewhere: window.elsewhere ?? [] }
+        }
+        if (op === "retryUpload") window.emit("changed", { ...window.recording, progress: .1 })
+        if (op === "discardUpload") {
+          window.discarded = input
+          if (!input.session) window.emit("changed")
+        }
+        if (op === "stop") {
+          window.busy = false
+          return null
+        }
+        if (op === "answer") {
+          window.answered = input
+          await window.answering
+        }
         if (op === "updates") return window.responses.shift() ?? {
           session: window.resumed?.id || "ses_a", busy: window.busy, pages: [], resume: [], errors: [],
-          title: "Voxpane voice question", owners: [], lastAnswerId: "msg_old", question: window.asked,
+          title: "Voxpane voice question", owners: [], lastAnswerId: "msg_old", question: window.asked, upload: window.outbox,
         }
       },
     }
@@ -247,7 +276,6 @@ try {
   await page.mouse.down()
   await page.locator("#talk.live").waitFor()
   assert.equal(await page.locator("footer").textContent(), "")
-  await page.waitForTimeout(200)
   await page.mouse.up()
   await page.waitForFunction(() => window.calls.includes("updates"))
   assert.deepEqual(await page.evaluate(() => window.sent.files), [{ name: "one.txt", data: "b25l", size: 3 }])
@@ -407,7 +435,6 @@ try {
   await page.mouse.down()
   await question.getByText("Answers this question").waitFor()
   await shot("recording")
-  await page.waitForTimeout(200)
   await page.mouse.up()
   await shown.getByText("Push it right away?").waitFor()
   assert.deepEqual(await page.evaluate(() => window.sent.draft), { id: "frm_b", key: "q1" })
@@ -425,13 +452,27 @@ try {
   await choice("Send all").tap()
   await question.waitFor({ state: "hidden" })
   assert.deepEqual(await answered(), { id: "frm_b", answer: { q0: "Local fix only", q2: "Local fix only" }, voice: ["q1"] })
+  // Sending the parts of an answer does not block other conversations.
+  await ask({ id: "frm_slow", fields })
+  await page.evaluate(() => { window.answering = new Promise((_, reject) => { window.failAnswer = () => reject("No connection") }) })
+  await choice("Local fix only").tap()
+  await page.waitForFunction(() => window.answered.id === "frm_slow")
+  assert.ok(await page.locator("#switcher").isEnabled())
+  assert.ok(await question.locator(".question-dialog").evaluate(d => d.inert))
+  await page.evaluate(() => { failAnswer(); window.answering = undefined })
+  await question.getByText("No connection").waitFor()
+  await choice("Local fix only").tap()
+  await question.waitFor({ state: "hidden" })
   // A single question is settled by the recording itself.
   await ask({ id: "frm_c", fields })
   await choice("Answer by voice").click({ delay: 250 })
   await question.waitFor({ state: "hidden" })
   assert.deepEqual(await page.evaluate(() => window.sent.draft), { id: "frm_c", key: "q0" })
   // A read that still contains the question must not bring it back.
-  const reads = await page.evaluate(() => calls.filter(c => c === "updates").length)
+  const reads = await page.evaluate(() => {
+    window.dispatchEvent(new Event("voice-refresh"))
+    return calls.filter(c => c === "updates").length
+  })
   await page.waitForFunction(n => calls.filter(c => c === "updates").length > n + 1, reads)
   assert.equal(await question.isVisible(), false)
   await page.evaluate(() => { window.asked = undefined })
@@ -441,9 +482,126 @@ try {
   })
   await page.locator("#stop").waitFor({ state: "hidden" })
   assert.deepEqual(await page.locator("#position").boundingBox(), counter)
+  // The line below the title bar fills up and takes no space.
+  const upload = page.locator("#upload"), note = page.locator("#uploadNote")
+  const later = page.evaluate.bind(page)
+  await later(() => { window.manual = true })
+  await page.click("#talk", { delay: 250 })
+  const line = page.getByRole("progressbar", { name: "Sending recording" })
+  await line.waitFor()
+  assert.ok(await page.locator("#stop").isVisible())
+  assert.equal(await upload.isVisible(), false)
+  await later(() => emit("changed", { ...recording, progress: .4, waiting: 1 }))
+  assert.equal(await line.getAttribute("aria-valuenow"), "40")
+  await page.waitForFunction(() => Math.abs(parseFloat(getComputedStyle(document.querySelector(".progress"), "::after").width) - innerWidth * .4) < 1)
+  await shot("upload")
+  // Another recording can follow while this one is still on its way.
+  assert.ok(await page.locator("#talk").isEnabled())
+  await later(() => emit("failed", { ...recording, progress: .4, error: "No connection" }))
+  await note.getByText("Not sent · No connection").waitFor()
+  assert.equal(await page.locator("#stop").isVisible(), false)
+  await shot("upload-failed")
+  // A small phone with a long title and more to say still shows everything.
+  const viewport = page.viewportSize()
+  await page.setViewportSize({ width: 360, height: 740 })
+  const short = await page.locator("#title").textContent()
+  await later(() => {
+    document.querySelector("#title").textContent = "Refactor the upload queue for long recordings"
+    emit("failed", { ...recording, progress: .4, waiting: 2, error: "OpenCode error 500" })
+  })
+  await note.getByText("3 not sent · OpenCode error 500").waitFor()
+  assert.ok(await note.evaluate(n => n.scrollWidth <= n.clientWidth))
+  const [titleBar, noteBar, stageBox] = await Promise.all(["#conversation header", "#uploadBar", "#stage"].map(s => page.locator(s).boundingBox()))
+  assert.equal(titleBar.y + titleBar.height, noteBar.y)
+  assert.equal(noteBar.y + noteBar.height, stageBox.y)
+  for (const name of ["Discard", "Send"]) assert.ok((await upload.getByRole("button", { name }).boundingBox()).height >= 43)
+  await shot("upload-failed-narrow")
+  // A question opens below the row, so both can be answered.
+  await ask({ id: "frm_unsent", fields })
+  await question.locator(".question-dialog").waitFor()
+  assert.ok((await question.boundingBox()).y >= noteBar.y + noteBar.height)
+  await upload.getByRole("button", { name: "Send" }).click({ trial: true })
+  await shot("upload-failed-question")
+  await ask(undefined)
+  await question.waitFor({ state: "hidden" })
+  await later(title => {
+    document.querySelector("#title").textContent = title
+    emit("failed", { ...recording, progress: .4, error: "No connection" })
+  }, short)
+  await page.setViewportSize(viewport)
+  await page.tap("#switcher")
+  const kept = page.locator(".session-row.active")
+  await kept.getByText("Recording not sent").waitFor()
+  await kept.locator(".close-session").tap()
+  await kept.getByText("Close again to discard the recording").waitFor()
+  await page.tap("#close")
+  await upload.getByRole("button", { name: "Send" }).tap()
+  await line.waitFor()
+  assert.equal(await upload.isVisible(), false)
+  // The list shows uploads of every conversation and follows them.
+  await page.tap("#switcher")
+  await kept.getByText("Sending recording").waitFor()
+  await later(() => emit("changed", { ...recording, progress: .6 }))
+  assert.equal(await kept.locator(".open-session").evaluate(r => r.style.getPropertyValue("--sent")), "0.6")
+  await later(() => {
+    window.remote = (event, upload = null) => window.dispatchEvent(new CustomEvent("voice-upload", { detail: { event, session: "ses_remote", upload } }))
+    remote("created", recording)
+    remote("changed", { ...recording, progress: .3 })
+  })
+  const remoteRow = page.locator(".session-row").filter({ hasText: "Sending recording" }).and(page.locator(":not(.active)"))
+  await remoteRow.waitFor()
+  await shot("sessions")
+  assert.equal(await remoteRow.locator(".open-session").evaluate(r => r.style.getPropertyValue("--sent")), "0.3")
+  await later(() => remote("failed", { ...recording, progress: .3, error: "No connection" }))
+  const stuck = page.locator(".session-row:not(.active)").filter({ hasText: "Recording not sent" })
+  await stuck.waitFor()
+  await page.locator("#switcher.unsent").waitFor()
+  await shot("sessions-failed")
+  await stuck.locator(".close-session").tap()
+  await page.locator(".session-row:not(.active)").getByText("Close again to discard the recording").waitFor()
+  await page.locator(".session-row:not(.active) .close-session").tap()
+  await page.locator(".session-row:not(.active)").waitFor({ state: "detached" })
+  assert.deepEqual(await later(() => window.discarded), { session: "ses_remote" })
+  await page.locator("#switcher:not(.unsent)").waitFor()
+  // A conversation closed during its upload does not come back with the next progress.
+  await later(() => { remote("changed", recording); remote("delivered") })
+  assert.equal(await page.locator(".session-row:not(.active)").count(), 0)
+  await page.tap("#close")
+  await later(() => { emit("changed", { ...recording, progress: 1 }); emit("delivered") })
+  await line.waitFor({ state: "detached" })
+  // While the agent works, only the spinner next to the title moves.
+  const moving = (selector, pseudo) => page.locator(selector).evaluate((e, pseudo) => getComputedStyle(e, pseudo).animationName, pseudo)
+  assert.equal(await moving("#switcher[aria-busy=true]", "::before"), "processing")
+  assert.equal(await moving(".progress", "::after"), "none")
+  await shot("working")
+  await later(() => { window.dispatchEvent(new Event("voice-refresh")) })
+  // Leaving the app keeps the recording and asks before sending it.
+  await page.hover("#talk")
+  await page.mouse.down()
+  await page.locator("#talk.live").waitFor()
+  await later(() => {
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => true })
+    document.dispatchEvent(new Event("visibilitychange"))
+  })
+  await note.getByText("Not sent · Interrupted").waitFor()
+  await page.mouse.up()
+  assert.equal(await later(() => window.sent.keep), true)
+  await later(() => {
+    delete document.hidden
+    document.dispatchEvent(new Event("visibilitychange"))
+  })
+  await upload.getByRole("button", { name: "Discard" }).tap()
+  await note.getByText("Press again to discard").waitFor()
+  await shot("upload-discard")
+  await upload.getByRole("button", { name: "Discard" }).tap()
+  await upload.waitFor({ state: "hidden" })
+  await later(() => { window.manual = false })
+  await page.waitForTimeout(5100)
+  await later(() => { window.dispatchEvent(new Event("voice-refresh")) })
+  await page.locator("#stop").waitFor({ state: "hidden" })
   await page.evaluate(() => { window.silent = true })
   await page.click("#talk", { delay: 250 })
-  await page.getByText("Recording too quiet · Nothing sent").waitFor()
+  await page.getByText("Too short or quiet · Nothing sent").waitFor()
   await page.frameLocator("iframe").getByText("Background result").waitFor()
   await page.getByText("2/2").waitFor()
   assert.equal(await page.locator("#stop").isVisible(), false)
@@ -558,7 +716,7 @@ try {
   assert.equal(await page.locator("#sessions button").count(), 0)
   await page.tap("#close")
   assert.deepEqual(await page.evaluate(() => window.calls.filter(c => ["send", "stop"].includes(c))),
-    ["send", "send", "stop", "send", "send", "send"])
+    ["send", "send", "stop", "send", "send", "send", "send", "send"])
   assert.equal(saved.model, "voice/a#high")
   assert.equal(saved.dock.x, 0)
   assert.deepEqual(saved.open, [])
@@ -569,14 +727,11 @@ try {
   assert.equal(await subtitle.textContent(), "A · high")
   await page.waitForFunction(() => document.getElementById("talk").getBoundingClientRect().left < 20)
   await page.evaluate(() => { window.silent = true })
-  await page.click("#talk", { delay: 250 })
-  await page.getByText("Recording too quiet · Nothing sent").waitFor()
+  // Tapping the microphone twice records twice. Only the paperclip opens attachments.
+  await page.dblclick("#talk")
+  await page.getByText("Too short or quiet · Nothing sent").waitFor()
   assert.equal(await page.locator("#stop").isVisible(), false)
   assert.equal(await page.evaluate(() => calls.includes("updates")), false)
-  // Tapping the microphone sends nothing. Only the paperclip opens attachments.
-  await page.dblclick("#talk")
-  await page.waitForFunction(() => calls.includes("cancel"))
-  assert.equal(await page.evaluate(() => calls.filter(c => c === "send").length), 1)
   assert.equal(await sheet.isVisible(), false)
   saved.open = ["ses_offline", "ses_a"]
   await page.reload()

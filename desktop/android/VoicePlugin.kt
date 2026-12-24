@@ -24,9 +24,11 @@ import android.util.Base64
 import android.view.HapticFeedbackConstants
 import androidx.appcompat.app.AppCompatActivity
 import app.tauri.annotation.Command
+import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.Permission
 import app.tauri.annotation.PermissionCallback
 import app.tauri.annotation.TauriPlugin
+import app.tauri.plugin.Channel
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
@@ -34,6 +36,11 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
 import kotlin.concurrent.thread
+
+@InvokeArg
+class StartArgs {
+    lateinit var channel: Channel
+}
 
 @TauriPlugin(permissions = [Permission(alias = "mic", strings = [Manifest.permission.RECORD_AUDIO])])
 class VoicePlugin(private val host: Activity) : Plugin(host) {
@@ -285,44 +292,61 @@ class VoicePlugin(private val host: Activity) : Plugin(host) {
         else invoke.reject("Enable microphone access in Android settings.")
     }
 
-    // Keep at most two minutes of mono 16 kHz PCM in memory. Never write a recording to disk.
-    private class Capture(private val recorder: AudioRecord, private val started: Invoke,
-                          private val onReady: () -> Unit) {
-        private val data = ByteArrayOutputStream()
+    // Hand mono 16 kHz PCM to Rust while recording. It stays in memory there and is never written to disk.
+    private class Capture(private val recorder: AudioRecord, private val audio: Channel,
+                          private val started: Invoke, private val onReady: () -> Unit) {
+        private val part = ByteArrayOutputStream()
+        private val lock = Any()
+        private var discarded = false
         @Volatile private var running = true
-        private var failed = false
+        @Volatile private var failed = false
         private val worker = thread(name = "Voxpane microphone") {
+            var ready = false
             try {
                 android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO)
                 val buffer = ByteArray(320)
-                while (running && data.size() < 120 * 32000) {
+                while (running) {
                     val count = recorder.read(buffer, 0, buffer.size)
                     if (count <= 0) {
                         failed = true
                         break
                     }
-                    data.write(buffer, 0, count)
-                    if (data.size() == count) {
+                    if (!ready) {
+                        ready = true
                         started.resolve()
                         onReady()
                     }
+                    part.write(buffer, 0, count)
+                    if (part.size() >= 6400) send()
                 }
+                send()
             } catch (_: Exception) {
                 failed = true
             } finally {
                 recorder.release()
-                if (data.size() == 0) started.reject("Microphone did not start.")
+                if (!ready) started.reject("Microphone did not start.")
             }
         }
 
-        fun finish(): ByteArray {
+        // Nothing may arrive after cancel() returned. The next recording uses the same channel.
+        private fun send() = synchronized(lock) {
+            if (!discarded) {
+                audio.send(JSObject().put("pcm", Base64.encodeToString(part.toByteArray(), Base64.NO_WRAP)))
+                part.reset()
+            }
+        }
+
+        // Stop listening, but keep what was said.
+        fun pause() { running = false }
+
+        fun finish() {
             running = false
             worker.join(1000)
-            check(!worker.isAlive && !failed && data.size() >= 6400)
-            return data.toByteArray()
+            check(!worker.isAlive && !failed)
         }
 
         fun cancel() {
+            synchronized(lock) { discarded = true }
             running = false
             runCatching { recorder.stop() }
         }
@@ -360,11 +384,12 @@ class VoicePlugin(private val host: Activity) : Plugin(host) {
         }
         var recorder: AudioRecord? = null
         try {
+            val channel = invoke.parseArgs(StartArgs::class.java).channel
             recorder = prepared ?: createRecorder()
             prepared = null
             recorder.startRecording()
             check(recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING)
-            active = Capture(recorder, invoke) {
+            active = Capture(recorder, channel, invoke) {
                 host.runOnUiThread {
                     if (active != null && host.hasWindowFocus()) {
                         host.window.decorView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
@@ -387,7 +412,12 @@ class VoicePlugin(private val host: Activity) : Plugin(host) {
         prepared = null
     }
 
-    override fun onPause(activity: AppCompatActivity) { release() }
+    @Synchronized
+    override fun onPause(activity: AppCompatActivity) {
+        active?.pause()
+        prepared?.release()
+        prepared = null
+    }
 
     @Command
     fun cancel(invoke: Invoke) {
@@ -406,10 +436,10 @@ class VoicePlugin(private val host: Activity) : Plugin(host) {
         val recording = take()
         thread {
             try {
-                val bytes = checkNotNull(recording).finish()
-                invoke.resolve(JSObject().put("pcm", Base64.encodeToString(bytes, Base64.NO_WRAP)))
+                checkNotNull(recording).finish()
+                invoke.resolve()
             } catch (_: Exception) {
-                invoke.reject("Recording interrupted or too short.")
+                invoke.reject("Recording interrupted.")
             }
         }
     }

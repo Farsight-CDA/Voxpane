@@ -90,6 +90,19 @@ impl Indicator {
             let _ = w.eval(format!("window.started?.('{label}{hint}')"));
         }
     }
+    // Leave the caption visible for a moment.
+    pub fn quiet(mut self) {
+        let Some(w) = self.0.take() else { return };
+        const CAPTION: &str = "Too short or quiet · Nothing sent";
+        let _ = w.set_title(CAPTION);
+        let _ = w.eval(format!("window.started?.('{CAPTION}')"));
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            if !crate::state(w.app_handle()).recording {
+                let _ = w.hide();
+            }
+        });
+    }
 }
 impl Drop for Indicator {
     fn drop(&mut self) {

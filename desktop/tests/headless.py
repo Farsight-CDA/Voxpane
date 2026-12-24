@@ -30,6 +30,9 @@ background_done = threading.Event()
 first_read = threading.Event()
 history_ready = threading.Event()
 fail_restore = threading.Event()
+fail_prompt = threading.Event()
+rejected = []
+resent = []
 home = Path.home()
 session = "ses_test"
 model = "test/audio"
@@ -121,6 +124,13 @@ class API(BaseHTTPRequestHandler):
             with wave.open(io.BytesIO(wav)) as audio:
                 assert (audio.getframerate(), audio.getnchannels(), audio.getsampwidth()) == (16000, 1, 2)
                 assert audio.getnframes() > 960
+            assert data["id"].startswith("msg_")
+            if fail_prompt.is_set():
+                rejected.append(data["id"])
+                return self.send_error(500)
+            if data["id"] in rejected:
+                resent.append(data["id"])
+                return self.reply(data={"id": data["id"]})
             if part := data["metadata"].pop("voxpaneQuestion", None):
                 assert calls.pop() == "prompt"
                 spoken.append(part)
@@ -525,8 +535,28 @@ try:
     assert calls.count("restore_session") == restores + 2
     assert calls.count("prompt") == 5
     color_region(screenshot("cold-start"), (33,133,239))
+    # A recording that could not be sent stays in the window until it was sent.
+    window = activate(*color_region(screenshot("before-failure"), (33,133,239)))
+    fail_prompt.set()
+    record()
+    amber = (255, 200, 112)
+    assert len(rejected) == 1 and not resent
+    def find(image, color):
+        return [(i % image.width, i // image.width) for i, rgb in enumerate(image.get_flattened_data()) if rgb == color]
+    assert len(find(screenshot("not-sent"), amber)) > 40
+    keys("Escape")
+    time.sleep(.5)
+    found = find(screenshot("close-warning"), amber)
+    assert len(found) > 40, "Closing discarded the recording"
+    fail_prompt.clear()
+    # The label of the button is the last amber text in the footer.
+    bottom = max(y for _, y in found)
+    activate(*max((x, y) for x, y in found if y > bottom - 20))
+    time.sleep(2.5)
+    assert resent == rejected, (rejected, resent)
+    assert len(find(screenshot("resent"), amber)) < 10
     # Closing the window dismisses a question without leaving the turn waiting.
-    window = activate(*color_region(screenshot("before-close"), (33,133,239)))
+    window = activate(*color_region(screenshot("before-close"), (255,113,52)))
     ask("frm_c", "q0")
     keys("Escape")
     time.sleep(1.5)

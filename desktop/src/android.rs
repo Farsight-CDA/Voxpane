@@ -3,6 +3,7 @@
 mod cache;
 mod client;
 mod conversation;
+mod outbox;
 mod recording;
 mod resources;
 mod response;
@@ -12,9 +13,14 @@ use anyhow::{ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use client::{Client, Model};
 use futures_util::StreamExt;
+use outbox::{Outbox, Recording};
 use serde_json::{json, Value};
-use std::time::Duration;
-use tauri::{plugin::PluginHandle, Manager, State, Wry};
+use std::{sync::Arc, time::Duration};
+use tauri::{
+    ipc::{Channel, InvokeResponseBody},
+    plugin::PluginHandle,
+    Manager, State, Wry,
+};
 use tokio::sync::Mutex;
 
 #[derive(Default)]
@@ -25,7 +31,12 @@ struct Connection {
     server: String,
     models: Vec<Model>,
     listening_model: String,
-    session: Option<String>,
+    // The open conversation, and others whose recordings are not delivered yet.
+    outbox: Outbox,
+    parked: Vec<Outbox>,
+    // Changes with every conversation shown.
+    shown: u64,
+    answering: bool,
     voice: client::VoiceUpdate,
     takes: client::Takes,
     feed: Option<Feed>,
@@ -47,7 +58,7 @@ async fn resource(
         let (id, index) = c.document.context("No document")?;
         (
             c.api.clone().context("Disconnected")?,
-            c.session.clone().context("No session")?,
+            c.outbox.session().context("No session")?,
             c.messages.get(index).context("Unknown page")?.clone(),
             id,
         )
@@ -104,20 +115,110 @@ async fn observe(app: tauri::AppHandle, api: Client) {
     }
 }
 
-fn wav(pcm: &str) -> Result<Option<Vec<u8>>> {
-    let data = STANDARD.decode(pcm)?;
-    ensure!(
-        (6400..=3840000).contains(&data.len()) && data.len() % 2 == 0,
-        "Invalid recording"
-    );
-    let samples: Vec<_> = data
-        .chunks_exact(2)
-        .map(|p| i16::from_le_bytes([p[0], p[1]]))
-        .collect();
-    recording::encode(&samples)
+// Audio arrives in small parts and stays in memory until the next recording starts.
+struct Microphone {
+    samples: Arc<std::sync::Mutex<Vec<i16>>>,
+    channel: Channel<Value>,
+}
+
+impl Microphone {
+    fn new() -> Self {
+        let samples = Arc::<std::sync::Mutex<Vec<i16>>>::default();
+        let target = samples.clone();
+        let channel = Channel::new(move |body| {
+            if let InvokeResponseBody::Json(text) = body {
+                let part: Value = serde_json::from_str(&text)?;
+                if let Ok(pcm) = STANDARD.decode(part["pcm"].as_str().unwrap_or_default()) {
+                    let pcm = pcm
+                        .chunks_exact(2)
+                        .map(|p| i16::from_le_bytes([p[0], p[1]]));
+                    target.lock().unwrap().extend(pcm);
+                }
+            }
+            Ok(())
+        });
+        Self { samples, channel }
+    }
+
+    fn take(&self) -> Vec<i16> {
+        std::mem::take(&mut *self.samples.lock().unwrap())
+    }
+}
+
+struct AppHost {
+    app: tauri::AppHandle,
+    api: Client,
+    outbox: Outbox,
+}
+
+impl outbox::Host for AppHost {
+    fn client(&self) -> Option<Client> {
+        Some(self.api.clone())
+    }
+
+    fn event(&self, event: outbox::Event) {
+        let kind = match event {
+            outbox::Event::Changed => "changed",
+            outbox::Event::Created => "created",
+            outbox::Event::Delivered => "delivered",
+            outbox::Event::Failed => "failed",
+        };
+        let detail = json!({
+            "event":kind,"session":self.outbox.session(),"upload":self.outbox.status()
+        });
+        if let Some(window) = self.app.get_webview_window("main") {
+            let _ = window.eval(format!(
+                "window.dispatchEvent(new CustomEvent('voice-upload',{{detail:{detail}}}))"
+            ));
+        }
+    }
 }
 
 impl Connection {
+    fn host(&self, app: &tauri::AppHandle) -> Result<Arc<AppHost>> {
+        Ok(Arc::new(AppHost {
+            app: app.clone(),
+            api: self.api.clone().context("Connect first")?,
+            outbox: self.outbox.clone(),
+        }))
+    }
+
+    // Keep the other conversation's recordings while this one is open.
+    fn open(&mut self, session: Option<&str>) {
+        if self.outbox.session().as_deref() == session {
+            return;
+        }
+        let known = self
+            .parked
+            .iter()
+            .position(|o| o.session().as_deref() == session);
+        let next = match known {
+            Some(i) => self.parked.remove(i),
+            None => Outbox::new(session.map(Into::into), String::new()),
+        };
+        self.shown += 1;
+        self.takes.rescue(&self.outbox, None);
+        self.parked.push(std::mem::replace(&mut self.outbox, next));
+        self.parked.retain(|o| !o.is_empty());
+    }
+
+    // Recordings of other conversations. The new one has no ID yet.
+    fn elsewhere(&self) -> Vec<(String, outbox::Status)> {
+        let item = |o: &Outbox| Some((o.session().unwrap_or_default(), o.status()?));
+        self.parked.iter().filter_map(item).collect()
+    }
+
+    fn all_sent(&self) -> Result<()> {
+        ensure!(
+            !self.answering
+                && self.takes.is_empty()
+                && self.outbox.is_empty()
+                && self.parked.iter().all(Outbox::is_empty),
+            "Send or discard recordings before switching"
+        );
+        Ok(())
+    }
+
     async fn execute(
         &mut self,
         app: &tauri::AppHandle,
@@ -141,6 +242,9 @@ impl Connection {
                 let id = input["id"].as_str().unwrap_or_default();
                 if op != "profiles" {
                     ensure!(!id.is_empty(), "Missing profile");
+                }
+                if op == "forget" && id == self.profile {
+                    self.all_sent()?;
                 }
                 let result = native
                     .run_mobile_plugin_async(
@@ -168,6 +272,7 @@ impl Connection {
                 return Ok(result);
             }
             "pair" | "connect" => {
+                self.all_sent()?;
                 let (profile, server, mut api, catalog, token) = if op == "pair" {
                     let (server, token) =
                         client::redeem(input["link"].as_str().unwrap_or_default()).await?;
@@ -284,13 +389,13 @@ impl Connection {
                 Ok(result)
             }
             "new" => {
-                self.session = None;
+                self.open(None);
                 self.voice = Default::default();
                 self.failures = 0;
                 self.selected.clear();
                 self.messages.clear();
                 self.document = None;
-                Ok(Value::Null)
+                Ok(json!({"upload":self.outbox.status(),"elsewhere":self.elsewhere()}))
             }
             "link" => {
                 let url = tauri::Url::parse(input["url"].as_str().context("Missing URL")?)?;
@@ -315,7 +420,7 @@ impl Connection {
                 Ok(json!(url.as_str()))
             }
             "page" => {
-                let session = self.session.as_deref().context("No conversation")?;
+                let session = &self.outbox.session().context("No conversation")?;
                 let index = input["index"].as_u64().context("Missing page")? as usize;
                 let message = self.messages.get(index).context("Unknown page")?;
                 let path = input["path"].as_str().context("Missing file")?;
@@ -324,7 +429,7 @@ impl Connection {
                 Ok(Value::String(html))
             }
             "download" => {
-                let session = self.session.as_deref().context("No conversation")?;
+                let session = &self.outbox.session().context("No conversation")?;
                 let index = input["index"].as_u64().context("Missing page")? as usize;
                 let message = self.messages.get(index).context("Unknown page")?;
                 let path = input["path"].as_str().context("Missing file")?;
@@ -360,7 +465,7 @@ impl Connection {
                     self.models.iter().any(|m| m.supports(model)),
                     "Invalid voice model"
                 );
-                let active = self.session.as_deref() == Some(id);
+                let active = self.outbox.session().as_deref() == Some(id);
                 if active {
                     ensure!(!self.voice.busy, "Wait for the current response");
                 } else {
@@ -389,7 +494,7 @@ impl Connection {
                 }
                 let mut update = serde_json::from_value(item)?;
                 let pages = Client::history_pages(&mut update)?;
-                self.session = Some(id.to_owned());
+                self.open(Some(id));
                 self.voice = update;
                 self.failures = 0;
                 self.selected = self.voice.model.clone();
@@ -399,63 +504,57 @@ impl Connection {
                     "title":self.voice.title, "model":self.voice.model,
                     "owners":self.voice.owners, "lastAnswerId":self.voice.last_answer_id,
                     "pages":pages, "summaries":summaries, "question":self.voice.question,
-                    "busy":self.voice.busy
+                    "busy":self.voice.busy, "upload":self.outbox.status(),
+                    "elsewhere":self.elsewhere()
                 }))
             }
             "send" => {
-                let capture: Value = native.run_mobile_plugin_async("finish", json!({})).await?;
-                let Some(audio) = wav(capture["pcm"].as_str().context("Missing recording")?)?
-                else {
+                let finished = native
+                    .run_mobile_plugin_async::<Value>("finish", json!({}))
+                    .await;
+                let samples = app.state::<Microphone>().take();
+                let Some(wav) = recording::encode(&samples)? else {
                     return Ok(Value::Null);
                 };
+                let model = input["model"].as_str().context("Select a model")?;
+                let listener = client::listener_for(&self.models, model, &self.listening_model)
+                    .unwrap_or_else(|_| self.models.iter().find(|m| m.audio).map(|m| m.id.clone()));
+                let mut recording = Recording::new(wav, listener, Default::default());
                 let question = self.voice.question.as_ref();
                 if let Some((id, key)) =
                     question.and_then(|q| Some((&q.id, q.part(&input["draft"])?)))
                 {
-                    self.takes.hold(id, key, audio);
+                    self.takes.hold(id, key, recording);
                     return Ok(input["draft"].take());
                 }
-                let model = input["model"].as_str().context("Select a model")?;
-                let listener = client::listener_for(&self.models, model, &self.listening_model)?;
-                if let Some(session) = &self.session {
-                    if self.selected != model {
-                        api.set_model(session, model).await?;
-                    }
-                } else {
-                    self.session = Some(api.create(model).await?);
+                if self.outbox.session().is_none() {
+                    self.outbox.set_model(model);
+                } else if self.selected != model {
+                    recording.model = Some(model.to_owned());
                 }
                 self.selected = model.to_owned();
-                let files = std::sync::Arc::new(client::uploads(input["files"].take())?);
-                api.send(
-                    self.session.as_deref().unwrap(),
-                    &audio,
-                    listener.as_deref(),
-                    &files,
-                    None,
-                )
-                .await?;
-                api.answer_by_voice(self.session.as_deref().unwrap())
-                    .await?;
-                Ok(json!(self.session))
+                recording.files = client::uploads(input["files"].take())?.into();
+                if input["keep"] == true || finished.is_err() {
+                    self.outbox.hold(recording, "Interrupted");
+                } else {
+                    self.outbox.push(recording, self.host(app)?);
+                }
+                Ok(json!({"upload":self.outbox.status()}))
             }
-            "answer" => {
-                let session = self.session.as_deref().context("No conversation")?;
-                let question = self.voice.question.as_ref();
-                let question = question
-                    .filter(|q| input["id"] == q.id)
-                    .context("This question is closed")?;
-                let model = input["model"].as_str().context("Select a model")?;
-                let listener = client::listener_for(&self.models, model, &self.listening_model)?;
-                let files = std::sync::Arc::new(client::uploads(input["files"].take())?);
-                api.submit(
-                    session,
-                    listener.as_deref(),
-                    &files,
-                    question,
-                    &input,
-                    &mut self.takes,
-                )
-                .await?;
+            "retryUpload" => {
+                self.outbox.retry(self.host(app)?);
+                Ok(Value::Null)
+            }
+            "discardUpload" => {
+                // Closing a conversation drops everything it could not send.
+                if let Some(id) = input["session"].as_str() {
+                    let boxes = self.parked.iter().chain([&self.outbox]);
+                    for outbox in boxes.filter(|o| o.session().as_deref() == Some(id)) {
+                        outbox.clear();
+                    }
+                } else {
+                    self.outbox.discard(self.host(app)?);
+                }
                 Ok(Value::Null)
             }
             "dismiss" => {
@@ -466,9 +565,11 @@ impl Connection {
                 Ok(Value::Null)
             }
             "stop" => {
-                let session = self.session.as_deref().context("No conversation")?;
-                tokio::time::timeout(Duration::from_secs(5), api.interrupt(session)).await??;
-                Ok(Value::Null)
+                self.outbox.stop();
+                if let Some(session) = self.outbox.session() {
+                    tokio::time::timeout(Duration::from_secs(5), api.interrupt(&session)).await??;
+                }
+                Ok(json!(self.outbox.status()))
             }
             _ => anyhow::bail!("Unknown action"),
         }
@@ -477,19 +578,23 @@ impl Connection {
 
 // Do network reads outside the command lock so they cannot delay microphone release or Stop.
 async fn sync(connection: &Mutex<Connection>) -> Result<Value> {
-    let (api, profile, session, after, failures) = {
+    let (api, profile, session, after, failures, delivered) = {
         let c = connection.lock().await;
         (
             c.api.clone().context("Connect first")?,
             c.profile.clone(),
-            c.session.clone().context("No conversation")?,
+            c.outbox.session().context("No conversation")?,
             c.voice.after.clone(),
             c.failures,
+            c.outbox.delivered(),
         )
     };
     let result = api.changes(&session, &after).await;
     let mut c = connection.lock().await;
-    if c.profile != profile || c.session.as_ref() != Some(&session) || c.voice.after != after {
+    if c.profile != profile
+        || c.outbox.session().as_ref() != Some(&session)
+        || c.voice.after != after
+    {
         return Ok(Value::Null);
     }
     let conversation::Changes {
@@ -508,13 +613,71 @@ async fn sync(connection: &Mutex<Connection>) -> Result<Value> {
         }
     };
     c.failures = 0;
-    let refresh = update.discovered_owner(&session, &c.voice);
+    // This read may not include a recording delivered in the meantime.
+    let outdated = delivered != c.outbox.delivered();
+    let refresh = outdated || update.discovered_owner(&session, &c.voice);
+    let Connection { takes, outbox, .. } = &mut *c;
+    takes.rescue(outbox, update.question.as_ref());
     c.voice = update;
     c.messages.extend(pages.iter().map(|p| p.message.clone()));
     Ok(json!({"session":session,"resume":resume,"pages":pages,
-        "title":c.voice.title,"busy":c.voice.busy,"question":c.voice.question,
+        "title":c.voice.title,"busy":outdated || c.voice.busy,"question":c.voice.question,
         "owners":c.voice.owners,"lastAnswerId":c.voice.last_answer_id,"model":c.voice.model,
-        "refresh":refresh,"errors":errors}))
+        "refresh":refresh,"errors":errors,"upload":c.outbox.status()}))
+}
+
+// Recordings can take a while. Leave the connection free for other conversations.
+async fn answer(
+    app: &tauri::AppHandle,
+    connection: &Mutex<Connection>,
+    mut input: Value,
+) -> Result<Value> {
+    let files = Arc::new(client::uploads(input["files"].take())?);
+    let (host, session, question, mut takes, shown) = {
+        let mut c = connection.lock().await;
+        ensure!(!c.answering, "Another answer is still being sent");
+        let host = c.host(app)?;
+        let session = c.outbox.session().context("No conversation")?;
+        let question = c.voice.question.clone();
+        let question = question
+            .filter(|q| input["id"] == q.id)
+            .context("This question is closed")?;
+        c.answering = true;
+        (
+            host,
+            session,
+            question,
+            std::mem::take(&mut c.takes),
+            c.shown,
+        )
+    };
+    let result = takes
+        .submit(&*host, &host.outbox, &session, &question, &input, &files)
+        .await;
+    let mut c = connection.lock().await;
+    c.answering = false;
+    if let Err(e) = result {
+        if c.shown == shown {
+            c.takes = takes;
+        } else {
+            // The dialog is gone. Offer its recordings in the conversation instead.
+            let boxes = c.parked.iter().chain([&c.outbox]);
+            let known = boxes
+                .cloned()
+                .find(|o| o.session().as_ref() == Some(&session));
+            let outbox = known.unwrap_or_else(|| {
+                c.parked.push(host.outbox.clone());
+                host.outbox.clone()
+            });
+            takes.rescue(&outbox, None);
+            drop(c);
+            let api = host.api.clone();
+            let app = app.clone();
+            outbox::Host::event(&AppHost { app, api, outbox }, outbox::Event::Failed);
+        }
+        anyhow::bail!("{}", outbox::describe(&e));
+    }
+    Ok(Value::Null)
 }
 
 fn status_requests(input: &Value) -> Result<Vec<Value>> {
@@ -539,6 +702,11 @@ async fn voice(
     if op == "updates" {
         return sync(&connection).await.map_err(|e| e.to_string());
     }
+    if op == "answer" {
+        return answer(&app, &connection, input)
+            .await
+            .map_err(|e| e.to_string());
+    }
     if op == "sessionStatuses" {
         let requests = status_requests(&input).map_err(|e| e.to_string())?;
         let api = connection.lock().await.api.clone().ok_or("Connect first")?;
@@ -558,9 +726,24 @@ async fn voice(
         return Ok(Value::Array(items));
     }
     // Local gestures and system navigation must not wait on a network request.
+    if matches!(op.as_str(), "start" | "cancel") {
+        let mic = app.state::<Microphone>();
+        if op == "start" {
+            // Check before the user speaks, not afterwards.
+            if let (Ok(c), Some(model)) = (connection.try_lock(), input["model"].as_str()) {
+                client::listener_for(&c.models, model, &c.listening_model)
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        mic.take();
+        return native
+            .run_mobile_plugin_async::<Value>(op, json!({ "channel": mic.channel }))
+            .await
+            .map_err(|e| e.to_string());
+    }
     if matches!(
         op.as_str(),
-        "start" | "cancel" | "settingsVisible" | "saveDock" | "camera" | "clipboard"
+        "settingsVisible" | "saveDock" | "camera" | "clipboard"
     ) {
         return native
             .run_mobile_plugin_async::<Value>(op, input)
@@ -579,6 +762,7 @@ async fn voice(
 pub fn run() {
     resources::register(tauri::Builder::default())
         .manage(Mutex::new(Connection::default()))
+        .manage(Microphone::new())
         .setup(|app| {
             cache::setup(app.handle());
             Ok(())

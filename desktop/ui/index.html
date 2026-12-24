@@ -5,6 +5,7 @@
 <link rel="stylesheet" href="attachments.css" />
 <link rel="stylesheet" href="picker.css" />
 <link rel="stylesheet" href="question.css" />
+<link rel="stylesheet" href="upload.css" />
 <script defer src="dist/app.js"></script>
 <header>
   <img src="icon.png" alt="" width="22" height="22" /><strong id="title">Voxpane</strong>
@@ -24,6 +25,7 @@
     </svg>
   </button>
   <button id="close" title="Close">×</button>
+  <div class="progress"></div>
 </header>
 <div id="status" role="status"></div>
 <main id="settings" hidden>
@@ -142,5 +144,6 @@
     ><button id="next" title="Next answer">›</button>
   </nav>
   <button id="sessionModel" aria-expanded="false" aria-controls="sessionPicker"></button>
+  <span id="uploadNote" role="status"></span><span id="upload" hidden></span>
   <span id="time"></span><button id="stop">■ Stop</button>
 </footer>

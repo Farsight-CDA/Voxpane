@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="attachments.css">
   <link rel="stylesheet" href="picker.css">
   <link rel="stylesheet" href="question.css">
+  <link rel="stylesheet" href="upload.css">
   <script defer src="dist/android.js"></script>
 </head>
 <body>
@@ -75,7 +76,9 @@
             <circle cx="12" cy="12" r="3.3"/>
           </svg>
         </button>
+        <div class="progress"></div>
       </header>
+      <div id="uploadBar"><span id="uploadNote" role="status"></span><div id="upload" hidden></div></div>
       <div id="stage">
       <iframe hidden title="Answer" sandbox="allow-same-origin" referrerpolicy="no-referrer"></iframe>
       <span id="position" aria-live="polite" hidden></span>
@@ -111,7 +114,7 @@
       <h2 id="menu-title">Conversations</h2>
       <button id="close" aria-label="Close menu">×</button>
     </header>
-    <button id="new"><span aria-hidden="true">+</span> New conversation</button>
+    <button id="new"><span aria-hidden="true">+</span> New conversation<small hidden>Recording not sent</small></button>
     <div id="sessions"></div>
     <div id="editor" hidden>
       <header>

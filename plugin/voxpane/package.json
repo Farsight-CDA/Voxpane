@@ -11,6 +11,7 @@
     "voice.ts",
     "response.ts",
     "artifacts.ts",
+    "recording.ts",
     "collect.ts",
     "SKILL.md",
     "show-card.mjs"

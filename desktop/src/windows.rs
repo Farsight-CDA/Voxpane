@@ -27,12 +27,26 @@ pub fn forget_card(app: &AppHandle, label: &str) {
 }
 
 fn hide_running(app: &AppHandle, label: &str) -> bool {
-    forget_card(app, label);
     {
         let mut s = state(app);
-        let Some(card) = s.cards.get_mut(label).filter(|c| c.started.is_some()) else {
+        let Some(card) = s.cards.get_mut(label) else {
             return false;
         };
+        card.takes.rescue(&card.outbox, None);
+        if card.outbox.failed() {
+            if !std::mem::replace(&mut card.closing, true) {
+                card.status = "This recording was not sent. Close again to discard it.".into();
+                drop(s);
+                notify(app, label);
+                return true;
+            }
+            card.outbox.clear();
+        }
+        if card.started.is_none() {
+            drop(s);
+            forget_card(app, label);
+            return false;
+        }
         card.hidden = true;
         card.dismissed = card.voice.question.as_ref().map(|q| q.id.clone());
         card.refresh();
@@ -42,10 +56,24 @@ fn hide_running(app: &AppHandle, label: &str) -> bool {
                 .send(Input::Cancel);
         }
     }
+    forget_card(app, label);
     if let Some(w) = get(app, label) {
         let _ = w.hide();
     }
     true
+}
+
+// Bring back a hidden popup without taking the focus.
+pub fn reveal(app: &AppHandle, label: &str) {
+    {
+        let mut s = state(app);
+        if let Some(id) = s.cards.get(label).and_then(|c| c.session.clone()) {
+            s.connection.sessions.set_open(&id, true);
+        }
+    }
+    if let Some(w) = get(app, label) {
+        let _ = w.show();
+    }
 }
 
 fn suggested_width(scale: f64, available: u32, size: ViewSize) -> u32 {
@@ -517,6 +545,7 @@ async fn load_session(app: &AppHandle, id: &str, startup: bool) -> Result<()> {
         Card {
             title,
             session: Some(id.into()),
+            outbox: crate::Outbox::new(Some(id.into()), model.clone()),
             model,
             pages,
             voice,
@@ -555,7 +584,7 @@ pub fn snapshot(
         json!({"title":card.title,"status":card.status,"busy":card.busy,"model":card.model,"windows":cfg!(windows),
         "pinned":card.view.pinned,"listeningModel":s.listening_choice(),
         "elapsed":card.started.map(|t|t.elapsed().as_millis()),"stopping":card.stopping,
-        "session":card.session,"question":card.voice.question,"connected":s.client.is_some(),"models":s.models,"count":card.pages.len(),"index":index,"scroll":card.view.scroll,"page":card.pages.get(index)}),
+        "session":card.session,"question":card.voice.question,"upload":card.outbox.status(),"connected":s.client.is_some(),"models":s.models,"count":card.pages.len(),"index":index,"scroll":card.view.scroll,"page":card.pages.get(index)}),
     )
 }
 
@@ -718,19 +747,36 @@ async fn run(window: &Popup, op: &str, value: Value) -> Result<Value> {
         let card = s.cards.get_mut(label).context("Card closed")?;
         ensure!(!card.model.is_empty(), "Expected voice conversation");
         if op == "attachments" {
-            ensure!(
-                card.files.is_empty() || std::sync::Arc::strong_count(&card.files) == 1,
-                "Still sending attachments"
-            );
             card.files = crate::client::uploads(value)?.into();
         } else {
             let input = if op == "press" {
                 Input::Button(label.into())
             } else {
-                Input::ButtonEnd(label.into(), value.as_bool().unwrap_or(false))
+                Input::ButtonEnd(label.into(), serde_json::from_value(value)?)
             };
             app.state::<std::sync::mpsc::Sender<Input>>().send(input)?;
         }
+        return Ok(Value::Null);
+    }
+    if matches!(op, "retryUpload" | "discardUpload") {
+        let outbox = {
+            let mut s = state(app);
+            let card = s.cards.get_mut(label).context("Card closed")?;
+            card.closing = false;
+            card.status.clear();
+            card.outbox.clone()
+        };
+        let host = crate::CardHost::new(app, label);
+        if op == "retryUpload" {
+            outbox.retry(host);
+        } else {
+            outbox.discard(host);
+        }
+        if let Some(card) = state(app).cards.get_mut(label) {
+            card.activity(card.voice.busy);
+            card.refresh();
+        }
+        notify(app, label);
         return Ok(Value::Null);
     }
     if op == "draft" {
@@ -842,7 +888,6 @@ async fn run(window: &Popup, op: &str, value: Value) -> Result<Value> {
         );
         open::that_detached(url.as_str()).context("Could not open the link in your browser")?;
     } else {
-        let api = connected(app)?;
         let session = state(app)
             .cards
             .get(label)
@@ -850,27 +895,20 @@ async fn run(window: &Popup, op: &str, value: Value) -> Result<Value> {
             .context("Missing conversation")?;
         match op {
             "answer" => {
-                let (question, listener, files, mut takes) = {
+                let (question, outbox, files, mut takes) = {
                     let mut s = state(app);
                     let card = s.cards.get(label).context("Card closed")?;
                     let question = card.voice.question.clone();
                     let question = question
                         .filter(|q| value["id"] == q.id)
                         .context("This question is closed")?;
-                    let listener = s.listener_for(&card.model)?;
                     let card = s.cards.get_mut(label).context("Card closed")?;
                     let takes = std::mem::take(&mut card.takes);
-                    (question, listener, card.files.clone(), takes)
+                    (question, card.outbox.clone(), card.files.clone(), takes)
                 };
-                let result = api
-                    .submit(
-                        &session,
-                        listener.as_deref(),
-                        &files,
-                        &question,
-                        &value,
-                        &mut takes,
-                    )
+                let host = crate::CardHost::new(app, label);
+                let result = takes
+                    .submit(&*host, &outbox, &session, &question, &value, &files)
                     .await;
                 if let Some(c) = state(app).cards.get_mut(label) {
                     if result.is_ok() {
@@ -880,7 +918,7 @@ async fn run(window: &Popup, op: &str, value: Value) -> Result<Value> {
                     }
                     c.refresh();
                 }
-                result?;
+                result.map_err(|e| anyhow::anyhow!(crate::outbox::describe(&e)))?;
                 if value["voice"].as_array().is_some_and(|v| !v.is_empty()) {
                     attachments_sent(app, label, &files);
                 }
@@ -897,7 +935,7 @@ async fn run(window: &Popup, op: &str, value: Value) -> Result<Value> {
                     ensure!(!card.busy, "Busy");
                     card.busy = true;
                 }
-                let result = api.set_model(&session, selection).await;
+                let result = async { connected(app)?.set_model(&session, selection).await }.await;
                 if let Some(card) = state(app).cards.get_mut(label) {
                     card.busy = false;
                     if result.is_ok() {

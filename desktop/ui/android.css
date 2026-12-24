@@ -69,7 +69,7 @@ fieldset small, .profiles small { display: block; color: #a7b6c8; font-size: 12p
 #conversation { height: 100%; margin: 0; max-width: none; padding: 0; display: flex; flex-direction: column; position: relative }
 body.in-chat { background: #193438 }
 #conversation { background: #101218 }
-#conversation header { height: 50px; padding: 0 6px 0 10px; background: #193438; box-shadow: inset 0 -1px #91e7e727 }
+#conversation header { position: relative; height: 50px; padding: 0 6px 0 10px; background: #193438; box-shadow: inset 0 -1px #91e7e727 }
 #conversation header :is(#attach, #settings) svg { color: #b9d8da; stroke: currentColor }
 #switcher[aria-busy=true]::before, #sessions [aria-busy=true]::before {
   content: ""; display: inline-block; flex: none; width: 12px; height: 12px;
@@ -174,12 +174,16 @@ input[type=search] { flex: none; background: #ffffff0c; padding-left: 16px }
 #switcher.unread::after, .open-session.unread[aria-busy=false]::before {
   content: ""; flex: none; width: 8px; height: 8px; border-radius: 50%; background: #68aaff;
 }
-.open-session.unread[aria-busy=false]::before { left: 11px; top: calc(50% - 4px) }
+#switcher.unsent::after, .open-session.unsent[aria-busy=false]::before {
+  content: ""; flex: none; width: 8px; height: 8px; border-radius: 50%; background: #ffc870;
+}
+.open-session:is(.unread, .unsent)[aria-busy=false]::before { left: 11px; top: calc(50% - 4px) }
 #title:empty, .open-session > span:empty { display: none }
 #new { color: #a4eff0; background: #a4eff011 }
-#attach, #settings { flex: 0 0 48px; height: 48px; justify-content: center; padding: 0; border-radius: 50% }
+#attach, #settings { flex: 0 0 44px; height: 48px; justify-content: center; padding: 0; border-radius: 22px }
+#attach + #settings { margin-left: -6px }
 #attach svg, #settings svg { stroke: #bec4d7; stroke-linejoin: round; width: 22px }
-#conversation #attach .attachment-count { top: 3px; right: 2px }
+#conversation #attach .attachment-count { top: 3px; right: 0 }
 :is(#attach, #settings):active { background: #ffffff14 }
 #talk.starting { background: #e6c470 }
 #stop { color: #ffb1b1; background: #452531; flex: none; border-radius: 50%; min-height: 38px; width: 38px; padding: 0 }
@@ -192,8 +196,21 @@ input[type=search] { flex: none; background: #ffffff0c; padding-left: 16px }
 #talk svg { width: 30px; pointer-events: none }
 #talk.dragging { opacity: .8; background: #a4eff0 }
 #talk.live { background: #ff8585; box-shadow: 0 0 0 8px #ff858526 }
+.open-session.sending small { color: #c4adff }
+.open-session.unsent small, #new small { color: #ffc870 }
+.open-session.sending::after { content: ""; position: absolute; left: 32px; bottom: 6px; height: 2px; border-radius: 2px; width: calc((100% - 46px) * var(--sent)); background: #b79bff }
+#new small { float: right; font-weight: 400; line-height: 24px }
+/* A slim row of its own. The title bar has no room to spare next to a long title. */
+#uploadBar { display: flex; align-items: center; flex: none; height: 44px; padding: 0 4px 0 14px; background: #191c23; border-bottom: 1px solid #ffffff14 }
+body:not(.unsent) #uploadBar { display: none }
+#uploadNote { flex: 1; font-size: 13px }
+#upload { gap: 0 }
+#upload button { min-height: 44px; min-width: 44px; padding: 0 10px; background: transparent; font-size: 14px }
+#conversation #upload svg { width: 18px }
+.unsent #conversation #question:not(.collapsed) { top: 94px }
 footer { z-index: 2; text-align: center; font-size: 14px; padding: 8px 14px; pointer-events: none }
 body.in-chat footer { position: fixed; top: calc(max(32px, env(safe-area-inset-top)) + 56px); left: 50%;
   transform: translateX(-50%); background: #101218ed; border-radius: 18px; width: max-content; max-width: 82% }
 footer:empty { display: none }
+body.in-chat.unsent footer { margin-top: 44px }
 body.in-chat #retry { position: fixed; bottom: 36px; left: 50%; transform: translateX(-50%) }

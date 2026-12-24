@@ -36,7 +36,7 @@ const rpc = Rpc.define({
   id: "voxpane",
   methods: {
     voice_send: {
-      input: { ...object({ sessionId: text, wav: text, listener: string, questions: { type: "boolean" }, question: string,
+      input: { ...object({ sessionId: text, id: text, wav: text, listener: string, questions: { type: "boolean" }, question: string,
         files: { type: "array", minItems: 1, maxItems: 16, items: object({ name: text, data: string }) } }),
         required: ["sessionId", "wav", "listener", "files"] },
       output: object({ messageId: text, attachments: { type: "array",

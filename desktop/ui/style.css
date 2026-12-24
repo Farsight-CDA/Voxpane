@@ -173,27 +173,26 @@ body:not(.running) #time {
   border-left: 1px solid var(--line);
   padding-left: 10px;
 }
-#stop {
-  color: light-dark(firebrick, lightsalmon);
-  flex: none;
-  font-weight: 600;
-}
-.running header:after {
+/* The same line sweeps while the agent works. */
+.running .progress:not(.sending, .failed)::after {
   content: "";
-  position: absolute;
-  height: 2px;
-  bottom: -1px;
   width: 25%;
   background: light-dark(royalblue, lightskyblue);
   animation: progress 1.05s ease-in-out infinite alternate;
 }
 @keyframes progress {
-  from {
-    left: 0;
-  }
   to {
     left: 75%;
   }
+}
+#uploadNote {
+  flex: 1;
+  padding-left: 6px;
+}
+#stop {
+  color: light-dark(firebrick, lightsalmon);
+  flex: none;
+  font-weight: 600;
 }
 #question {
   margin: auto 1px 0;
@@ -211,7 +210,7 @@ body:has(> #question:not([hidden], .collapsed, .bare)) > #answer-preview {
 body:has(> #question:not([hidden], .collapsed, .bare)) > :is(header, footer):not(:hover, :focus-within) {
   opacity: .6;
 }
-#question:is(.collapsed, .bare):not([hidden]) + footer {
+#question:is(.collapsed, .bare):not([hidden]) ~ footer {
   margin-top: 0;
 }
 #status:not(:empty) {

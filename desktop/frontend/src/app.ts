@@ -4,6 +4,7 @@ import { answerDocument } from "./answer"
 import { settingsTabs } from "./tabs"
 import { attachments } from "./attachments"
 import { questions, type Draft } from "./question"
+import { uploads, type Upload } from "./upload"
 
 function $(id: "modifierDelay" | "delay" | "link" | "launch" | "alwaysOnTop" | "newName" | "profileName"): HTMLInputElement
 function $(id: "mic" | "activation" | "forward"): HTMLSelectElement
@@ -361,25 +362,26 @@ for (const mic of mics) mic.onpointerdown = e => {
   mic.setPointerCapture(e.pointerId)
   hold(e.pointerId)
 }
-function release(send: boolean, key?: number | string) {
+function release(end: "send" | "keep" | "cancel", key?: number | string) {
   if (!press || (key !== undefined && press.key !== key)) return
   const { start } = press
   press = undefined
   live(false)
-  void start.then(() => action("release", send), () => {}).catch(error)
+  void start.then(() => action("release", end), () => {}).catch(error)
 }
 for (const mic of mics) {
-  mic.onpointerup = e => release(true, e.pointerId)
-  mic.onlostpointercapture = mic.onpointercancel = e => release(false, e.pointerId)
+  mic.onpointerup = e => release("send", e.pointerId)
+  mic.onlostpointercapture = mic.onpointercancel = e => release("keep", e.pointerId)
   mic.onkeydown = e => {
     if (e.key !== " " && e.key !== "Enter") return
     e.preventDefault()
     if (!press && !mouseHeld && !e.repeat) hold(e.key)
   }
-  mic.onkeyup = e => release(true, e.key)
-  mic.onblur = () => { if (typeof press?.key === "string") release(false) }
+  mic.onkeyup = e => release("send", e.key)
+  mic.onblur = () => { if (typeof press?.key === "string") release("keep") }
 }
-window.addEventListener("blur", () => release(false))
+// Only Escape discards a recording. After any other interruption the user decides.
+window.addEventListener("blur", () => release("keep"))
 const trigger = $("sessionModel")
 let pendingModel = 0
 function selectListener(model: string) {
@@ -424,6 +426,12 @@ const asked = questions(question, answerMic, {
   step: draft => { action("draft", draft).catch(error) },
   change: () => { cover().catch(error) },
 })
+const upload = uploads({
+  retry: () => action("retryUpload"),
+  discard: () => action("discardUpload"),
+  change: () => { layout()?.catch(error) },
+})
+window.addEventListener("upload", e => upload.render((e as CustomEvent<Upload | null>).detail))
 window.addEventListener("question-take", e => asked.take((e as CustomEvent<Draft>).detail))
 window.addEventListener("voice-recording", e => asked.live((e as CustomEvent<boolean>).detail))
 // The native view sits above the shell. Swap it for a still while the dialog is open.
@@ -539,12 +547,12 @@ function keys(e: KeyboardEvent) {
   }
   if (mouseHeld && e.key === "Escape") {
     e.preventDefault()
-    void action("release", false).catch(error)
+    void action("release", "cancel").catch(error)
     return
   }
   if (press && e.key === "Escape") {
     e.preventDefault()
-    release(false)
+    release("cancel")
     return
   }
   if (!panel.hidden) {
@@ -596,9 +604,10 @@ async function refresh(index: number | null = null, opened = false): Promise<voi
   $("pin").hidden = false
   $("pin").setAttribute("aria-pressed", String(s.pinned))
   document.title = s.page?.title ?? s.title
+  upload.render(s.upload)
   const running = s.elapsed !== null
   document.body.classList.toggle("running", running)
-  document.querySelector("footer")!.hidden = !s.session && !running
+  document.querySelector("footer")!.hidden = !s.session && !running && !upload.failed
   $("stop").hidden = !running
   $("stop").disabled = s.stopping
   document.querySelector("nav")!.hidden = s.count < 2
@@ -609,6 +618,7 @@ async function refresh(index: number | null = null, opened = false): Promise<voi
       const t = Math.floor((performance.now() - start) / 1000)
       $("time").textContent = s.stopping
         ? "Stopping…"
+        : upload.sending ? "Sending…"
         : `${innerWidth < 450 ? "" : s.question ? "Waiting for you  " : "Working…  "}${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`
     }
     tick()
