@@ -114,7 +114,6 @@ export function attachments(trigger: HTMLButtonElement, sources: Sources, change
   const previews = new WeakMap<Upload, HTMLElement>()
   const list = dialog.querySelector("ul")!
   let files: Upload[] = []
-  let lastTap = -Infinity
   function render(next: Upload[]) {
     files = next
     badge.textContent = files.length ? String(files.length) : ""
@@ -226,12 +225,6 @@ export function attachments(trigger: HTMLButtonElement, sources: Sources, change
     open,
     close: () => done.click(),
     get files() { return files },
-    clear() { render([]); lastTap = -Infinity },
-    tap(time: number) {
-      if (time - lastTap < 350) {
-        lastTap = -Infinity
-        open()
-      } else lastTap = time
-    },
+    clear() { render([]) },
   }
 }

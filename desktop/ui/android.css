@@ -6,12 +6,12 @@ body { margin: 0; height: 100dvh; display: flex; flex-direction: column;
 header { display: flex; align-items: center; justify-content: space-between }
 header { flex: none; gap: 6px }
 header button { background: transparent }
-#switcher, #settings { display: flex; align-items: center; gap: 8px; padding-inline: 4px }
+#switcher, #attach, #settings { display: flex; align-items: center; gap: 8px; padding-inline: 4px }
 #switcher { min-width: 0; font-size: 17px; font-weight: 600; padding-block: 4px }
 .session-label { min-width: 0; text-align: left; line-height: 21px }
 #title, #currentModel { display: block; white-space: nowrap; text-overflow: ellipsis; overflow: hidden }
 #currentModel { color: #b9d8da; font-size: 12px; line-height: 16px; font-weight: 400 }
-#switcher svg, #settings svg { width: 20px; flex: none; stroke: #a4eff0; stroke-width: 1.8; fill: none; stroke-linecap: round }
+#switcher svg, #attach svg, #settings svg { width: 20px; flex: none; stroke: #a4eff0; stroke-width: 1.8; fill: none; stroke-linecap: round }
 button, input, select { font: inherit; color: inherit; background: #222634; border: 0;
   border-radius: 14px; padding: 12px; min-height: 46px; max-width: 100% }
 button { font-weight: 550; touch-action: manipulation }
@@ -70,7 +70,7 @@ fieldset small, .profiles small { display: block; color: #a7b6c8; font-size: 12p
 body.in-chat { background: #193438 }
 #conversation { background: #101218 }
 #conversation header { height: 50px; padding: 0 6px 0 10px; background: #193438; box-shadow: inset 0 -1px #91e7e727 }
-#conversation header #settings svg { color: #b9d8da; stroke: currentColor }
+#conversation header :is(#attach, #settings) svg { color: #b9d8da; stroke: currentColor }
 #switcher[aria-busy=true]::before, #sessions [aria-busy=true]::before {
   content: ""; display: inline-block; flex: none; width: 12px; height: 12px;
   border: 2px solid #a4eff042; border-top-color: #a4eff0; border-right-color: #a4eff0;
@@ -177,9 +177,10 @@ input[type=search] { flex: none; background: #ffffff0c; padding-left: 16px }
 .open-session.unread[aria-busy=false]::before { left: 11px; top: calc(50% - 4px) }
 #title:empty, .open-session > span:empty { display: none }
 #new { color: #a4eff0; background: #a4eff011 }
-#settings { flex: 0 0 48px; height: 48px; justify-content: center; padding: 0; border-radius: 50% }
-#settings svg { stroke: #bec4d7; stroke-linejoin: round; width: 22px }
-#settings:active { background: #ffffff14 }
+#attach, #settings { flex: 0 0 48px; height: 48px; justify-content: center; padding: 0; border-radius: 50% }
+#attach svg, #settings svg { stroke: #bec4d7; stroke-linejoin: round; width: 22px }
+#conversation #attach .attachment-count { top: 3px; right: 2px }
+:is(#attach, #settings):active { background: #ffffff14 }
 #talk.starting { background: #e6c470 }
 #stop { color: #ffb1b1; background: #452531; flex: none; border-radius: 50%; min-height: 38px; width: 38px; padding: 0 }
 #position { position: absolute; right: calc(env(safe-area-inset-right) + 8px); bottom: calc(env(safe-area-inset-bottom) + 6px);

@@ -15,13 +15,15 @@ const menu = el("menu") as HTMLDialogElement
 let current = ""
 const frame = document.querySelector("iframe")!
 const talk = button("talk")
-const sheet = attachments(talk, {
+const attach = button("attach")
+const sheet = attachments(attach, {
   camera: () => invoke("camera"),
   clipboard: () => invoke("clipboard"),
   sheetVisible: registerBack,
 })
+attach.onclick = () => sheet.open()
+// Shorter presses are accidental.
 const tapDuration = 180
-talk.onclick = e => { if (e.detail === 0) sheet.open() }
 const retry = button("retry")
 const status = (text: string) => {
   document.querySelector("footer")!.textContent = text === "Hold to talk" && pages.length ? "" : text
@@ -163,7 +165,7 @@ function lock(value: boolean) {
   busy = value
   for (const id of ["pairing", "connection", "editStorage", "editName", "closeProfile"]) el(id).inert = value
   button("switcher").disabled = value
-  for (const id of ["settings", "new", "connect", "forget", "done", "doneModels", "backModels"]) button(id).disabled = value
+  for (const id of ["attach", "settings", "new", "connect", "forget", "done", "doneModels", "backModels"]) button(id).disabled = value
   talk.disabled = answerMic.disabled = value && pointer === undefined
   stopButton.disabled = value
   if (!busy && (dirty || deferred)) schedule()
@@ -970,7 +972,7 @@ function microphone(target: HTMLButtonElement) {
     status("")
     started = invoke("start")
     const capture = started
-    void Promise.all([started, new Promise(resolve => setTimeout(resolve, tapDuration))]).then(() => {
+    void started.then(() => {
       if (started !== capture || pointer !== e.pointerId || dragging) return
       mic.classList.remove("starting")
       mic.classList.add("live")
@@ -1004,14 +1006,9 @@ function microphone(target: HTMLButtonElement) {
   }
 
   target.onpointerup = e => {
-    if (pointer === undefined && busy && !target.disabled) {
-      sheet.tap(e.timeStamp)
-      return
-    }
     if (pointer !== e.pointerId) return
     if (dragging) moveMic(e, true)
     const tap = !dragging && e.timeStamp - pressedAt < tapDuration
-    if (tap) sheet.tap(e.timeStamp)
     void finish(!tap, tap)
   }
   target.onpointercancel = target.onlostpointercapture = e => {
@@ -1032,7 +1029,6 @@ async function finish(send: boolean, tap = false) {
   mic.classList.remove("live", "starting", "dragging")
   asked.live(false)
   lock(true)
-  if (tap) mic.disabled = false
   try {
     if (!send) {
       await Promise.all([cancelDrag ?? invoke("cancel"), started.catch(() => {})])
