@@ -94,7 +94,7 @@ function selectModel(choice: string) {
 
 let recentModels: string[] | undefined
 const showStart = startModels(el("start"), selectModel, () => {
-  menu.showModal()
+  openMenu()
   editModels(fresh, "New conversation")
   sessionPicker.open(true)
 })
@@ -185,17 +185,21 @@ let pendingSend = false
 let sentAt = 0
 let backRegistration = Promise.resolve()
 
-function registerBack(visible: boolean) {
-  visible ||= trail.length > 0
+// Adding a connection is part of the settings, unless there is none yet.
+const inSettings = () => !el("preferences").hidden || (!el("pairing").hidden && !!profile)
+
+// Without anything to close or leave, system back exits the app.
+function registerBack() {
+  const visible = inSettings() || menu.open || sheet.dialog.open || trail.length > 0
   backRegistration = backRegistration
     .then(() => invoke("settingsVisible", { visible }))
     .catch(e => status(String(e)))
 }
 
 function screen(id: string) {
-  const wasSettings = !el("preferences").hidden
+  const wasSettings = inSettings()
   for (const section of document.querySelectorAll("section")) section.hidden = section.id !== id
-  if (wasSettings !== (id === "preferences")) registerBack(id === "preferences")
+  if (wasSettings !== inSettings()) registerBack()
   document.body.classList.toggle("in-chat", id === "conversation")
   if (id === "conversation") place()
   retry.hidden = true
@@ -566,14 +570,12 @@ function editModels(id: string, title: string) {
   el("sessionPicker").inert = false
   renderModels()
   button("backModels").focus()
-  registerBack(true)
 }
 
 function leavePicker() {
   if (!editing) return
   sessionPicker.back()
   editing = ""
-  registerBack(false)
   menu.setAttribute("aria-labelledby", "menu-title")
   el("editor").hidden = true
   el("menuHeader").hidden = el("new").hidden = el("sessions").hidden = false
@@ -588,7 +590,10 @@ button("doneModels").onclick = () => {
   menu.close()
   leavePicker()
 }
-menu.onclose = leavePicker
+menu.onclose = () => {
+  leavePicker()
+  registerBack()
+}
 menu.oncancel = e => {
   if (editing) {
     e.preventDefault()
@@ -665,8 +670,12 @@ function renderSessions() {
   el("sessions").replaceChildren(...rows.reverse())
   button("new").querySelector("small")!.hidden = !elsewhere.get("")?.error
 }
-button("switcher").onclick = () => {
+function openMenu() {
   menu.showModal()
+  registerBack()
+}
+button("switcher").onclick = () => {
+  openMenu()
   for (const id of missingSessions()) queueStatus(id)
   renderSessions()
 }
@@ -696,6 +705,9 @@ window.addEventListener("settings-back", () => {
   else if (!el("conversation").hidden && trail.length) {
     void withNavigationLock(() => navigate(index, trail.slice(0, -1), trail[trail.length - 1]))
   }
+  else if (!el("pairing").hidden) {
+    if (profile && !busy) button("cancelPair").click()
+  }
   else if (!el("modelPanel").hidden && defaults.back()) return
   else closeSettings()
 })
@@ -704,7 +716,7 @@ function clearPages() {
   sheet.clear()
   if (trail.length) {
     trail = []
-    registerBack(!el("preferences").hidden)
+    registerBack()
   }
   epoch++
   clearTimeout(timer)
@@ -862,7 +874,7 @@ async function show(i: number, page = pages[i], history: Visit[] = [], y = 0, ha
   if (version !== generation) return
   const wasLinked = trail.length > 0
   trail = history
-  if (wasLinked !== (trail.length > 0)) registerBack(!el("preferences").hidden || sheet.dialog.open || !!editing)
+  if (wasLinked !== (trail.length > 0)) registerBack()
   // Only the parent handles trusted taps. Never allow scripts in this sandbox.
   frame.onload = () => {
     const doc = frame.contentDocument
