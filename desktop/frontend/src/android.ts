@@ -4,6 +4,7 @@ import { questions, type Draft, type Question } from "./question"
 import { uploads, type Upload } from "./upload"
 import { settingsTabs } from "./tabs"
 import { modelPicker, modelSummary } from "./modelPicker"
+import { startModels } from "./start"
 import type { Model, Page } from "./ipc"
 
 const el = (id: string) => document.getElementById(id)!
@@ -26,7 +27,7 @@ const sheet = attachments(attach, {
 attach.onclick = () => sheet.open()
 const retry = button("retry")
 const status = (text: string) => {
-  document.querySelector("footer")!.textContent = text === "Hold to talk" && pages.length ? "" : text
+  document.querySelector("footer")!.textContent = text
 }
 const invoke = <T = void>(op: string, input = {}) =>
   window.__TAURI_INTERNALS__.invoke<T>("voice", { op, input })
@@ -48,7 +49,10 @@ const asked = questions(el("question"), answerMic, {
 const upload = uploads({
   retry: () => invoke("retryUpload"),
   discard: () => invoke("discardUpload"),
-  change: () => workingState(working),
+  change: () => {
+    workingState(working)
+    renderStart()
+  },
 })
 // Recordings of the other conversations. The new one has no ID yet.
 let elsewhere = new Map<string, Upload>()
@@ -69,6 +73,7 @@ type Connection = Catalog & { id: string; server: string; models: Model[]; setti
 let defaultModel = ""
 let listener = ""
 let models: Model[] = []
+// The new conversation has no ID yet.
 let choices = new Map<string, string>()
 const conversations = new Map<string, { sessions: typeof sessions; choices: typeof choices; recent: string[]; current: string }>()
 let profile = ""
@@ -80,13 +85,36 @@ function available(choice = "") {
 }
 
 function selectModel(choice: string) {
-  if (current) choices.set(current, choice)
+  choices.set(current, choice)
   const [id, level] = choice.split("#")
   const name = models.find(m => m.id === id)?.name || id
   el("currentModel").textContent = level ? `${name} · ${level}` : name
+  renderStart()
+}
+
+let recentModels: string[] | undefined
+const showStart = startModels(el("start"), selectModel, () => {
+  menu.showModal()
+  editModels(fresh, "New conversation")
+  sessionPicker.open(true)
+})
+function renderStart() {
+  const visible = !current && recentModels && !upload.current
+  showStart(visible ? { models, recent: recentModels!, standard: defaultModel, selected: choices.get("") || defaultModel, listener } : null)
+}
+// Every new conversation shows the last known list until the server has answered.
+async function loadRecentModels() {
+  const id = profile
+  const items = await invoke<string[]>("recentModels").catch(() => recentModels ?? [])
+  // The list must not change anymore once the user has chosen from it.
+  if (id !== profile || (recentModels && choices.get("") !== defaultModel)) return
+  recentModels = items
+  renderStart()
 }
 
 let editing = ""
+// Stands for the new conversation, where only the listening model is edited.
+const fresh = "new"
 let pendingChanges = 0
 let writes = Promise.resolve()
 const defaults = modelPicker(el("defaultPicker"), null, value => saveChoice("", value), value => saveChoice("", value, true))
@@ -96,7 +124,8 @@ const sessionPicker = modelPicker(el("sessionPicker"), null, value => saveChoice
 
 function renderModels() {
   defaults.render(models, defaultModel, listener, profile)
-  if (editing) sessionPicker.render(models, choices.get(editing) || "", listener, editing)
+  if (editing) sessionPicker.render(models, choices.get(editing === fresh ? "" : editing) || "", listener, editing)
+  renderStart()
 }
 
 // Model and reasoning taps can arrive before the first change is acknowledged.
@@ -170,12 +199,12 @@ function screen(id: string) {
   document.body.classList.toggle("in-chat", id === "conversation")
   if (id === "conversation") place()
   retry.hidden = true
-  status(id === "conversation" ? ready ? "Hold to talk" : "Tap to enable the microphone" : "")
+  status(id === "conversation" ? ready ? "" : "Tap to enable the microphone" : "")
 }
 
 function lock(value: boolean) {
   busy = value
-  for (const id of ["pairing", "connection", "editStorage", "editName", "closeProfile"]) el(id).inert = value
+  for (const id of ["pairing", "connection", "editStorage", "editName", "closeProfile", "start"]) el(id).inert = value
   button("switcher").disabled = value
   for (const id of ["attach", "settings", "new", "connect", "forget", "done", "doneModels", "backModels"]) button(id).disabled = value
   talk.disabled = answerMic.disabled = value && pointer === undefined && hold !== "locked"
@@ -266,6 +295,7 @@ function changeProfile(id: string, open: string[] = []) {
     }
   }
   ready = false
+  recentModels = undefined
   updateBadge()
   return previous?.current ?? recent[0]
 }
@@ -295,6 +325,7 @@ async function connect(pair?: object, id = "") {
     await enableMic()
     let next = reopen
     while (next && await resume(next) === "deleted") next = recent[0]
+    if (!current) void loadRecentModels()
     for (const other of sessions.keys()) if (other !== current) queueStatus(other)
     if (info.warning) status(info.warning)
   } catch (e) {
@@ -400,7 +431,7 @@ async function enableMic() {
   try {
     await invoke("permission")
     ready = true
-    status("Hold to talk")
+    status("")
   } catch (e) {
     ready = false
     status(String(e))
@@ -521,18 +552,21 @@ function sessionOptions(item: HTMLElement, id: string, title: string) {
     edit.disabled = true
   }
   edit.onclick = () => {
-    if (busy) return
-    editing = id
-    menu.setAttribute("aria-labelledby", "editorTitle")
-    el("editingTitle").textContent = title
-    el("menuHeader").hidden = el("new").hidden = el("sessions").hidden = true
-    el("editor").hidden = false
-    el("sessionError").textContent = ""
-    el("sessionPicker").inert = false
-    renderModels()
-    button("backModels").focus()
-    registerBack(true)
+    if (!busy) editModels(id, title)
   }
+}
+
+function editModels(id: string, title: string) {
+  editing = id
+  menu.setAttribute("aria-labelledby", "editorTitle")
+  el("editingTitle").textContent = title
+  el("menuHeader").hidden = el("new").hidden = el("sessions").hidden = true
+  el("editor").hidden = false
+  el("sessionError").textContent = ""
+  el("sessionPicker").inert = false
+  renderModels()
+  button("backModels").focus()
+  registerBack(true)
 }
 
 function leavePicker() {
@@ -546,7 +580,8 @@ function leavePicker() {
   if (menu.open) renderSessions()
 }
 function backModels() {
-  if (!sessionPicker.back()) leavePicker()
+  if (editing === fresh) menu.close()
+  else if (!sessionPicker.back()) leavePicker()
 }
 button("backModels").onclick = backModels
 button("doneModels").onclick = () => {
@@ -704,8 +739,9 @@ function followUpload(id: string, item: Upload | null) {
 window.addEventListener("voice-upload", e => {
   const { event, session, upload: item } = (e as CustomEvent<UploadEvent>).detail
   if (event === "created" && session && !current) {
+    const model = choices.get("") || defaultModel
     current = session
-    selectModel(defaultModel)
+    selectModel(model)
     remember(session)
   }
   const id = session ?? ""
@@ -741,6 +777,7 @@ async function reset() {
     clearPages()
     showUploads(box)
     selectModel(defaultModel)
+    void loadRecentModels()
     pollWorking()
     screen("conversation")
   } catch (e) { status(String(e)) }
@@ -896,7 +933,7 @@ async function resume(id: string) {
     pages.push(...history.pages)
     showUploads(history)
     if (pages.length) await show(pages.length - 1)
-    status(ready ? "Hold to talk" : "Tap to enable the microphone")
+    status(ready ? "" : "Tap to enable the microphone")
     workingState(history.busy)
     asked.render(history.question, pages.length > 0)
     schedule()
@@ -998,7 +1035,7 @@ async function updates() {
     workingState(update.busy || pendingSend)
     asked.render(update.question, pages.length > 0)
     status(update.errors.join(" · ") || blocked?.reason || (working ? pages.length || update.question ? "" : "Working…" :
-      ready ? "Hold to talk" : "Tap to enable the microphone"))
+      ready ? "" : "Tap to enable the microphone"))
     if (update.refresh) schedule()
     else if (working) schedule(3000)
   } catch (e) {
@@ -1221,7 +1258,7 @@ async function finish(end: "send" | "keep" | "cancel") {
   try {
     if (end === "cancel") {
       await Promise.all([cancelDrag ?? invoke("cancel"), started.catch(() => {})])
-      status("Hold to talk")
+      status("")
       return
     }
     await started

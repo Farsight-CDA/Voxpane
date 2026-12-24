@@ -1,6 +1,6 @@
 import type { Model } from "./ipc"
 
-function span(className: string, text = "") {
+export function span(className: string, text = "") {
   const node = document.createElement("span")
   node.className = className
   node.textContent = text
@@ -9,7 +9,7 @@ function span(className: string, text = "") {
 
 const strength = new Map(Object.entries({ minimal: 1, low: 1, medium: 2, high: 3, xhigh: 4, max: 4 }))
 
-function effort(value: string) {
+export function effort(value: string) {
   const label = value === "xhigh" ? "Extra high" : value ? value[0].toUpperCase() + value.slice(1) : "Default"
   const level = span("effort")
   const count = strength.get(value)
@@ -198,6 +198,7 @@ export function modelPicker(root: HTMLElement, summary: HTMLElement | null, chan
     const title = listening ? "Listening model" : "Model"
     if (header) {
       header.title.textContent = open ? title : ""
+      if (listening) header.title.append(span("cardRole", "For all conversations on this connection"))
       header.back.setAttribute("aria-label", open ? "Back to model cards" : "Back to conversations")
       nav.hidden = true
     }
@@ -276,5 +277,5 @@ export function modelPicker(root: HTMLElement, summary: HTMLElement | null, chan
       group.scrollTop = row ? row.offsetTop - (group.clientHeight - row.offsetHeight) / 2 : 0
     }
   }
-  return { render, reveal, back }
+  return { render, reveal, back, open: navigate }
 }

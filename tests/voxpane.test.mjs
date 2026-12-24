@@ -684,6 +684,33 @@ test("native and external models are separate for older desktops and validated a
   }
 })
 
+test("recent_models finds the latest four models of voice conversations across pages", async () => {
+  const chat = id => ({ ...audio, id })
+  const voice = (id, model, variant) => ({ ...voiceInfo(id), model: { providerID: "test", id: model, variant } })
+  const pages = {
+    first: { data: [
+      { ...voice("ses_0", "e", "low"), projectID: "project" }, { ...voice("ses_1", "e", "low"), parentID: "ses_0" },
+      voiceInfo("ses_2"), voice("ses_3", "a", "low"), voice("ses_4", "a"), voice("ses_5", "gone", "low"), voice("ses_6", "b", "default"),
+    ], cursor: { next: "second" } },
+    second: { data: [voice("ses_7", "c", "low"), voice("ses_8", "d"), voice("ses_9", "e", "low")], cursor: { next: "third" } },
+  }
+  const list = mock(async ({ cursor = "first" }) => pages[cursor])
+  const { handlers, dispose } = await location({}, { list }, { list: async () => ({ data: ["a", "b", "c", "d", "e"].map(chat) }) })
+  try {
+    expect(await handlers.recent_models({}, context)).toEqual({ models: ["test/a#low", "test/b", "test/c#low", "test/d"] })
+    expect(list.mock.calls.map(([input]) => input)).toEqual([{ limit: 200, order: "desc" }, { limit: 200, cursor: "second" }])
+    // With fewer models the search ends with the history, or after a fixed number of pages.
+    pages.second = { data: [], cursor: {} }
+    expect((await handlers.recent_models({}, context)).models).toEqual(["test/a#low", "test/b"])
+    pages.second = { data: [], cursor: { next: "second" } }
+    list.mockClear()
+    expect((await handlers.recent_models({}, context)).models).toEqual(["test/a#low", "test/b"])
+    expect(list).toHaveBeenCalledTimes(5)
+  } finally {
+    dispose()
+  }
+})
+
 test("listen resolves the requested attachment, isolates generation and cleans up on failure", async () => {
   const sessionID = "voice"
   const history = []

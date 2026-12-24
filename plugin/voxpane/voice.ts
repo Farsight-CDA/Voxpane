@@ -414,6 +414,30 @@ export async function listModels(ctx: Plugin.Context, signal?: AbortSignal, loca
   return { models, externalModels }
 }
 
+// The models of the latest voice conversations, each with the reasoning level it was last used with.
+export async function recentModels(ctx: Plugin.Context, signal: AbortSignal) {
+  const { models, externalModels } = await listModels(ctx, signal)
+  const available = new Map(models.concat(externalModels).map(m => [m.id, m.variants]))
+  const recent = new Map<string, string>()
+  let cursor: string | undefined
+  // Do not read an endless history for someone who uses fewer models.
+  for (let page = 0; page < 5; page++) {
+    const result = await ctx.session.list({ limit: 200, ...(cursor ? { cursor } : { order: "desc" }) }, { signal })
+    for (const session of result.data) {
+      if (!session.model || !isVoice(session)) continue
+      const { providerID, id, variant } = session.model
+      const model = `${providerID}/${id}`
+      const variants = available.get(model)
+      if (!variants || recent.has(model)) continue
+      recent.set(model, variant && variants.includes(variant) ? `${model}#${variant}` : model)
+      if (recent.size === 4) return { models: [...recent.values()] }
+    }
+    cursor = result.cursor.next ?? undefined
+    if (!cursor) break
+  }
+  return { models: [...recent.values()] }
+}
+
 function isScratch(directory: string) {
   const name = basename(directory)
   return /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/.test(name) && directory === join(scratch, name)

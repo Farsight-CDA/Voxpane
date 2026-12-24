@@ -572,6 +572,11 @@ impl Client {
         });
         Ok(models)
     }
+    #[cfg(target_os = "android")]
+    pub async fn recent_models(&self) -> Result<Value> {
+        let mut result = self.rpc("recent_models", json!({})).await?;
+        Ok(result["models"].take())
+    }
     pub async fn create(&self, model: &str) -> Result<String> {
         let location = self
             .post("/api/experimental/location/scratch")

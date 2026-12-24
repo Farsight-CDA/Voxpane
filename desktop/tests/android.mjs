@@ -77,6 +77,9 @@ try {
           { id: "voice/c", name: "C", variants: [], audio: true },
           ...Array.from({ length: 15 }, (_, i) => ({ id: `openai/demo${i}`, name: `Example ${i}`, variants: [], audio: false })),
         ], settings: await window.preferences(op, input) }
+        if (op === "recentModels") await window.recentDelay
+        if (op === "recentModels" && window.recentError) throw Error("Unknown method")
+        if (op === "recentModels") return window.recent ?? ["voice/b#max", "openai/demo3", "voice/a", "voice/c"]
         if (op === "sessionStatuses") {
           window.retried = input.ids
           return input.ids.map(id => ({ id, title: id, model: "voice/a", owners: [], busy: false,
@@ -153,15 +156,60 @@ try {
       },
     }
   })
+  // Without anything to report, the microphone needs no explanation.
+  const idle = async () => {
+    await page.locator("#talk:enabled").waitFor()
+    assert.equal(await page.locator("footer").textContent(), "")
+  }
   await page.goto("https://tauri.localhost/android.html")
-  await page.getByText("Hold to talk", { exact: true }).waitFor()
-  assert.deepEqual(await page.evaluate(() => calls), ["connect","permission"])
+  await idle()
+  assert.deepEqual(await page.evaluate(() => calls), ["connect","permission","recentModels"])
   const settings = page.getByRole("button", { name: "Settings" })
   const subtitle = page.locator("#currentModel")
   assert.equal(await subtitle.textContent(), "A")
   const title = await page.locator("#title").boundingBox()
   assert.ok((await subtitle.boundingBox()).y >= title.y + title.height)
   assert.equal((await page.locator("#conversation header").boundingBox()).height, 50)
+  // A new conversation offers the latest models. The choice does not change the default.
+  const start = page.locator("#start")
+  const radio = (panel, value) => panel.locator(`input[value="${value}"]`)
+  const offers = () => start.locator("input").evaluateAll(all => all.map(i => i.value + (i.checked ? " *" : "")))
+  assert.deepEqual(await offers(), ["voice/b#max", "openai/demo3", "voice/a *", "voice/c"])
+  assert.equal(await start.locator(".startListener").count(), 0)
+  assert.equal(await start.getByText("Native audio").count(), 3)
+  assert.equal(await start.getByText("Text only").count(), 1)
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/android-start.png` })
+  await radio(start, "openai/demo3").tap()
+  assert.equal(await subtitle.textContent(), "Example 3")
+  // A text model cannot listen by itself.
+  await start.getByText("Choose listening model").tap()
+  const listening = page.locator("#editor")
+  await listening.getByText("For all conversations on this connection").waitFor()
+  assert.equal(await page.evaluate(() => window.settingsBackEnabled), true)
+  await radio(listening, "voice/c").tap()
+  await page.locator("#doneModels:enabled").waitFor()
+  assert.equal(saved.listeningModel, "voice/c")
+  await page.evaluate(() => window.dispatchEvent(new Event("settings-back")))
+  await listening.waitFor({ state: "hidden" })
+  assert.equal(await page.locator("#menu").isVisible(), false)
+  await start.locator(".startListener").getByText("C", { exact: true }).waitFor()
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/android-start-text.png` })
+  assert.equal(await subtitle.textContent(), "Example 3")
+  assert.equal(saved.model, undefined)
+  await page.tap("#switcher")
+  await page.tap("#new")
+  await page.waitForFunction(() => document.querySelector("#start input[value='voice/a']").checked)
+  assert.equal(await subtitle.textContent(), "A")
+  // The whole list can be reached above the microphone on a small phone.
+  const large = page.viewportSize()
+  await page.setViewportSize({ width: 360, height: 480 })
+  await start.evaluate(s => s.scrollTo(0, s.scrollHeight))
+  const lowest = await start.locator(".startModel").last().boundingBox()
+  assert.ok(lowest.y + lowest.height <= (await page.locator("#talk").boundingBox()).y)
+  await page.setViewportSize(large)
+  await start.evaluate(s => s.scrollTo(0, 0))
+  await radio(start, "voice/b#max").tap()
+  assert.equal(await subtitle.textContent(), "B · max")
   const gear = await settings.boundingBox()
   assert.ok(gear.x + gear.width >= 395 && gear.y < 60 && gear.width >= 44)
   await settings.tap()
@@ -179,7 +227,6 @@ try {
   await page.tap("#modelTab")
   const defaults = page.locator("#defaultPicker")
   const picker = page.locator("#sessionPicker")
-  const radio = (panel, value) => panel.locator(`input[value="${value}"]`)
   async function checkLayout(panel) {
     const list = panel.getByRole("radiogroup", {name: "Model", exact: true})
     assert.ok(await list.evaluate(node => node.scrollHeight > node.clientHeight))
@@ -757,6 +804,41 @@ try {
   await page.locator("#talk:enabled").waitFor()
   await page.tap("#switcher")
   await page.tap("#new")
+  // The first recording takes the chosen model along and replaces the list.
+  assert.deepEqual(await offers(), ["voice/b#max", "openai/demo3", "voice/a#high *", "voice/c"])
+  await radio(start, "voice/b#max").tap()
+  await later(() => { window.silent = false; window.manual = true })
+  await page.click("#talk", { delay: 250 })
+  await start.waitFor({ state: "hidden" })
+  assert.equal(await later(() => window.sent.model), "voice/b#max")
+  await later(() => { emit("created"); return emit("delivered") })
+  assert.equal(await subtitle.textContent(), "B · max")
+  await later(() => { window.manual = false; window.recent = ["openai/demo3"] })
+  await page.locator("#switcher:enabled").tap()
+  await page.tap("#new")
+  await start.waitFor()
+  await page.waitForFunction(() => document.querySelectorAll("#start input").length === 2)
+  assert.deepEqual(await offers(), ["voice/a#high *", "openai/demo3"])
+  // Every new conversation asks again, but the list stays as it is once the user has chosen.
+  const asks = () => count("recentModels")
+  const loads = await asks()
+  await later(() => {
+    window.recent = ["voice/c"]
+    window.recentDelay = new Promise(resolve => { window.answerRecent = resolve })
+  })
+  await page.tap("#switcher")
+  assert.equal(await asks(), loads)
+  await page.tap("#new")
+  await page.waitForFunction(n => calls.filter(c => c === "recentModels").length === n + 1, loads)
+  await page.locator("#switcher:enabled").waitFor()
+  await radio(start, "openai/demo3").tap()
+  await later(() => { answerRecent(); window.recentDelay = undefined })
+  await page.waitForTimeout(50)
+  assert.deepEqual(await offers(), ["voice/a#high", "openai/demo3 *"])
+  await page.tap("#switcher")
+  await page.tap("#new")
+  await radio(start, "voice/c").waitFor()
+  assert.deepEqual(await offers(), ["voice/a#high *", "voice/c"])
   await page.tap("#switcher")
   await page.getByRole("button", { name: "Voice dashboard", exact: true }).tap()
   await page.frameLocator("iframe").getByText("Session restored").waitFor()
@@ -861,18 +943,18 @@ try {
   assert.equal(await subtitle.textContent(), "A · high")
   await page.tap("#switcher")
   await page.getByRole("button", { name: "Close conversation: Back again" }).tap()
-  await page.getByText("Hold to talk", { exact: true }).waitFor()
+  await idle()
   await page.tap("#switcher")
   assert.equal(await page.locator("#sessions button").count(), 0)
   await page.tap("#close")
   assert.deepEqual(await page.evaluate(() => window.calls.filter(c => ["send", "stop"].includes(c))),
-    ["send", "send", "stop", "send", "send", "send", "send", "send", "send", "send", "send"])
+    ["send", "send", "stop", "send", "send", "send", "send", "send", "send", "send", "send", "send"])
   assert.equal(saved.model, "voice/a#high")
   assert.equal(saved.dock.x, 0)
   assert.deepEqual(saved.open, [])
   await page.evaluate(() => localStorage.clear())
   await page.reload()
-  await page.getByText("Hold to talk", { exact: true }).waitFor()
+  await idle()
   assert.ok(await radio(defaults,"high").isChecked())
   assert.equal(await subtitle.textContent(), "A · high")
   await page.waitForFunction(() => document.getElementById("talk").getBoundingClientRect().left < 20)
@@ -916,7 +998,7 @@ try {
   await page.addInitScript(() => { window.unanswered = true })
   const live = async (resume, extra) => {
     await helper()
-    await page.getByText("Hold to talk", { exact: true }).waitFor()
+    await idle()
     await command(resume, extra)
   }
   await live(["ses_b"])
@@ -940,8 +1022,12 @@ try {
   await list(["ses_offline", "ses_a"])
   saved.open = []
   saved.model = "unavailable"
+  // An older plugin cannot name the latest models. The default remains.
+  await page.addInitScript(() => { window.recentError = true })
   await page.reload()
-  await page.getByText("Hold to talk", { exact: true }).waitFor()
+  await idle()
+  await start.waitFor()
+  assert.deepEqual(await offers(), ["voice/a *"])
   assert.ok(await radio(defaults,"voice/a").isChecked())
   await settings.tap()
   await page.tap("#connectionTab")
@@ -972,7 +1058,7 @@ try {
   await page.locator("#profileEditor").waitFor({ state: "hidden" })
   await page.getByText("https://other.example · YubiKey").waitFor()
   await page.locator("#otherProfiles button").first().tap()
-  await page.getByText("Hold to talk", { exact: true }).waitFor()
+  await idle()
   await settings.tap()
   await page.getByText("https://example.org · Device unlock").waitFor()
   await configure("Other server")

@@ -697,6 +697,10 @@ async fn voice(
             .await
             .map_err(|e| e.to_string());
     }
+    if op == "recentModels" {
+        let api = connection.lock().await.api.clone().ok_or("Connect first")?;
+        return api.recent_models().await.map_err(|e| e.to_string());
+    }
     if op == "sessionStatuses" {
         let requests = status_requests(&input).map_err(|e| e.to_string())?;
         let api = connection.lock().await.api.clone().ok_or("Connect first")?;
