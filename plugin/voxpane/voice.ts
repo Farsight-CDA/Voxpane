@@ -14,7 +14,7 @@ const htmlSupport = "Prefer Tailwind CSS v4 utilities for styling. Inline CSS, S
 export const cardDesign = `${htmlSupport} Max ${maxCardBytes / (1024 * 1024)} MiB.`
 
 const instructions = `Use the following response format for ${marker} requests and their subsequent background results. Reply normally to other messages.
-Response = Actions* View? (nonempty).
+Final response = Actions* View? (nonempty, no text outside).
 
 Actions:
 <resume sessionId="ses_..."/> — Reopen session. Usually needs no view.
