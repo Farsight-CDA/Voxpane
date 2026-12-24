@@ -3,6 +3,7 @@ import { modelPicker } from "./modelPicker"
 import { answerDocument } from "./answer"
 import { settingsTabs } from "./tabs"
 import { attachments } from "./attachments"
+import { questions, type Draft } from "./question"
 
 function $(id: "modifierDelay" | "delay" | "link" | "launch" | "alwaysOnTop" | "newName" | "profileName"): HTMLInputElement
 function $(id: "mic" | "activation" | "forward"): HTMLSelectElement
@@ -246,7 +247,7 @@ function configure(s: Settings, opened = false) {
 
 const scroll = new Map<string, number>()
 let clock: number, resize: number
-let displayed: { index: number; request: number; source: string | null; height: number; y: number } | null = null
+let displayed: { index: number; request: number; source: string | null; height: number; y: number; ready: boolean } | null = null
 // Tauri's automatic undecorated resize handler only covers single-view windows.
 // The answer view leaves four logical pixels of shell exposed on either side.
 function installResizeEdges() {
@@ -279,88 +280,105 @@ const talk = $("talk")
 const attach = $("attach")
 const sheet = attachments(attach, { clipboard: () => action("clipboard") }, files => action("attachments", files), () => {
   // Give the shell a frame to paint the preview before hiding the native view.
-  if (sheet.dialog.open) {
+  if (modal()) {
     requestAnimationFrame(() => requestAnimationFrame(() => {
-      if (sheet.dialog.open) layout()?.catch(error)
+      if (modal()) layout()?.catch(error)
     }))
   } else layout()?.catch(error)
 })
 // The native answer is above the shell. Put a still of its current viewport
 // behind the dialog so the same backdrop filter covers the whole window.
 let opening: HTMLImageElement | undefined
+async function still() {
+  const page = displayed
+  const preview = opening = new Image()
+  preview.id = "answer-preview"
+  preview.alt = ""
+  preview.style.top = `${insets().top}px`
+  try {
+    const png = await action("answerPreview")
+    if (png && opening === preview) {
+      preview.src = `data:image/png;base64,${png}`
+      await preview.decode()
+      if (opening === preview && displayed === page) document.body.append(preview)
+    }
+  } catch {
+    // The dialog is still usable if the native view is loading.
+  }
+  if (opening !== preview) return false
+  opening = undefined
+  return true
+}
+function modal() {
+  return sheet.dialog.open || covering
+}
+function uncover() {
+  if (!modal()) document.getElementById("answer-preview")?.remove()
+}
 attach.onclick = async () => {
   if (opening || sheet.dialog.open) return
-  if (displayed) {
-    const page = displayed
-    const preview = opening = new Image()
-    preview.id = "answer-preview"
-    preview.alt = ""
-    preview.style.top = `${insets().top}px`
-    try {
-      const png = await action("answerPreview")
-      if (png && opening === preview) {
-        preview.src = `data:image/png;base64,${png}`
-        await preview.decode()
-        if (opening === preview && displayed === page) {
-          document.body.append(preview)
-          sheet.dialog.addEventListener("close", () => preview.remove(), { once: true })
-        }
-      }
-    } catch {
-      // The file picker is still usable if the native view is loading.
-    }
-    if (opening !== preview) return
-    opening = undefined
-  }
+  if (displayed && !covering && !await still()) return
   sheet.open()
 }
-window.addEventListener("blur", () => { opening = undefined })
+sheet.dialog.addEventListener("close", uncover)
+window.addEventListener("blur", () => { if (!asked.covers) opening = undefined })
 window.addEventListener("attachments-sent", () => sheet.clear())
+// The question's microphone behaves exactly like the one in the title bar.
+const answerMic = document.createElement("button")
+answerMic.title = "Hold to talk"
+answerMic.setAttribute("aria-label", "Answer by voice")
+answerMic.append(talk.querySelector("svg")!.cloneNode(true))
+const mics = [talk, answerMic]
+function live(on: boolean) {
+  for (const mic of mics) mic.classList.toggle("live", on)
+}
 let press: { key: number | string; start: Promise<void> } | undefined
 let mouseHeld = false
 function hold(key: number | string) {
-  talk.classList.add("live")
+  live(true)
   const start = action("press")
   press = { key, start }
   start.catch(e => {
     if (press?.start === start) {
       press = undefined
-      talk.classList.remove("live")
+      live(false)
     }
     error(e)
   })
 }
-talk.onpointerdown = e => {
+for (const mic of mics) mic.onpointerdown = e => {
   if (press || mouseHeld || !e.isPrimary || e.button !== 0) return
   if (isWindows && e.pointerType === "mouse") {
     // Rust owns release even if the overlay causes a blur or lostpointercapture.
     mouseHeld = true
-    talk.classList.add("live")
+    live(true)
     void action("mouseHold").catch(error).finally(() => {
       mouseHeld = false
-      talk.classList.remove("live")
+      live(false)
     })
     return
   }
-  talk.setPointerCapture(e.pointerId)
+  mic.setPointerCapture(e.pointerId)
   hold(e.pointerId)
 }
 function release(send: boolean, key?: number | string) {
   if (!press || (key !== undefined && press.key !== key)) return
   const { start } = press
   press = undefined
-  talk.classList.remove("live")
+  live(false)
   void start.then(() => action("release", send), () => {}).catch(error)
 }
-talk.onpointerup = e => release(true, e.pointerId)
-talk.onlostpointercapture = talk.onpointercancel = e => release(false, e.pointerId)
-talk.onkeydown = e => {
-  if (e.key !== " " && e.key !== "Enter") return
-  e.preventDefault()
-  if (!press && !mouseHeld && !e.repeat) hold(e.key)
+for (const mic of mics) {
+  mic.onpointerup = e => release(true, e.pointerId)
+  mic.onlostpointercapture = mic.onpointercancel = e => release(false, e.pointerId)
+  mic.onkeydown = e => {
+    if (e.key !== " " && e.key !== "Enter") return
+    e.preventDefault()
+    if (!press && !mouseHeld && !e.repeat) hold(e.key)
+  }
+  mic.onkeyup = e => release(true, e.key)
+  mic.onblur = () => { if (typeof press?.key === "string") release(false) }
 }
-talk.onkeyup = e => release(true, e.key)
-talk.onblur = () => { if (typeof press?.key === "string") release(false) }
 window.addEventListener("blur", () => release(false))
 const trigger = $("sessionModel")
 let pendingModel = 0
@@ -400,21 +418,57 @@ document.addEventListener("pointerdown", (e) => {
   if (e.target instanceof Node && !panel.contains(e.target) && !trigger.contains(e.target)) togglePicker(false)
 })
 window.addEventListener("blur", () => togglePicker(false))
+const question = $("question")
+const asked = questions(question, answerMic, {
+  submit: (id, reply) => action("answer", { id, ...reply }),
+  step: draft => { action("draft", draft).catch(error) },
+  change: () => { cover().catch(error) },
+})
+window.addEventListener("question-take", e => asked.take((e as CustomEvent<Draft>).detail))
+window.addEventListener("voice-recording", e => asked.live((e as CustomEvent<boolean>).detail))
+// The native view sits above the shell. Swap it for a still while the dialog is open.
+let covering = false
+let coverTimer: number | undefined
+async function cover(force = false) {
+  clearTimeout(coverTimer)
+  if (!asked.covers) {
+    if (covering) {
+      covering = false
+      uncover()
+    }
+    return layout()
+  }
+  if (covering) return layout()
+  if (displayed && !displayed.ready && !force) {
+    coverTimer = setTimeout(() => { cover(true).catch(error) }, 1500)
+    return
+  }
+  if (!sheet.dialog.open && displayed && !await still()) return
+  if (covering || !asked.covers) return uncover()
+  covering = true
+  requestAnimationFrame(() => requestAnimationFrame(() => { layout()?.catch(error) }))
+}
 function footerHeight() {
   return document.querySelector("footer")!.offsetHeight || 4
 }
 function insets() {
   return {
     top: 46 + $("status").offsetHeight,
-    bottom: footerHeight() + (panel.hidden ? 0 : 248),
-    modal: sheet.dialog.open,
+    bottom: footerHeight() + (asked.covers ? 0 : question.offsetHeight) + (panel.hidden ? 0 : 248),
+    modal: modal(),
   }
 }
 async function display(page: Page, index: number, request: number, hash: string | null = null) {
   const html = await answerDocument(page.html)
   if (request !== revision) return
   const y = hash === null ? scroll.get(String(index)) || 0 : 0
-  displayed = { index, request, source: page.source ?? null, height: 64, y }
+  displayed = { index, request, source: page.source ?? null, height: 64, y, ready: false }
+  // A still of the previous page must not stay behind the question.
+  if (covering && !sheet.dialog.open) {
+    covering = false
+    uncover()
+    coverTimer = setTimeout(() => { cover(true).catch(error) }, 1500)
+  }
   return action("display", {
     index, revision: request, source: page.source, html, y, hash, ...insets(),
   })
@@ -428,7 +482,10 @@ window.contentEvent = async (request, event) => {
       displayed.height = Math.max(64, event.height)
       if (event.type === "size") return scheduleLayout()
       await layout(true)
-      if (displayed?.request === request) await action("view", { index, y: displayed.y })
+      if (displayed?.request !== request) break
+      await action("view", { index, y: displayed.y })
+      displayed.ready = true
+      if (asked.covers) await cover()
       break
     case "scroll":
       displayed.y = event.y
@@ -451,11 +508,14 @@ window.contentEvent = async (request, event) => {
     }
   }
 }
-function layout(page = false) {
+function layout(resized = false) {
   if (initialized) return
   const { top, bottom, modal } = insets()
-  const height = Math.max(modal ? 320 : 0, top + Math.max(bottom, (displayed?.height || 0) + footerHeight()))
-  return action("layout", { index: current, height, top, bottom, modal, page })
+  question.style.inset = asked.covers ? `${top}px 0 ${footerHeight()}px` : ""
+  const page = displayed?.height || 0
+  const content = asked.covers ? Math.max(page, asked.height + 32) : page + asked.height
+  const height = Math.max(sheet.dialog.open ? 320 : 0, top + Math.max(bottom, content + footerHeight()))
+  return action("layout", { index: current, height, top, bottom, modal, page: resized })
 }
 function scheduleLayout() {
   clearTimeout(resize)
@@ -472,7 +532,7 @@ function mouse(e: MouseEvent) {
 }
 function keys(e: KeyboardEvent) {
   if (sheet.dialog.open) return
-  if (opening && e.key === "Escape") {
+  if (opening && !asked.covers && e.key === "Escape") {
     e.preventDefault()
     opening = undefined
     return
@@ -508,7 +568,9 @@ function keys(e: KeyboardEvent) {
   if (initialized || e.target instanceof HTMLSelectElement) return
   if (["ArrowLeft", "ArrowRight"].includes(e.key)) {
     e.preventDefault()
-    browse(e.key === "ArrowLeft" ? -1 : 1)
+    const delta = e.key === "ArrowLeft" ? -1 : 1
+    if (asked.covers) asked.go(delta)
+    else browse(delta)
   }
 }
 async function openPage({ index, path, hash }: { index: number; path: string; hash: string }) {
@@ -530,7 +592,7 @@ async function refresh(index: number | null = null, opened = false): Promise<voi
   $("title").textContent = s.page?.title ?? s.title
   $("pickerTitle").textContent = s.title
   attach.hidden = talk.hidden = !s.session
-  attach.disabled = talk.disabled = !s.connected || s.stopping
+  attach.disabled = talk.disabled = answerMic.disabled = !s.connected || s.stopping
   $("pin").hidden = false
   $("pin").setAttribute("aria-pressed", String(s.pinned))
   document.title = s.page?.title ?? s.title
@@ -547,7 +609,7 @@ async function refresh(index: number | null = null, opened = false): Promise<voi
       const t = Math.floor((performance.now() - start) / 1000)
       $("time").textContent = s.stopping
         ? "Stopping…"
-        : `${innerWidth < 450 ? "" : "Working…  "}${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`
+        : `${innerWidth < 450 ? "" : s.question ? "Waiting for you  " : "Working…  "}${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`
     }
     tick()
     clock = setInterval(tick, 250)
@@ -565,8 +627,11 @@ async function refresh(index: number | null = null, opened = false): Promise<voi
   $("prev").disabled = current === 0
   $("next").disabled = current + 1 >= count
   if (s.page && displayed?.index !== current) {
-    return display(s.page, current, request)
+    await display(s.page, current, request)
+    if (request === revision) asked.render(s.question, count > 0)
+    return
   }
+  asked.render(s.question, count > 0)
   return layout()
 }
 async function closeWindow() {

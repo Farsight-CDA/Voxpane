@@ -83,13 +83,8 @@ impl Indicator {
         }
         Self(window)
     }
-    pub fn started(&self, follow_up: bool, cancel: bool) {
+    pub fn started(&self, label: &str, cancel: bool) {
         if let Some(w) = &self.0 {
-            let label = if follow_up {
-                "Recording follow-up"
-            } else {
-                "Recording"
-            };
             let hint = if cancel { " · Esc to cancel" } else { "" };
             let _ = w.set_title(&format!("{label}{hint}"));
             let _ = w.eval(format!("window.started?.('{label}{hint}')"));

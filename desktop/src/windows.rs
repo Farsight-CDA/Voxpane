@@ -34,6 +34,8 @@ fn hide_running(app: &AppHandle, label: &str) -> bool {
             return false;
         };
         card.hidden = true;
+        card.dismissed = card.voice.question.as_ref().map(|q| q.id.clone());
+        card.refresh();
         if s.recording_target.as_deref() == Some(label) {
             let _ = app
                 .state::<std::sync::mpsc::Sender<Input>>()
@@ -70,7 +72,10 @@ impl Card {
     // Native borders consume pointer events before they reach the webview.
     pub(crate) fn height_is_manual(&self, height: u32) -> bool {
         self.manual_height
-            || (height >= 96 && self.last_height.is_some_and(|h| h.abs_diff(height) > 2))
+            || (height >= 96
+                && self.last_height.is_some_and(|h| h.abs_diff(height) > 2)
+                // The window manager may not have applied our latest resize yet.
+                && self.prior_height.is_none_or(|h| h.abs_diff(height) > 2))
     }
 }
 
@@ -119,7 +124,9 @@ fn layout(w: &Popup, v: &Value) -> Result<()> {
         // A pre-map GTK allocation has no useful desktop position yet.
         card.laid_out = old.width >= 320 && old.height >= 96;
         card.last_width = Some(width);
-        card.last_height = Some(height);
+        if card.last_height != Some(height) {
+            card.prior_height = card.last_height.replace(height);
+        }
         (width, height, first)
     };
     let (left, top) = (area.position.x, area.position.y);
@@ -253,6 +260,24 @@ pub fn notify(app: &AppHandle, label: &str) {
     if let Some(window) = app.get_webview(label) {
         let _ = window.eval("window.refresh?.()");
     }
+}
+
+pub fn emit(app: &AppHandle, label: &str, event: &str, detail: &Value) {
+    if let Some(view) = app.get_webview(label) {
+        let _ = view.eval(format!(
+            "window.dispatchEvent(new CustomEvent('{event}',{{detail:{detail}}}))"
+        ));
+    }
+}
+
+pub fn attachments_sent(app: &AppHandle, label: &str, files: &[crate::client::Upload]) {
+    if files.is_empty() {
+        return;
+    }
+    if let Some(card) = state(app).cards.get_mut(label) {
+        card.files = Default::default();
+    }
+    emit(app, label, "attachments-sent", &Value::Null);
 }
 
 fn builder<'a>(app: &'a AppHandle, label: &str) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
@@ -530,7 +555,7 @@ pub fn snapshot(
         json!({"title":card.title,"status":card.status,"busy":card.busy,"model":card.model,"windows":cfg!(windows),
         "pinned":card.view.pinned,"listeningModel":s.listening_choice(),
         "elapsed":card.started.map(|t|t.elapsed().as_millis()),"stopping":card.stopping,
-        "session":card.session,"connected":s.client.is_some(),"models":s.models,"count":card.pages.len(),"index":index,"scroll":card.view.scroll,"page":card.pages.get(index)}),
+        "session":card.session,"question":card.voice.question,"connected":s.client.is_some(),"models":s.models,"count":card.pages.len(),"index":index,"scroll":card.view.scroll,"page":card.pages.get(index)}),
     )
 }
 
@@ -708,6 +733,11 @@ async fn run(window: &Popup, op: &str, value: Value) -> Result<Value> {
         }
         return Ok(Value::Null);
     }
+    if op == "draft" {
+        let mut s = state(app);
+        s.cards.get_mut(label).context("Card closed")?.draft = value;
+        return Ok(Value::Null);
+    }
     if op == "resize" && label != "settings" {
         window.start_resize_dragging(serde_json::from_value(value)?)?;
         return Ok(Value::Null);
@@ -819,6 +849,42 @@ async fn run(window: &Popup, op: &str, value: Value) -> Result<Value> {
             .and_then(|c| c.session.clone())
             .context("Missing conversation")?;
         match op {
+            "answer" => {
+                let (question, listener, files, mut takes) = {
+                    let mut s = state(app);
+                    let card = s.cards.get(label).context("Card closed")?;
+                    let question = card.voice.question.clone();
+                    let question = question
+                        .filter(|q| value["id"] == q.id)
+                        .context("This question is closed")?;
+                    let listener = s.listener_for(&card.model)?;
+                    let card = s.cards.get_mut(label).context("Card closed")?;
+                    let takes = std::mem::take(&mut card.takes);
+                    (question, listener, card.files.clone(), takes)
+                };
+                let result = api
+                    .submit(
+                        &session,
+                        listener.as_deref(),
+                        &files,
+                        &question,
+                        &value,
+                        &mut takes,
+                    )
+                    .await;
+                if let Some(c) = state(app).cards.get_mut(label) {
+                    if result.is_ok() {
+                        c.voice.question.take_if(|q| q.id == question.id);
+                    } else {
+                        c.takes = takes;
+                    }
+                    c.refresh();
+                }
+                result?;
+                if value["voice"].as_array().is_some_and(|v| !v.is_empty()) {
+                    attachments_sent(app, label, &files);
+                }
+            }
             "model" => {
                 let selection = value.as_str().context("Missing model")?;
                 {

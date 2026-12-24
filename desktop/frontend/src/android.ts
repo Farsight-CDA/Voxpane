@@ -1,13 +1,14 @@
 import { answerDocument } from "./answer"
 import { attachments } from "./attachments"
+import { questions, type Draft, type Question } from "./question"
 import { settingsTabs } from "./tabs"
 import { modelPicker, modelSummary } from "./modelPicker"
 import type { Model, Page } from "./ipc"
 
 const el = (id: string) => document.getElementById(id)!
 const button = (id: string) => el(id) as HTMLButtonElement
-type Snapshot = { title: string; model: string; busy: boolean; owners: string[]; lastAnswerId: string }
-type Session = { title: string; busy: boolean; owners: string[]; lastAnswerId?: string; unread: boolean }
+type Snapshot = { title: string; model: string; busy: boolean; owners: string[]; lastAnswerId: string; question?: Question | null }
+type Session = { title: string; busy: boolean; owners: string[]; lastAnswerId?: string; unread: boolean; question?: string }
 let sessions = new Map<string, Session>()
 let recent: string[] = []
 const menu = el("menu") as HTMLDialogElement
@@ -28,6 +29,20 @@ const status = (text: string) => {
 const invoke = <T = void>(op: string, input = {}) =>
   window.__TAURI_INTERNALS__.invoke<T>("voice", { op, input })
 const pages: Page[] = []
+const answerMic = document.createElement("button")
+answerMic.setAttribute("aria-label", "Answer by voice")
+answerMic.append(talk.querySelector("svg")!.cloneNode(true))
+const asked = questions(el("question"), answerMic, {
+  submit: async (id, reply) => {
+    if (busy) throw Error("Try again in a moment")
+    lock(true)
+    try {
+      await invoke("answer", { id, ...reply, model: choices.get(current) || defaultModel, files: reply.voice.length ? sheet.files : [] })
+      if (reply.voice.length) sheet.clear()
+    } finally { lock(false) }
+    schedule()
+  },
+})
 // Keep only snapshot paths and scroll positions, not another copy of each document.
 type Visit = { path: string | null; y: number }
 let trail: Visit[] = []
@@ -149,7 +164,7 @@ function lock(value: boolean) {
   for (const id of ["pairing", "connection", "editStorage", "editName", "closeProfile"]) el(id).inert = value
   button("switcher").disabled = value
   for (const id of ["settings", "new", "connect", "forget", "done", "doneModels", "backModels"]) button(id).disabled = value
-  talk.disabled = value && pointer === undefined
+  talk.disabled = answerMic.disabled = value && pointer === undefined
   stopButton.disabled = value
   if (!busy && (dirty || deferred)) schedule()
 }
@@ -400,6 +415,10 @@ function applySnapshot(id: string, info: Snapshot) {
   else if (session.lastAnswerId !== undefined && info.lastAnswerId && session.lastAnswerId !== info.lastAnswerId) {
     session.unread = true
   }
+  const asking = info.question?.id
+  const changed = asking !== session.question
+  if (id !== current && asking && changed) session.unread = true
+  session.question = asking
   session.lastAnswerId = info.lastAnswerId
   session.busy = info.busy
   session.owners = info.owners
@@ -407,7 +426,7 @@ function applySnapshot(id: string, info: Snapshot) {
     if (id === current) selectModel(info.model)
     else choices.set(id, info.model)
   }
-  return title !== session.title || busy !== session.busy || unread !== session.unread || model !== choices.get(id)
+  return changed || title !== session.title || busy !== session.busy || unread !== session.unread || model !== choices.get(id)
 }
 
 function cacheSummaries(items: Summary[]) {
@@ -538,6 +557,10 @@ function renderSessions() {
     row.classList.toggle("unread", session.unread)
     if (session.unread) row.setAttribute("aria-description", "Unread reply")
     sessionOptions(item, id, label)
+    if (session.question) {
+      row.classList.add("asking")
+      item.querySelector("small")!.textContent = "Waiting for your answer"
+    }
     row.setAttribute("aria-current", String(current === id))
     row.setAttribute("aria-busy", String(session.busy))
     row.onclick = () => {
@@ -547,6 +570,8 @@ function renderSessions() {
     const close = item.querySelector<HTMLButtonElement>(".close-session")!
     close.setAttribute("aria-label", `Close conversation: ${label}`)
     close.onclick = async () => {
+      // Closing dismisses the question like Escape in OpenCode, which also ends the turn.
+      if (session.question) void invoke("dismiss", { session: id, id: session.question }).catch(() => {})
       removeSession(id)
       renderSessions()
       if (current !== id) return
@@ -602,6 +627,7 @@ function clearPages() {
   }
   epoch++
   clearTimeout(timer)
+  asked.render(null)
   dirty = pendingSend = false
   deferred = undefined
   workingState(false)
@@ -774,6 +800,7 @@ async function resume(id: string) {
     if (pages.length) await show(pages.length - 1)
     status(ready ? "Hold to talk" : "Tap to enable the microphone")
     workingState(history.busy)
+    asked.render(history.question, pages.length > 0)
     schedule()
   } catch (e) {
     status(`Could not open conversation: ${e}`)
@@ -843,7 +870,8 @@ async function updates() {
     if (update.busy || update.pages.length || update.errors.length || Date.now() - sentAt > 5000) pendingSend = false
     const working = update.busy || pendingSend
     workingState(working)
-    status(update.errors.join(" · ") || (working ? pages.length ? "" : "Working…" :
+    asked.render(update.question, pages.length > 0)
+    status(update.errors.join(" · ") || (working ? pages.length || update.question ? "" : "Working…" :
       ready ? "Hold to talk" : "Tap to enable the microphone"))
     if (update.refresh) schedule()
     else if (working) schedule(3000)
@@ -889,6 +917,7 @@ function restoreDock(saved?: Dock) {
 function validDock(value?: Dock): value is Dock {
   return !!value && [value.x, value.y].every(n => Number.isFinite(n) && n >= 0 && n <= 1)
 }
+let mic = talk
 let originX = 0, originY = 0
 let pressedAt = 0
 let dragging = false
@@ -917,54 +946,80 @@ function moveMic(e: PointerEvent, snap: boolean) {
   place(x / w, y / h)
 }
 
-talk.oncontextmenu = e => e.preventDefault()
-talk.addEventListener("touchmove", e => {
-  if (e.cancelable) e.preventDefault()
-}, { passive: false })
-talk.onpointerdown = e => {
-  if (busy || !e.isPrimary || e.button !== 0) return
-  if (!ready) {
+function microphone(target: HTMLButtonElement) {
+  target.oncontextmenu = e => e.preventDefault()
+  target.addEventListener("touchmove", e => {
+    if (e.cancelable) e.preventDefault()
+  }, { passive: false })
+  target.onpointerdown = e => {
+    if (busy || !e.isPrimary || e.button !== 0) return
+    if (!ready) {
+      lock(true)
+      void enableMic().finally(() => lock(false))
+      return
+    }
+    mic = target
+    pointer = e.pointerId
+    pressedAt = e.timeStamp
+    originX = e.clientX
+    originY = e.clientY
+    mic.setPointerCapture(pointer)
     lock(true)
-    void enableMic().finally(() => lock(false))
-    return
-  }
-  pointer = e.pointerId
-  pressedAt = e.timeStamp
-  originX = e.clientX
-  originY = e.clientY
-  talk.setPointerCapture(pointer)
-  lock(true)
-  retry.hidden = true
-  talk.classList.add("starting")
-  status("")
-  started = invoke("start")
-  const capture = started
-  void Promise.all([started, new Promise(resolve => setTimeout(resolve, tapDuration))]).then(() => {
-    if (started !== capture || pointer !== e.pointerId || dragging) return
-    talk.classList.remove("starting")
-    talk.classList.add("live")
-  }).catch(e => {
-    if (started !== capture || pointer === undefined || dragging) return
-    ready = false
-    void finish(false)
-    status(String(e))
-  })
-  deadline = setTimeout(() => finish(false), 120000)
-}
-
-talk.onpointermove = e => {
-  if (pointer !== e.pointerId) return
-  if (!dragging) {
-    if (Math.hypot(e.clientX - originX, e.clientY - originY) < 22) return
-    dragging = true
-    talk.classList.remove("live", "starting")
-    talk.classList.add("dragging")
+    retry.hidden = true
+    mic.classList.add("starting")
     status("")
-    cancelDrag = invoke("cancel")
-    void cancelDrag.catch(() => {})
+    started = invoke("start")
+    const capture = started
+    void Promise.all([started, new Promise(resolve => setTimeout(resolve, tapDuration))]).then(() => {
+      if (started !== capture || pointer !== e.pointerId || dragging) return
+      mic.classList.remove("starting")
+      mic.classList.add("live")
+      asked.live(true)
+    }).catch(e => {
+      if (started !== capture || pointer === undefined || dragging) return
+      ready = false
+      void finish(false)
+      status(String(e))
+    })
+    deadline = setTimeout(() => finish(false), 120000)
   }
-  moveMic(e, false)
+
+  target.onpointermove = e => {
+    if (pointer !== e.pointerId) return
+    if (mic === answerMic) {
+      // This one is not draggable. Sliding far off it discards the recording.
+      if (Math.hypot(e.clientX - originX, e.clientY - originY) > 110) void finish(false)
+      return
+    }
+    if (!dragging) {
+      if (Math.hypot(e.clientX - originX, e.clientY - originY) < 22) return
+      dragging = true
+      talk.classList.remove("live", "starting")
+      talk.classList.add("dragging")
+      status("")
+      cancelDrag = invoke("cancel")
+      void cancelDrag.catch(() => {})
+    }
+    moveMic(e, false)
+  }
+
+  target.onpointerup = e => {
+    if (pointer === undefined && busy && !target.disabled) {
+      sheet.tap(e.timeStamp)
+      return
+    }
+    if (pointer !== e.pointerId) return
+    if (dragging) moveMic(e, true)
+    const tap = !dragging && e.timeStamp - pressedAt < tapDuration
+    if (tap) sheet.tap(e.timeStamp)
+    void finish(!tap, tap)
+  }
+  target.onpointercancel = target.onlostpointercapture = e => {
+    if (pointer === e.pointerId) void finish(false)
+  }
 }
+microphone(talk)
+microphone(answerMic)
 
 async function finish(send: boolean, tap = false) {
   if (pointer === undefined) return
@@ -973,10 +1028,11 @@ async function finish(send: boolean, tap = false) {
   const moved = dragging
   dragging = false
   if (moved) place()
-  send = send && !moved && talk.classList.contains("live")
-  talk.classList.remove("live", "starting", "dragging")
+  send = send && !moved && mic.classList.contains("live")
+  mic.classList.remove("live", "starting", "dragging")
+  asked.live(false)
   lock(true)
-  if (tap) talk.disabled = false
+  if (tap) mic.disabled = false
   try {
     if (!send) {
       await Promise.all([cancelDrag ?? invoke("cancel"), started.catch(() => {})])
@@ -985,13 +1041,18 @@ async function finish(send: boolean, tap = false) {
     }
     await started
     const selected = choices.get(current) || defaultModel
-    const session = await invoke<string | null>("send", { model: selected, files: sheet.files })
+    const session = await invoke<string | Draft | null>("send", { model: selected, files: sheet.files, draft: asked.draft })
     if (!document.hidden) void invoke("warmup").catch(() => {})
     if (!session) {
       status("Recording too quiet · Nothing sent")
       return
     }
+    if (typeof session === "object") {
+      asked.take(session)
+      return
+    }
     sheet.clear()
+    asked.settle()
     current = session
     selectModel(selected)
     remember(current)
@@ -1004,20 +1065,6 @@ async function finish(send: boolean, tap = false) {
     if (send && pages.length) offerRefresh(e)
     else status(String(e))
   } finally { cancelDrag = undefined; lock(false) }
-}
-talk.onpointerup = e => {
-  if (pointer === undefined && busy && !talk.disabled) {
-    sheet.tap(e.timeStamp)
-    return
-  }
-  if (pointer !== e.pointerId) return
-  if (dragging) moveMic(e, true)
-  const tap = !dragging && e.timeStamp - pressedAt < tapDuration
-  if (tap) sheet.tap(e.timeStamp)
-  void finish(!tap, tap)
-}
-talk.onpointercancel = talk.onlostpointercapture = e => {
-  if (pointer === e.pointerId) void finish(false)
 }
 document.addEventListener("visibilitychange", () => { if (document.hidden) void finish(false) })
 void connect()

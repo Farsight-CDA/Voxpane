@@ -195,6 +195,25 @@ body:not(.running) #time {
     left: 75%;
   }
 }
+#question {
+  margin: auto 1px 0;
+  min-height: 0;
+}
+#question:not(.collapsed, .bare) {
+  position: fixed;
+  margin: 0;
+  padding: 8px 0;
+}
+body:has(> #question:not([hidden], .collapsed, .bare)) > #answer-preview {
+  filter: blur(3px) grayscale(40%);
+  opacity: .5;
+}
+body:has(> #question:not([hidden], .collapsed, .bare)) > :is(header, footer):not(:hover, :focus-within) {
+  opacity: .6;
+}
+#question:is(.collapsed, .bare):not([hidden]) + footer {
+  margin-top: 0;
+}
 #status:not(:empty) {
   padding: 9px 18px;
   overflow-wrap: anywhere;

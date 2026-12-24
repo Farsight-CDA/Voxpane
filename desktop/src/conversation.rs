@@ -71,11 +71,15 @@ pub fn changed_session(event: &Value) -> Option<&str> {
         | "experimental.job.updated"
         | "session.execution.succeeded"
         | "session.execution.failed"
-        | "session.execution.interrupted" => {
+        | "session.execution.interrupted"
+        | "form.created"
+        | "form.replied"
+        | "form.cancelled" => {
             let data = &event["data"];
             data["sessionID"]
                 .as_str()
                 .or_else(|| data["info"]["sessionID"].as_str())
+                .or_else(|| data["form"]["sessionID"].as_str())
         }
         _ => None,
     }
@@ -176,6 +180,10 @@ mod tests {
         assert!(!new.tracks("root", "unrelated"));
         assert_eq!(
             changed_session(&json!({"type":"session.idle","data":{"sessionID":"root"}})),
+            Some("root")
+        );
+        assert_eq!(
+            changed_session(&json!({"type":"form.created","data":{"form":{"sessionID":"root"}}})),
             Some("root")
         );
         assert!(changed_session(&json!({"type":"rpc.voxpane.card"})).is_none());

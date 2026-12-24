@@ -53,6 +53,7 @@ interface Card extends Snapshot {
   model: string
   elapsed: number | null
   stopping: boolean
+  question?: import("./question").Question | null
   session: string | null
   count: number
   index: number
@@ -107,6 +108,8 @@ type Actions = {
   close: []
   escape: []
   stop: []
+  draft: [draft: import("./question").Draft]
+  answer: [value: { id: string } & import("./question").Reply]
 }
 
 declare global {

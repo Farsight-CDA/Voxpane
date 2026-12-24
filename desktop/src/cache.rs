@@ -533,7 +533,7 @@ mod tests {
             Ok(())
         });
         let files = Arc::new(uploads(json!([{"name":"a","data":"YWJj"}]))?);
-        assert_eq!(api.send("ses_a", vec![42], None, &files).await?, "msg_u");
+        assert_eq!(api.send("ses_a", &[42], None, &files, None).await?, "msg_u");
         assert_eq!(fs::read_dir(dir.path())?.count(), 1);
         let object = dir
             .path()

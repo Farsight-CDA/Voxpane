@@ -22,6 +22,10 @@ calls = []
 artifacts = []
 model_choices = queue.Queue()
 turns = []
+pending = []
+replies = []
+spoken = []
+dismissed = []
 background_done = threading.Event()
 first_read = threading.Event()
 history_ready = threading.Event()
@@ -74,8 +78,15 @@ class API(BaseHTTPRequestHandler):
             self.reply(data={"title": "Demo", "projectID": "scratch-test","parentID":None,"fork":None,
                              "metadata": {"voxpane": {"voiceSessionID": session}},
                              "model": {"providerID": "test", "id": "audio"}})
+        elif path == f"/api/session/{session}/form":
+            self.reply(data=[pending[0]] if pending else [])
         else:
             self.send_error(404)
+
+    def do_DELETE(self):
+        assert self.path == f"/api/session/{session}/form/{pending[0]['id']}", self.path
+        dismissed.append(pending.pop()["id"])
+        self.reply()
 
     def do_PATCH(self):
         assert self.path == f"/api/session/{session}"
@@ -110,11 +121,15 @@ class API(BaseHTTPRequestHandler):
             with wave.open(io.BytesIO(wav)) as audio:
                 assert (audio.getframerate(), audio.getnchannels(), audio.getsampwidth()) == (16000, 1, 2)
                 assert audio.getnframes() > 960
+            if part := data["metadata"].pop("voxpaneQuestion", None):
+                assert calls.pop() == "prompt"
+                spoken.append(part)
+                return self.reply(data={"id": "msg_spoken"})
             n = len(turns)
             if n in (1, 2):
-                assert data["metadata"]["voxpaneListener"] == "test/audio#high"
+                assert data["metadata"] == {"voxpaneListener": "test/audio#high", "voxpaneQuestions": True}
             else:
-                assert "metadata" not in data
+                assert data["metadata"] == {"voxpaneQuestions": True}
             result = ('<view title="Demo" size="large"><h1>Voxpane</h1>'
                       '<div style="background:#17b890;height:70px">Audio received</div></view>'
                       if not n else '<view title="Old">Superseded</view>' if n == 1 else
@@ -123,6 +138,11 @@ class API(BaseHTTPRequestHandler):
                       if n == 2 else '<resume sessionId="ses_previous"/>')
             turns.append(result)
             self.reply(data={"id": f"msg_u{n}"})
+        elif op == "reply":
+            assert self.path == f"/api/session/{session}/form/{pending[0]['id']}/reply"
+            pending.clear()
+            replies.append(data["answer"])
+            self.reply()
         elif op == "voice_update":
             request, = data["input"]["sessions"]
             if request["id"] == "ses_previous":
@@ -142,7 +162,9 @@ class API(BaseHTTPRequestHandler):
                        for i, text in enumerate(items) if i >= int(request["after"] or 0)]
             self.reply(output={"sessions": [dict(id=request["id"], title="Demo", model=model,
                 lastAnswerId=f"msg_a{len(items)-1}" if items else "",
-                after=str(len(items)), busy=busy, answers=answers, owners=[])]})
+                after=str(len(items)), busy=busy or bool(pending), answers=answers, owners=[],
+                question=dict(id=pending[0]["id"], fields=[dict(key=f["key"], title="Demo", text=f"Continue {f['key']}?", multiple=False,
+                    options=[dict(value=v, text="") for v in ("Yes", "No")]) for f in pending[0]["fields"]]) if pending else None)]})
         elif op == "acknowledge":
             assert data["input"]["accepted"]
             self.reply(output={"ok":True})
@@ -282,6 +304,39 @@ try:
     assert not pinned(window)
     toggle_pin(window)
     assert pinned(window)
+    # The dialog replaces the native answer view with a blurred still.
+    def ask(id, *keys):
+        pending.append({"id": id, "metadata": {"kind": "question"}, "fields": [{"key": k, "type": "string"} for k in keys]})
+        events.put({"type": "form.created", "data": {"form": {"sessionID": session}}})
+        time.sleep(2)
+    def press(color, name):
+        # The first option or the button at the bottom, without a hover color.
+        run("xdotool", "mousemove", "5", "790")
+        time.sleep(.3)
+        image = screenshot(name)
+        geo = geometry(window)
+        left, top = int(geo["X"]), int(geo["Y"])
+        box = image.crop((left, top, left + int(geo["WIDTH"]), top + int(geo["HEIGHT"])))
+        found = [i for i, rgb in enumerate(box.get_flattened_data()) if rgb == color]
+        assert len(found) > 1000, (name, len(found))
+        first = found[0] if color == option else found[-1]
+        activate(left + first % box.width, top + first // box.width + (12 if color == option else -12))
+        time.sleep(1)
+    option, send = (44, 57, 80), (146, 188, 255)
+    ask("frm_a", "q0")
+    assert screenshot("question").getpixel((x, y)) != (23, 184, 144)
+    press(option, "question")
+    assert replies == [{"q0": "Yes"}], (replies, calls)
+    color_region(screenshot("question-answered"), (23,184,144))
+    # A recording waits for the other parts and names the question it answers.
+    ask("frm_b", "q0", "q1")
+    record()
+    assert not spoken and calls.count("prompt") == 1, calls
+    press(option, "question-second")
+    press(send, "question-send")
+    assert spoken == ["Continue q0?"], spoken
+    assert replies[1] == {"q0": "The user answered by voice. See their next messages.", "q1": "Yes"}, replies
+    color_region(screenshot("question-sent"), (23,184,144))
     # Lose the idle event during an SSE outage. Reconnect must recover the
     # background answer from the checkpoint, without replaying the prompt.
     previous_stream = events
@@ -470,6 +525,13 @@ try:
     assert calls.count("restore_session") == restores + 2
     assert calls.count("prompt") == 5
     color_region(screenshot("cold-start"), (33,133,239))
+    # Closing the window dismisses a question without leaving the turn waiting.
+    window = activate(*color_region(screenshot("before-close"), (33,133,239)))
+    ask("frm_c", "q0")
+    keys("Escape")
+    time.sleep(1.5)
+    assert dismissed == ["frm_c"] and len(replies) == 2, (dismissed, replies)
+    assert (33,133,239) not in set(screenshot("closed").get_flattened_data())
     assert launch(1).wait(timeout=10) == 0 and version() == "3"
     print("PASS: model discovery, WAV, focus, steering, busy update, artifact, history, push card, persistence, downgrade prevention")
 finally:

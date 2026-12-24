@@ -17,15 +17,17 @@ try {
         if (cmd === "snapshot") return {
           windows: true, session: "ses_demo", model: "test/fast", title: "Test", connected: true,
           models: [{ id: "test/fast", audio: true, variants: [], name: "Fast" }],
-          elapsed: null, count: 1, scroll: { 0: 260 }, index: 0, listeningModel: "", status: "",
-          page: { html: "<p>Example</p>", title: "Current answer", model: "test/fast", seconds: 1 },
+          question: window.pendingQuestion, elapsed: window.pendingQuestion ? 42000 : null, count: window.noPage ? 0 : 1, scroll: { 0: 260 }, index: 0, listeningModel: "", status: "",
+          page: window.noPage ? null : { html: "<p>Example</p>", title: "Current answer", model: "test/fast", seconds: 1 },
         }
         if (op === "display") { window.displayed = value; return }
         if (op === "answerPreview") {
           if (window.noPreview) return null
           return document.createElement("canvas").toDataURL().split(",")[1]
         }
-        if (op !== "layout") window.calls.push({ op, value })
+        if (op === "layout") window.layout = value
+        else window.calls.push({ op, value })
+        if (op === "answer" && window.rejectAnswer) throw Error("Offline")
         if (op === "clipboard") return { name: "clipboard.txt", data: "YWJj", size: 3 }
         if (op === "mouseHold") return new Promise(resolve => { window.finishHold = resolve })
       },
@@ -85,7 +87,128 @@ try {
   assert.equal(await page.locator("#answer-preview").count(), 0)
   await page.evaluate(() => window.dispatchEvent(new Event("blur")))
   assert.ok(!await dialog.isVisible())
-  console.log("Passed: Windows mouse hold, focus changes, file selection and outside dismissal")
+
+  const question = page.locator("#question")
+  const shown = question.locator(".question-field:not(.away)")
+  const shot = async name => { if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/desktop-${name}.png` }) }
+  const button = (name, exact = true) => question.getByRole("button", { name, exact })
+  const ask = value => page.evaluate(q => { window.calls = []; window.pendingQuestion = q; return refresh() }, value)
+  const calls = op => page.evaluate(op => window.calls.filter(c => c.op === op).map(c => c.value), op)
+  const loaded = () => page.evaluate(() => contentEvent(displayed.revision, { type: "ready", height: 90 }))
+  const option = (value, text = "") => ({ value, text })
+  await page.evaluate(() => { window.noPreview = false })
+  await page.setViewportSize({ width: 520, height: 560 })
+  assert.equal(await question.isVisible(), false)
+  const before = await page.evaluate(() => layout)
+  const release = { id: "frm_a", fields: [{ key: "q0", title: "Release", text: "How should I publish the fix?", multiple: false, options: [
+    option("Release v0.4.2 (Recommended)", "Leaves the existing tag untouched."), option("Local fix only"),
+  ] }] }
+  // The dialog waits for the page, then replaces the native view with a still.
+  await ask(release)
+  assert.equal(await page.evaluate(() => layout.modal), false)
+  await loaded()
+  await page.locator("#answer-preview").waitFor()
+  await page.waitForFunction(() => layout.modal)
+  await shown.getByText("How should I publish the fix?").waitFor()
+  assert.equal(await page.evaluate(() => layout.bottom), before.bottom)
+  assert.ok(await page.evaluate(() => layout.height) >= await question.locator(".question-dialog").evaluate(d => d.offsetHeight) + 94)
+  assert.equal(await button("Skip").count(), 0)
+  assert.equal(await question.locator(".question-send").isVisible(), false)
+  assert.equal(await page.locator("footer").evaluate(f => f.getBoundingClientRect().bottom), 560)
+  await shot("single")
+  // Collapsed, the page is live again and only a bar takes space from it.
+  await button("Show page").click()
+  await page.waitForFunction(bottom => !layout.modal && layout.bottom > bottom, before.bottom)
+  assert.equal(await page.locator("#answer-preview").count(), 0)
+  await shot("collapsed")
+  await question.locator(".question-chip").click()
+  await page.waitForFunction(() => layout.modal)
+  await page.evaluate(() => { window.rejectAnswer = true })
+  await button(/v0.4.2/, false).click()
+  await question.getByText("Error: Offline").waitFor()
+  await page.evaluate(() => { window.rejectAnswer = false })
+  await button("Local fix only").click()
+  await question.waitFor({ state: "hidden" })
+  assert.deepEqual((await calls("answer")).at(-1), { id: "frm_a", answer: { q0: "Local fix only" }, voice: [] })
+  await page.waitForFunction(bottom => !layout.modal && layout.bottom === bottom, before.bottom)
+  assert.equal(await page.locator("#answer-preview").count(), 0)
+  // A snapshot read before the reply must not bring the question back.
+  await ask(release)
+  assert.equal(await question.isVisible(), false)
+
+  const several = { id: "frm_b", fields: [
+    release.fields[0],
+    { key: "q1", title: "Scope", text: "What belongs in the commit?", multiple: true, options: ["Code", "Tests", "Docs"].map(v => option(v)) },
+    { key: "q2", title: "Project", text: "Which project is next?", multiple: false, options: Array.from({ length: 12 }, (_, i) => option(`Project ${i}`, "Edited yesterday.")) },
+    { key: "q3", title: "Push", text: "Push it right away?", multiple: false, options: [option("Yes"), option("No")] },
+  ] }
+  await ask(several)
+  await page.waitForFunction(() => layout.modal)
+  const size = () => question.locator(".question-dialog").boundingBox()
+  const first = await size()
+  await button("Local fix only").click()
+  await shown.getByText("What belongs in the commit?").waitFor()
+  assert.deepEqual(await size(), first)
+  for (const name of ["Code", "Docs", "Tests", "Docs"]) await button(name).click()
+  await shot("multiple")
+  // The bar, the arrows and the keyboard all move between questions.
+  await button("Question 1, answered").click()
+  assert.equal(await button("Local fix only").getAttribute("aria-pressed"), "true")
+  await page.keyboard.press("ArrowRight")
+  await button("Next").click()
+  await shown.getByText("Which project is next?").waitFor()
+  assert.equal(await question.locator(".question-field:not(.away) .more").count(), 1)
+  await shot("long")
+  await button("Next question").click()
+  await button("Previous question").click()
+  assert.deepEqual((await calls("draft")).at(-1), { id: "frm_b", key: "q2" })
+  // A recording answers only the question on screen, then moves on.
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent("voice-recording", { detail: true })))
+  await question.getByText("Answers this question").waitFor()
+  await shot("recording")
+  assert.deepEqual(await size(), first)
+  await page.keyboard.press("ArrowLeft")
+  await page.evaluate(() => {
+    window.dispatchEvent(new CustomEvent("voice-recording", { detail: false }))
+    window.dispatchEvent(new CustomEvent("question-take", { detail: { id: "frm_b", key: "q2" } }))
+  })
+  await shown.getByText("Push it right away?").waitFor()
+  await button("Question 3, answered").click()
+  await question.getByText("Answered by voice").waitFor()
+  await shot("voice")
+  assert.deepEqual(await size(), first)
+  await button("Discard recording").click()
+  assert.equal(await button("Question 3").count(), 1)
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent("question-take", { detail: { id: "frm_b", key: "q2" } })))
+  await button("No").click()
+  await shot("last")
+  // Refreshes keep the selection. A small window keeps the buttons on screen.
+  await ask({ id: "frm_b", fields: several.fields })
+  await page.setViewportSize({ width: 340, height: 300 })
+  assert.ok((await size()).y >= 46)
+  await shot("small")
+  await button("Send all").click()
+  assert.deepEqual((await calls("answer")).at(-1), { id: "frm_b", answer: { q0: "Local fix only", q1: ["Code", "Tests"], q3: "No" }, voice: ["q2"] })
+  await question.waitFor({ state: "hidden" })
+  // The microphone in the dialog is the one from the title bar.
+  await page.setViewportSize({ width: 520, height: 560 })
+  await ask({ ...release, id: "frm_c" })
+  await page.waitForFunction(() => layout.modal)
+  await button("Answer by voice").hover()
+  await page.mouse.down()
+  assert.equal(await page.locator("#talk.live").count(), 1)
+  await page.mouse.up()
+  await page.evaluate(() => finishHold())
+  assert.deepEqual(await page.evaluate(() => calls.filter(c => c.op === "mouseHold").length), 1)
+  // Without an answer the window shows only the question.
+  await page.evaluate(() => { window.noPage = true })
+  await ask({ ...release, id: "frm_d" })
+  await page.waitForFunction(() => !layout.modal)
+  assert.ok(await question.evaluate(q => q.classList.contains("bare")))
+  await shot("bare")
+  await ask(undefined)
+  assert.equal(await question.isVisible(), false)
+  console.log("Passed: Windows mouse hold, focus changes, file selection, outside dismissal and questions")
 } finally {
   await browser.close()
 }

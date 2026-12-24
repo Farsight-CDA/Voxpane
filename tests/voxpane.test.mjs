@@ -52,7 +52,7 @@ test("voice_update mixes status, history and isolated errors in request order", 
       { id: "ses_d", after: "msg_done" }, { id: "ses_e" },
     ] }, context)
     expect(sessions[0]).toEqual({ id: "ses_a", title: "ses_a", model: "test/audio#high",
-      busy: false, owners: [], lastAnswerId: "msg_answer" })
+      busy: false, owners: [], question: null, lastAnswerId: "msg_answer" })
     expect(sessions[1]).toEqual({ id: "ses_b", error: "Conversation checkpoint missing." })
     expect(sessions[2]).toMatchObject({ id: "ses_c", after: "msg_done", answers: [{ text: "Hello" }] })
     expect(sessions[3]).toMatchObject({ id: "ses_d", answers: [], lastAnswerId: "msg_answer" })
@@ -83,8 +83,10 @@ test("voice updates pair completed pages with job activity across idle boundarie
   let jobs = [{ kind: "subagent", sessionID }, { kind: "shell", sessionID: "ses_child" }]
   let time = { busy: 1, idle: 2 }
   let queued = []
+  let forms = []
   const client = {
-    session: { get: async () => ({ ...voiceInfo(sessionID), time }), inbox: { list: async () => queued } },
+    session: { get: async () => ({ ...voiceInfo(sessionID), time }), inbox: { list: async () => queued },
+      form: { list: async () => forms } },
     message: { list: async ({ cursor }) => {
       const start = Number(cursor ?? 0)
       return { data: messages.toReversed().slice(start, start + 2),
@@ -124,8 +126,21 @@ test("voice updates pair completed pages with job activity across idle boundarie
   expect(final.busy).toBe(false)
   expect(final.answers.map(a => a.text)).toEqual(["second", "third"])
   expect((await update()).answers.map(a => a.text)).toEqual(["first", "second", "third"])
+  forms = [
+    { id: "frm_auth", metadata: { kind: "auth" }, fields: [{ key: "url", type: "external" }] },
+    { id: "frm_a", metadata: { kind: "question" }, fields: [
+      { key: "q0", type: "string", title: "Release", description: "Which one?", custom: true,
+        options: [{ value: "Patch", label: "Patch", description: "Bug fixes" }, { value: "Minor", label: "Minor" }] },
+      { key: "q1", type: "multiselect", options: [] },
+    ] },
+  ]
+  expect((await update(final.after)).question).toBe(null)
   queued = [{ type: "user" }]
-  expect((await update(final.after)).busy).toBe(true)
+  expect(await update(final.after)).toMatchObject({ busy: true, question: { id: "frm_a", fields: [
+    { key: "q0", title: "Release", text: "Which one?", multiple: false,
+      options: [{ value: "Patch", text: "Bug fixes" }, { value: "Minor", text: "" }] },
+    { key: "q1", title: "", text: "", multiple: true, options: [] },
+  ] } })
   queued = []
   add("user")
   answer("unrelated")
@@ -553,6 +568,13 @@ test("voice turns deny approvals and interactive questions without changing manu
     expect(await check("ask")).toBe("deny")
     expect(await check("ask", "read")).toBe("deny")
     expect(await check("allow", "question")).toBe("deny")
+    messages[0].metadata.voxpaneQuestions = true
+    expect(await check("allow", "question")).toBe("allow")
+    expect(await check("ask")).toBe("deny")
+    const spoken = { sessionID: "original", prompt: { ...prompt, text: "[Voxpane]" }, metadata: { voxpaneQuestion: 'Push "now"?' } }
+    await hooks.prompt(spoken)
+    expect(spoken.metadata.voxpane).toBe(true)
+    expect(spoken.prompt.text).toBe('[Voxpane]\nAnswers your question: "Push \\"now\\"?"')
     const manual = { sessionID: "original", prompt: { text: "Queued manual prompt" } }
     await hooks.prompt(manual)
     expect(manual.metadata.voxpane).toBe(false)

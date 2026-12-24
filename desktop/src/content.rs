@@ -101,6 +101,12 @@ pub fn insets(window: &Window, value: &Value) -> Result<()> {
         if let Some(view) = window.get_webview(&format!("answer-{}", window.label())) {
             if modal {
                 view.hide()?;
+                // A hidden view would keep the keyboard, including Escape.
+                if !was_modal && window.is_focused()? {
+                    if let Some(shell) = window.get_webview(window.label()) {
+                        shell.set_focus()?;
+                    }
+                }
             } else {
                 view.show()?;
             }

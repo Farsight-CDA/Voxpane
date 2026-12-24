@@ -21,8 +21,13 @@ const text = { type: "string", minLength: 1 } as const
 const string = { type: "string" } as const
 const snapshot = { sessionId: text, messageId: text }
 const modelInfo = object({ id: text, name: text, variants: { type: "array", items: text } })
+const question = object({ id: text, fields: { type: "array", items: object({
+  key: text, title: string, text: string, multiple: { type: "boolean" },
+  options: { type: "array", items: object({ value: string, text: string }) },
+}) } })
 const status = { id: text, title: string, model: string, lastAnswerId: string,
-  busy: { type: "boolean" }, owners: { type: "array", items: text } }
+  busy: { type: "boolean" }, owners: { type: "array", items: text },
+  question: { anyOf: [question, { type: "null" }] } }
 const update = object({
   ...status, after: string,
   answers: { type: "array", items: object({ id: text, text: string, model: string, seconds: { type: "number" }, legacy: { type: "boolean" } }) },
@@ -31,8 +36,9 @@ const rpc = Rpc.define({
   id: "voxpane",
   methods: {
     voice_send: {
-      input: object({ sessionId: text, wav: text, listener: string,
+      input: { ...object({ sessionId: text, wav: text, listener: string, questions: { type: "boolean" }, question: string,
         files: { type: "array", minItems: 1, maxItems: 16, items: object({ name: text, data: string }) } }),
+        required: ["sessionId", "wav", "listener", "files"] },
       output: object({ messageId: text, attachments: { type: "array",
         items: object({ path: text, hash: text, size: { type: "number", minimum: 0 } }) } }),
     },

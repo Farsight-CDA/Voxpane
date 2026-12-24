@@ -42,10 +42,15 @@ function attachments(value: unknown) {
   return "\nAttachments:\n" + value.map(path => `- ${path}`).join("\n")
 }
 
-export interface VoiceSend { sessionId: string; wav: string; listener: string; files: Upload[] }
+// Several recordings can answer different parts of one question.
+function answered(value: unknown) {
+  return typeof value === "string" && value ? `\nAnswers your question: ${JSON.stringify(value)}` : ""
+}
+
+export interface VoiceSend { sessionId: string; wav: string; listener: string; files: Upload[]; questions?: boolean; question?: string }
 
 export async function sendVoice(ctx: Plugin.Context, signal: AbortSignal, input: VoiceSend) {
-  const { sessionId, wav, files, listener } = input
+  const { sessionId, wav, files, listener, questions, question } = input
   const session = await ctx.session.get({ sessionID: sessionId }, { signal })
   const workspace = session.location.directory
   if (!isVoice(session) || !isScratch(workspace) || !files.length) throw Error("Expected a Voxpane conversation with attachments.")
@@ -55,7 +60,8 @@ export async function sendVoice(ctx: Plugin.Context, signal: AbortSignal, input:
     const paths = attachments.map(file => file.path)
     const queued = await ctx.session.prompt({
       sessionID: sessionId, id: messageId, text: marker, delivery: "steer",
-      metadata: { voxpanePaths: paths, ...(listener && { voxpaneListener: listener }) },
+      metadata: { voxpanePaths: paths, ...(listener && { voxpaneListener: listener }), ...(questions && { voxpaneQuestions: true }),
+        ...(question && { voxpaneQuestion: question }) },
       files: [{ name: "question.wav", uri: `data:audio/wav;base64,${wav}` }],
     }, { signal })
     return { messageId: queued.id, attachments }
@@ -136,7 +142,7 @@ export async function registerVoice(ctx: Plugin.Context) {
       // Recordings from older plugin versions have no ID and cannot be retrieved.
       const text = typeof input !== "string" ? `${marker} Earlier recording unavailable.`
         : message === current ? voiceNotice(input) : `${marker} Earlier voice input ${input}.`
-      event.messages[index] = { ...message, content: [{ type: "text", text: text + attachments(message.metadata.voxpanePaths) }] }
+      event.messages[index] = { ...message, content: [{ type: "text", text: text + answered(message.metadata.voxpaneQuestion) + attachments(message.metadata.voxpanePaths) }] }
     }
     if (!active) delete event.tools.listen
   })
@@ -163,7 +169,7 @@ export async function registerVoice(ctx: Plugin.Context) {
       prompt.text = voiceNotice(id)
     }
     const paths = attachments(event.metadata.voxpanePaths)
-    prompt.text += paths
+    prompt.text += answered(event.metadata.voxpaneQuestion) + paths
     // The attachment RPC already archived this input before queueing it.
     const uri = prompt.files?.[0].uri
     const prefix = "data:audio/wav;base64,"
@@ -227,6 +233,8 @@ export async function registerVoice(ctx: Plugin.Context) {
       } while (!current && cursor)
     }
     if (current?.type !== "user" || current.metadata?.voxpane !== true) return
+    // Older clients never show the question, so the turn would wait forever.
+    if (event.action === "question" && current.metadata.voxpaneQuestions === true) return
     event.effect = "deny"
     event.message = event.action === "question"
       ? "Ask for clarification in the popup answer."
@@ -282,10 +290,22 @@ export async function readUpdate(client: OpenCodeClient, sessionID: string, afte
         || inbox.some(item => item.type === "user")
       const m = current.model
       const model = m ? `${m.providerID}/${m.id}${m.variant ? "#" + m.variant : ""}` : ""
-      return { ...result, title: current.title ?? "", model, busy, owners }
+      const question = busy ? await pendingQuestion(client, sessionID, signal) : null
+      return { ...result, title: current.title ?? "", model, busy, owners, question }
     }
     info = current
   }
+}
+
+async function pendingQuestion(client: OpenCodeClient, sessionID: string, signal: AbortSignal) {
+  const forms = await client.session.form.list({ sessionID }, { signal })
+  const form = forms.find(f => f.metadata?.kind === "question")
+  if (!form) return null
+  const fields = form.fields.flatMap(f => f.type !== "string" && f.type !== "multiselect" ? [] : [{
+    key: f.key, title: f.title ?? "", text: f.description ?? "", multiple: f.type === "multiselect",
+    options: (f.options ?? []).map(o => ({ value: o.value, text: o.description ?? "" })),
+  }])
+  return { id: form.id, fields }
 }
 
 async function completed(client: OpenCodeClient, sessionID: string, after: string | undefined, signal: AbortSignal) {

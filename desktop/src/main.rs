@@ -106,8 +106,13 @@ struct Card {
     manual_height: bool,
     last_width: Option<u32>,
     last_height: Option<u32>,
+    prior_height: Option<u32>,
     laid_out: bool,
     view: View,
+    // The question on screen, recordings for its parts, and its ID once dismissed.
+    draft: serde_json::Value,
+    takes: client::Takes,
+    dismissed: Option<String>,
 }
 
 #[derive(Default)]
@@ -304,20 +309,14 @@ async fn upload(app: &AppHandle, label: &str, recording: Recording) -> Result<()
     };
     api.send(
         &session,
-        recording.wav,
+        &recording.wav,
         recording.listener.as_deref(),
         &recording.files,
+        None,
     )
     .await?;
-    if !recording.files.is_empty() {
-        if let Some(card) = state(app).cards.get_mut(label) {
-            card.files = Arc::default();
-        }
-        if let Some(view) = app.get_webview(label) {
-            let _ = view.eval("window.dispatchEvent(new Event('attachments-sent'))");
-        }
-    }
-    Ok(())
+    windows::attachments_sent(app, label, &recording.files);
+    api.answer_by_voice(&session).await
 }
 
 async fn sync_voice(app: &AppHandle, label: &str) -> Result<()> {
@@ -342,6 +341,19 @@ async fn sync_voice(app: &AppHandle, label: &str) -> Result<()> {
     for id in resume {
         if let Err(e) = windows::restore(app, &id).await {
             errors.push(e.to_string());
+        }
+    }
+    if let Some(question) = update.question.as_ref() {
+        let closed = state(app)
+            .cards
+            .get(label)
+            .filter(|c| c.hidden)
+            .map(|c| c.dismissed.as_ref() == Some(&question.id));
+        if let Some(dismissed) = closed {
+            // Closing the window on a question ends the turn, like Escape in OpenCode.
+            // A turn left running in the background should still finish its work.
+            let message = (!dismissed).then_some("The user closed the window. Continue without an answer if that is safe. Otherwise state the open question in your answer.");
+            api.dismiss(&session, &question.id, message).await?;
         }
     }
     // Publish the fully loaded pages, checkpoint and clock in one snapshot.
@@ -471,6 +483,16 @@ fn observe(app: &AppHandle, label: &str) {
 
 fn submit(app: &AppHandle, target: Option<String>, model: String, wav: Vec<u8>) -> Result<()> {
     let label = if let Some(label) = target {
+        let held = state(app).cards.get_mut(&label).and_then(|card| {
+            let question = card.voice.question.as_ref()?;
+            let key = question.part(&card.draft)?;
+            card.takes.hold(&question.id, key, wav.clone());
+            Some(card.draft.clone())
+        });
+        if let Some(draft) = held {
+            windows::emit(app, &label, "question-take", &draft);
+            return Ok(());
+        }
         label
     } else {
         let s = state(app);
@@ -595,7 +617,19 @@ fn record(
     let cancelable = true;
     #[cfg(not(windows))]
     let cancelable = !escapes.is_empty();
-    indicator.started(target.is_some(), cancelable);
+    let answering = target.as_ref().is_some_and(|id| {
+        let s = state(app);
+        s.cards.get(id).is_some_and(|c| c.voice.question.is_some())
+    });
+    let label = match &target {
+        Some(_) if answering => "Recording answer",
+        Some(_) => "Recording follow-up",
+        None => "Recording",
+    };
+    indicator.started(label, cancelable);
+    if let Some(id) = &target {
+        windows::emit(app, id, "voice-recording", &true.into());
+    }
     if prefs.sounds {
         feedback::sound(true)
     }
@@ -637,6 +671,9 @@ fn record(
         }
     };
     drop(indicator);
+    if let Some(id) = &target {
+        windows::emit(app, id, "voice-recording", &false.into());
+    }
     let wav = if matches!(end, Ok(Input::Release)) {
         capture.finish()
     } else {

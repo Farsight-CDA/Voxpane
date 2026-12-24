@@ -26,7 +26,7 @@ header #talk.live { background: #ff8585 }
   width: 35px; height: 4px; background: #637084; border-radius: 8px;
 }
 #attachments::backdrop { background: #10162247 }
-body:has(> #attachments[open]) > :is(header, #status, footer, main, #answer-preview) {
+body:has(> #attachments[open]) > :is(header, #status, footer, main, #question, #answer-preview) {
   filter: blur(2px) grayscale(40%);
 }
 #answer-preview { position: fixed; left: 4px; width: calc(100% - 8px); pointer-events: none }

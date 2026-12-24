@@ -81,8 +81,30 @@ body.in-chat { background: #193438 }
   #switcher[aria-busy=true]::before, #sessions [aria-busy=true]::before { animation: none }
 }
 #conversation header #switcher { margin-right: auto }
-iframe { border: none; flex: 1; min-height: 0; width: 100%; background: #191c23 }
-#overlay { position: absolute; inset: 62px max(14px, env(safe-area-inset-right)) calc(env(safe-area-inset-bottom) + 32px) max(14px, env(safe-area-inset-left)); pointer-events: none }
+#stage { position: relative; flex: 1; min-height: 0 }
+iframe { display: block; border: none; height: 100%; width: 100%; background: #191c23 }
+/* The question rises from the bottom like the other sheets. The title bar stays usable. */
+#conversation #question { flex: none; --mic: 62px }
+#conversation #question:not(.collapsed) { position: absolute; inset: 50px 0 0; padding-top: 24px; z-index: 1; display: grid; place-items: end center; background: #0a0e1880 }
+#conversation:has(> #question:not([hidden], .collapsed)) > #stage { filter: blur(3px) grayscale(40%); pointer-events: none }
+#conversation:has(> #question:not([hidden], .collapsed)) #overlay { visibility: hidden }
+#conversation .question-dialog { width: min(100%, 640px); height: auto; border: 0; border-radius: 24px 24px 0 0; box-shadow: 0 -15px 40px #0006;
+  padding: 16px 18px max(22px, env(safe-area-inset-bottom)) }
+#conversation .question-head { min-height: 40px; margin-bottom: 4px; font-size: 13px }
+#conversation #question .question-head button { padding: 8px 4px }
+#conversation #question .question-steps button { height: 40px; padding: 0 2.5px }
+#conversation #question :is(.question-back, .question-forward) { width: 36px; height: 40px; font-size: 26px }
+#conversation #question .question-peek { min-width: 36px; min-height: 40px; justify-content: center }
+#conversation .question-text { font-size: 17px }
+#conversation #question .question-option { padding: 12px 14px; font-size: 16px; touch-action: manipulation }
+#conversation #question .question-discard { padding: 12px 6px; font-size: 14px }
+#conversation #question .question-send { padding: 12px 17px; font-size: 15px }
+/* The microphone sits on the right, within reach of the thumb. */
+#conversation .question-mic { order: 1 }
+#conversation .question-chip { padding-bottom: max(14px, env(safe-area-inset-bottom)) }
+#conversation .question-chip strong { padding: 10px 15px }
+.open-session.asking small { color: #ffc870 }
+#overlay { position: absolute; inset: 12px max(14px, env(safe-area-inset-right)) calc(env(safe-area-inset-bottom) + 32px) max(14px, env(safe-area-inset-left)); pointer-events: none }
 dialog { margin: auto auto 0; width: min(100%, 640px); max-width: 100%; max-height: 78dvh;
   background: #191c24; color: inherit; border: 0; border-radius: 24px 24px 0 0;
   padding: 8px 20px max(24px, env(safe-area-inset-bottom)) }
@@ -160,7 +182,7 @@ input[type=search] { flex: none; background: #ffffff0c; padding-left: 16px }
 #settings:active { background: #ffffff14 }
 #talk.starting { background: #e6c470 }
 #stop { color: #ffb1b1; background: #452531; flex: none; border-radius: 50%; min-height: 38px; width: 38px; padding: 0 }
-#position { position: fixed; right: calc(env(safe-area-inset-right) + 8px); bottom: calc(env(safe-area-inset-bottom) + 6px);
+#position { position: absolute; right: calc(env(safe-area-inset-right) + 8px); bottom: calc(env(safe-area-inset-bottom) + 6px);
   pointer-events: none; font-size: 11px; line-height: 14px; font-variant-numeric: tabular-nums;
   color: #ccd3df; background: #101218ad; border-radius: 12px; padding: 2px 7px; user-select: none }
 #talk { position: absolute; pointer-events: auto; width: 66px; height: 66px; border-radius: 50%;
@@ -169,7 +191,7 @@ input[type=search] { flex: none; background: #ffffff0c; padding-left: 16px }
 #talk svg { width: 30px; pointer-events: none }
 #talk.dragging { opacity: .8; background: #a4eff0 }
 #talk.live { background: #ff8585; box-shadow: 0 0 0 8px #ff858526 }
-footer { text-align: center; font-size: 14px; padding: 8px 14px; pointer-events: none }
+footer { z-index: 2; text-align: center; font-size: 14px; padding: 8px 14px; pointer-events: none }
 body.in-chat footer { position: fixed; top: calc(max(32px, env(safe-area-inset-top)) + 56px); left: 50%;
   transform: translateX(-50%); background: #101218ed; border-radius: 18px; width: max-content; max-width: 82% }
 footer:empty { display: none }

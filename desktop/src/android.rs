@@ -27,6 +27,7 @@ struct Connection {
     listening_model: String,
     session: Option<String>,
     voice: client::VoiceUpdate,
+    takes: client::Takes,
     feed: Option<Feed>,
     failures: u32,
     selected: String,
@@ -397,7 +398,7 @@ impl Connection {
                 Ok(json!({
                     "title":self.voice.title, "model":self.voice.model,
                     "owners":self.voice.owners, "lastAnswerId":self.voice.last_answer_id,
-                    "pages":pages, "summaries":summaries,
+                    "pages":pages, "summaries":summaries, "question":self.voice.question,
                     "busy":self.voice.busy
                 }))
             }
@@ -407,6 +408,13 @@ impl Connection {
                 else {
                     return Ok(Value::Null);
                 };
+                let question = self.voice.question.as_ref();
+                if let Some((id, key)) =
+                    question.and_then(|q| Some((&q.id, q.part(&input["draft"])?)))
+                {
+                    self.takes.hold(id, key, audio);
+                    return Ok(input["draft"].take());
+                }
                 let model = input["model"].as_str().context("Select a model")?;
                 let listener = client::listener_for(&self.models, model, &self.listening_model)?;
                 if let Some(session) = &self.session {
@@ -420,12 +428,42 @@ impl Connection {
                 let files = std::sync::Arc::new(client::uploads(input["files"].take())?);
                 api.send(
                     self.session.as_deref().unwrap(),
-                    audio,
+                    &audio,
                     listener.as_deref(),
                     &files,
+                    None,
                 )
                 .await?;
+                api.answer_by_voice(self.session.as_deref().unwrap())
+                    .await?;
                 Ok(json!(self.session))
+            }
+            "answer" => {
+                let session = self.session.as_deref().context("No conversation")?;
+                let question = self.voice.question.as_ref();
+                let question = question
+                    .filter(|q| input["id"] == q.id)
+                    .context("This question is closed")?;
+                let model = input["model"].as_str().context("Select a model")?;
+                let listener = client::listener_for(&self.models, model, &self.listening_model)?;
+                let files = std::sync::Arc::new(client::uploads(input["files"].take())?);
+                api.submit(
+                    session,
+                    listener.as_deref(),
+                    &files,
+                    question,
+                    &input,
+                    &mut self.takes,
+                )
+                .await?;
+                Ok(Value::Null)
+            }
+            "dismiss" => {
+                let session = input["session"].as_str().context("No conversation")?;
+                ensure!(response::id(session, "ses_"), "Invalid session ID");
+                let id = input["id"].as_str().context("Missing question")?;
+                api.dismiss(session, id, None).await?;
+                Ok(Value::Null)
             }
             "stop" => {
                 let session = self.session.as_deref().context("No conversation")?;
@@ -474,7 +512,7 @@ async fn sync(connection: &Mutex<Connection>) -> Result<Value> {
     c.voice = update;
     c.messages.extend(pages.iter().map(|p| p.message.clone()));
     Ok(json!({"session":session,"resume":resume,"pages":pages,
-        "title":c.voice.title,"busy":c.voice.busy,
+        "title":c.voice.title,"busy":c.voice.busy,"question":c.voice.question,
         "owners":c.voice.owners,"lastAnswerId":c.voice.last_answer_id,"model":c.voice.model,
         "refresh":refresh,"errors":errors}))
 }

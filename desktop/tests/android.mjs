@@ -84,7 +84,7 @@ try {
         if (op === "saveDock" || op === "saveModel" || op === "saveListener" || op === "saveSessions") return window.preferences(op, input)
         if (op === "send") {
           window.sent = input
-          return window.silent ? null : "ses_a"
+          return window.silent ? null : window.hold ? input.draft : "ses_a"
         }
         if (op === "document") return `https://answer.localhost/doc${input.index}/${input.source ?? "inline.html"}`
         if (op === "page") {
@@ -109,9 +109,10 @@ try {
             pages: [{ html: "Session restored" }], busy: false }
         }
         if (op === "stop") window.busy = false
+        if (op === "answer") window.answered = input
         if (op === "updates") return window.responses.shift() ?? {
           session: window.resumed?.id || "ses_a", busy: window.busy, pages: [], resume: [], errors: [],
-          title: "Voxpane voice question", owners: [], lastAnswerId: "msg_old",
+          title: "Voxpane voice question", owners: [], lastAnswerId: "msg_old", question: window.asked,
         }
       },
     }
@@ -355,6 +356,89 @@ try {
   await page.waitForFunction(() => window.calls.includes("cancel"))
   assert.ok((await page.locator("#talk").boundingBox()).x < 20)
   assert.deepEqual(await page.locator("#position").boundingBox(), counter)
+  // Questions rise over the answer with their own microphone on the right.
+  const question = page.locator("#question")
+  const shown = question.locator(".question-field:not(.away)")
+  const shot = async name => { if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/android-${name}.png` }) }
+  const choice = (name, exact = true) => question.getByRole("button", { name, exact })
+  const ask = value => page.evaluate(question => {
+    window.busy = !!question
+    window.asked = question
+    window.dispatchEvent(new Event("voice-refresh"))
+  }, value)
+  const fields = [{ key: "q0", title: "Release", text: "How should I publish the fix?", multiple: false, options: [
+    { value: "Release v0.4.2 (Recommended)", text: "Leaves the existing tag untouched." }, { value: "Local fix only", text: "" },
+  ] }]
+  await ask({ id: "frm_a", fields })
+  await shown.getByText("How should I publish the fix?").waitFor()
+  assert.equal(await page.locator("footer").textContent(), "")
+  const panel = await question.locator(".question-dialog").boundingBox()
+  assert.equal(panel.y + panel.height, 915)
+  const thumb = await choice("Answer by voice").boundingBox()
+  assert.ok(thumb.x + thumb.width > 380, JSON.stringify(thumb))
+  assert.equal(await page.locator("#talk").isVisible(), false)
+  assert.ok(await page.locator("#stop").isVisible())
+  await shot("single")
+  await choice("Show page").tap()
+  await page.locator("#talk").waitFor()
+  const bar = await question.boundingBox()
+  assert.equal(bar.y + bar.height, 915)
+  await page.waitForFunction(top => document.querySelector("#talk").getBoundingClientRect().bottom < top, bar.y)
+  await page.frameLocator("iframe").getByText("Background result").waitFor()
+  await shot("collapsed")
+  await question.locator(".question-chip").tap()
+  await choice(/v0.4.2/, false).tap()
+  await question.waitFor({ state: "hidden" })
+  const answered = () => page.evaluate(() => {
+    const { id, answer, voice } = window.answered
+    return { id, answer, voice }
+  })
+  assert.deepEqual(await answered(), { id: "frm_a", answer: { q0: "Release v0.4.2 (Recommended)" }, voice: [] })
+  // Each recording answers one part. The native app keeps it until everything is sent.
+  const parts = [...fields, { ...fields[0], key: "q1", text: "What belongs in the commit?", multiple: true }, { ...fields[0], key: "q2", text: "Push it right away?" }]
+  await ask({ id: "frm_b", fields: parts })
+  await choice("Local fix only").tap()
+  await shown.getByText("What belongs in the commit?").waitFor()
+  await shot("multiple")
+  await page.evaluate(() => { window.hold = true })
+  const { x, y, width, height } = await choice("Answer by voice").boundingBox()
+  await page.mouse.move(x + width / 2, y + height / 2)
+  await page.mouse.down()
+  await question.getByText("Answers this question").waitFor()
+  await shot("recording")
+  await page.mouse.up()
+  await shown.getByText("Push it right away?").waitFor()
+  assert.deepEqual(await page.evaluate(() => window.sent.draft), { id: "frm_b", key: "q1" })
+  // Sliding far off the microphone discards the recording.
+  const cancels = await page.evaluate(() => calls.filter(c => c === "cancel").length)
+  await page.mouse.move(x + width / 2, y + height / 2)
+  await page.mouse.down()
+  await question.getByText("Answers this question").waitFor()
+  await page.mouse.move(x - 150, y)
+  await page.waitForFunction(n => calls.filter(c => c === "cancel").length > n, cancels)
+  await page.mouse.up()
+  await page.evaluate(() => { window.hold = false })
+  await choice("Local fix only").tap()
+  await shot("last")
+  await choice("Send all").tap()
+  await question.waitFor({ state: "hidden" })
+  assert.deepEqual(await answered(), { id: "frm_b", answer: { q0: "Local fix only", q2: "Local fix only" }, voice: ["q1"] })
+  // A single question is settled by the recording itself.
+  await ask({ id: "frm_c", fields })
+  await choice("Answer by voice").click({ delay: 250 })
+  await question.waitFor({ state: "hidden" })
+  assert.deepEqual(await page.evaluate(() => window.sent.draft), { id: "frm_c", key: "q0" })
+  // A read that still contains the question must not bring it back.
+  const reads = await page.evaluate(() => calls.filter(c => c === "updates").length)
+  await page.waitForFunction(n => calls.filter(c => c === "updates").length > n + 1, reads)
+  assert.equal(await question.isVisible(), false)
+  await page.evaluate(() => { window.asked = undefined })
+  await page.evaluate(() => {
+    window.busy = false
+    window.dispatchEvent(new Event("voice-refresh"))
+  })
+  await page.locator("#stop").waitFor({ state: "hidden" })
+  assert.deepEqual(await page.locator("#position").boundingBox(), counter)
   await page.evaluate(() => { window.silent = true })
   await page.click("#talk", { delay: 250 })
   await page.getByText("Recording too quiet · Nothing sent").waitFor()
@@ -472,7 +556,7 @@ try {
   assert.equal(await page.locator("#sessions button").count(), 0)
   await page.tap("#close")
   assert.deepEqual(await page.evaluate(() => window.calls.filter(c => ["send", "stop"].includes(c))),
-    ["send", "send", "stop", "send"])
+    ["send", "send", "stop", "send", "send", "send"])
   assert.equal(saved.model, "voice/a#high")
   assert.equal(saved.dock.x, 0)
   assert.deepEqual(saved.open, [])

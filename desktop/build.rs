@@ -40,6 +40,7 @@ fn main() {
         "ui/android.css",
         "ui/attachments.css",
         "ui/picker.css",
+        "ui/question.css",
         "ui/message.svg",
         "ui/microphone.svg",
         "ui/providers",

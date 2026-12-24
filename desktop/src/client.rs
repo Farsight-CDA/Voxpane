@@ -4,7 +4,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use reqwest::{header, RequestBuilder};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{io::Write, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, io::Write, sync::Arc, time::Duration};
 use tauri::Url;
 use zeroize::Zeroizing;
 
@@ -178,8 +178,45 @@ pub struct Page {
     pub message: String,
 }
 
+// Shown over the current answer. The fields pass through to the shared frontend.
+#[derive(Deserialize, Serialize, Clone)]
+pub struct Question {
+    pub id: String,
+    fields: Vec<Value>,
+}
+
+impl Question {
+    fn field(&self, key: &str) -> Option<&Value> {
+        self.fields.iter().find(|f| f["key"] == key)
+    }
+    fn text(&self, key: &str) -> Option<&str> {
+        self.field(key)?["text"].as_str().filter(|s| !s.is_empty())
+    }
+    fn spoken(&self, key: &str) -> Value {
+        spoken(self.field(key).is_some_and(|f| f["multiple"] == true))
+    }
+    // The step on screen, if its recording has to wait for the other parts.
+    pub fn part<'a>(&self, draft: &'a Value) -> Option<&'a str> {
+        let key = draft["key"].as_str()?;
+        (self.fields.len() > 1 && draft["id"] == self.id && self.field(key).is_some())
+            .then_some(key)
+    }
+}
+
+// Recordings held until every part of a question is ready. None was already sent.
+#[derive(Default)]
+pub struct Takes(BTreeMap<(String, String), Option<Vec<u8>>>);
+impl Takes {
+    pub fn hold(&mut self, question: &str, key: &str, wav: Vec<u8>) {
+        self.0.retain(|(id, _), _| id == question);
+        self.0.insert((question.into(), key.into()), Some(wav));
+    }
+}
+
 #[derive(Deserialize, Default)]
 pub struct VoiceUpdate {
+    #[serde(default)]
+    pub question: Option<Question>,
     #[cfg(target_os = "android")]
     pub title: String,
     #[cfg(target_os = "android")]
@@ -319,7 +356,7 @@ impl Client {
         Ok(self
             .http
             .get(format!(
-                "{}/api/event?types=rpc.voxpane.card&types=rpc.voxpane.pulse&types=session.renamed&types=session.model.selected&types=session.status&types=session.idle&types=experimental.job.updated&types=session.execution.succeeded&types=session.execution.failed&types=session.execution.interrupted",
+                "{}/api/event?types=rpc.voxpane.card&types=rpc.voxpane.pulse&types=session.renamed&types=session.model.selected&types=session.status&types=session.idle&types=experimental.job.updated&types=session.execution.succeeded&types=session.execution.failed&types=session.execution.interrupted&types=form.created&types=form.replied&types=form.cancelled",
                 self.server
             ))
             .send()
@@ -398,9 +435,10 @@ impl Client {
     pub async fn send(
         &self,
         session: &str,
-        wav: Vec<u8>,
+        wav: &[u8],
         listener: Option<&str>,
         files: &Arc<Vec<Upload>>,
+        question: Option<&str>,
     ) -> Result<String> {
         if !files.is_empty() {
             // Serialize borrowed attachments directly into the request body.
@@ -410,6 +448,9 @@ impl Client {
                 session_id: &'a str,
                 wav: String,
                 listener: &'a str,
+                questions: bool,
+                #[serde(skip_serializing_if = "Option::is_none")]
+                question: Option<&'a str>,
                 files: &'a [Upload],
             }
             // Older plugins cannot accept attachments. Never retry as audio-only.
@@ -420,6 +461,8 @@ impl Client {
                         session_id: session,
                         wav: STANDARD.encode(wav),
                         listener: listener.unwrap_or_default(),
+                        questions: true,
+                        question,
                         files,
                     },
                 )
@@ -444,9 +487,12 @@ impl Client {
             }
             return Ok(id);
         }
-        let mut data = json!({"text":"[Voxpane]","delivery":"steer","files":[{"name":"question.wav","uri":format!("data:audio/wav;base64,{}",STANDARD.encode(wav))}]});
+        let mut data = json!({"text":"[Voxpane]","delivery":"steer","metadata":{"voxpaneQuestions":true},"files":[{"name":"question.wav","uri":format!("data:audio/wav;base64,{}",STANDARD.encode(wav))}]});
         if let Some(model) = listener {
-            data["metadata"] = json!({"voxpaneListener":model});
+            data["metadata"]["voxpaneListener"] = json!(model);
+        }
+        if let Some(question) = question {
+            data["metadata"]["voxpaneQuestion"] = json!(question);
         }
         // A missing response does not imply the prompt was rejected. Never replay it.
         let result = self
@@ -458,6 +504,86 @@ impl Client {
             .json::<Value>()
             .await?;
         Ok(field(&result["data"], "id")?.into())
+    }
+
+    pub async fn reply(&self, session: &str, question: &str, answer: &Value) -> Result<()> {
+        let request = self
+            .post(&format!("{}/reply", form(session, question)?))
+            .json(&json!({"answer":answer}));
+        settle(request).await
+    }
+
+    // OpenCode ends the turn, unless a message tells the agent how to continue.
+    pub async fn dismiss(
+        &self,
+        session: &str,
+        question: &str,
+        message: Option<&str>,
+    ) -> Result<()> {
+        let path = form(session, question)?;
+        let mut request = self
+            .http
+            .delete(format!("{}{path}", self.server))
+            .timeout(Duration::from_secs(30));
+        if let Some(message) = message {
+            request = request.query(&[("message", message)]);
+        }
+        settle(request).await
+    }
+
+    // Queue the recordings first. Settling the question delivers them to the agent.
+    pub async fn submit(
+        &self,
+        session: &str,
+        listener: Option<&str>,
+        files: &Arc<Vec<Upload>>,
+        question: &Question,
+        reply: &Value,
+        takes: &mut Takes,
+    ) -> Result<()> {
+        let mut answer = reply["answer"].as_object().cloned().unwrap_or_default();
+        for (i, key) in reply["voice"].as_array().into_iter().flatten().enumerate() {
+            let key = key.as_str().context("Missing question")?;
+            let take = takes.0.get_mut(&(question.id.clone(), key.into()));
+            let take = take.context("Recording missing. Record it again.")?;
+            // Keep the entry so that a retry does not send a delivered recording twice.
+            if let Some(wav) = take {
+                let none = Arc::default();
+                let files = if i == 0 { files } else { &none };
+                self.send(session, wav, listener, files, question.text(key))
+                    .await?;
+                *take = None;
+            }
+            answer.insert(key.into(), question.spoken(key));
+        }
+        self.reply(session, &question.id, &Value::Object(answer))
+            .await
+    }
+
+    // The recording is already queued and answers whatever is still open.
+    pub async fn answer_by_voice(&self, session: &str) -> Result<()> {
+        let forms = self
+            .http
+            .get(format!("{}/api/session/{session}/form", self.server))
+            .timeout(Duration::from_secs(30))
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<Value>()
+            .await?;
+        for form in forms["data"].as_array().context("Missing forms")? {
+            if form["metadata"]["kind"] == "question" {
+                let mut answer = serde_json::Map::new();
+                for f in form["fields"].as_array().into_iter().flatten() {
+                    if let Some(key) = f["key"].as_str() {
+                        answer.insert(key.into(), spoken(f["type"] == "multiselect"));
+                    }
+                }
+                self.reply(session, field(form, "id")?, &Value::Object(answer))
+                    .await?;
+            }
+        }
+        Ok(())
     }
 
     pub async fn voice_updates(&self, sessions: &[Value]) -> Result<Vec<Value>> {
@@ -674,6 +800,29 @@ impl Download {
     }
 }
 
+fn form(session: &str, question: &str) -> Result<String> {
+    ensure!(response::id(question, "frm_"), "Invalid question ID");
+    Ok(format!("/api/session/{session}/form/{question}"))
+}
+
+// Another client may have answered, or the turn may have ended.
+async fn settle(request: RequestBuilder) -> Result<()> {
+    let response = request.send().await?;
+    if !matches!(response.status().as_u16(), 404 | 409) {
+        response.error_for_status()?;
+    }
+    Ok(())
+}
+
+fn spoken(multiple: bool) -> Value {
+    const NOTE: &str = "The user answered by voice. See their next messages.";
+    if multiple {
+        json!([NOTE])
+    } else {
+        json!(NOTE)
+    }
+}
+
 fn is_voice(info: &Value, session: &str) -> bool {
     info["projectID"]
         .as_str()
@@ -686,6 +835,27 @@ fn is_voice(info: &Value, session: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recordings_wait_only_for_questions_with_several_parts() {
+        let question = |keys: &[&str]| Question {
+            id: "frm_a".into(),
+            fields: keys
+                .iter()
+                .map(|key| json!({"key":key,"text":format!("Ask {key}"),"multiple":*key == "q1"}))
+                .collect(),
+        };
+        let draft = json!({"id":"frm_a","key":"q1"});
+        let several = question(&["q0", "q1"]);
+        assert_eq!(several.part(&draft), Some("q1"));
+        assert_eq!(several.text("q1"), Some("Ask q1"));
+        assert!(several.spoken("q1").is_array() && several.spoken("q0").is_string());
+        // A single question is sent right away. So is a step from an earlier question.
+        assert_eq!(question(&["q1"]).part(&draft), None);
+        assert_eq!(several.part(&json!({"id":"frm_b","key":"q1"})), None);
+        assert_eq!(several.part(&json!({"id":"frm_a","key":"q9"})), None);
+        assert_eq!(several.part(&Value::Null), None);
+    }
 
     #[tokio::test]
     async fn only_missing_session_metadata_means_deleted() -> Result<()> {
