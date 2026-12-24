@@ -113,8 +113,11 @@ try {
         }
         if (op === "resume") {
           if (input.id === "ses_deleted") return { deleted: true }
-          if (input.id === "ses_offline") throw Error("Server unavailable")
+          if (input.id === "ses_offline" && !window.online) throw Error("Server unavailable")
           window.resumed = input
+          if (input.id === "ses_helper") return { title: "Voxpane voice question", owners: [], lastAnswerId: "msg_old",
+            summaries: [], model: "voice/a", upload: null, elsewhere: [], busy: false,
+            pages: window.unanswered ? [] : [{ title: "Open session", html: `<p>Other</p><a href="resume:">Open session</a>`, resume: ["ses_b"], blank: true }] }
           return { title: input.id === "ses_a" ? "Back again" : "Other", owners: [], lastAnswerId: "msg_old",
             summaries: input.ids.map(id => id === "ses_c" ? { id, title: "Third", model: "voice/b#low",
               owners: ["ses_child"], busy: true, lastAnswerId: "msg_old" } : { id, error: "Unavailable" }),
@@ -750,6 +753,49 @@ try {
   await page.tap("#switcher")
   assert.equal(await page.locator("#sessions .open-session").count(), 3)
   assert.equal(await page.evaluate(() => calls.includes("send")), false)
+  // A conversation that only opened another one closes, whether its command arrives live or was missed.
+  await page.addInitScript(() => { window.busy = false })
+  const helper = async () => {
+    saved.open = ["ses_helper", "ses_a"]
+    await page.reload()
+    await opened("ses_helper")
+  }
+  const command = (resume, extra = {}) => page.evaluate(update => {
+    window.responses.push({ session: "ses_helper", busy: false, owners: [], lastAnswerId: "msg_new", pages: [], errors: [], ...update })
+    window.dispatchEvent(new Event("voice-refresh"))
+  }, { resume, ...extra })
+  const opened = id => page.waitForFunction(id => window.resumed?.id === id, id)
+  const list = ids => page.waitForFunction(async ids => JSON.stringify((await window.preferences("")).open) === JSON.stringify(ids), ids)
+  await helper()
+  await shot("missed-command")
+  await page.frameLocator("iframe").getByText("Open session").tap()
+  await opened("ses_b")
+  await list(["ses_b", "ses_a"])
+  await page.addInitScript(() => { window.unanswered = true })
+  const live = async (resume, extra) => {
+    await helper()
+    await page.getByText("Hold to talk", { exact: true }).waitFor()
+    await command(resume, extra)
+  }
+  await live(["ses_b"])
+  await opened("ses_b")
+  await list(["ses_b", "ses_a"])
+  // Visible text, background work or a question keeps it open.
+  for (const extra of [{ pages: [{ html: "Text" }] }, { busy: true }, { question: { id: "frm_a", fields: [] } }]) {
+    await live(["ses_b"], extra)
+    await opened("ses_b")
+    await list(["ses_b", "ses_helper", "ses_a"])
+  }
+  // A failed command stays on offer after the next update. Deleted conversations are skipped.
+  await live(["ses_deleted", "ses_offline"])
+  await page.getByText(/Could not open conversation.*Server unavailable/).waitFor()
+  await page.evaluate(() => window.dispatchEvent(new Event("voice-refresh")))
+  await page.waitForTimeout(300)
+  await page.getByText(/Could not open conversation.*Server unavailable/).waitFor()
+  await page.evaluate(() => { window.online = true })
+  await page.locator("#retry").tap()
+  await opened("ses_offline")
+  await list(["ses_offline", "ses_a"])
   saved.open = []
   saved.model = "unavailable"
   await page.reload()

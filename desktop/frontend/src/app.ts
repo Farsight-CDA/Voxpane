@@ -508,6 +508,7 @@ window.contentEvent = async (request, event) => {
       break
     case "follow": {
       if (/^https?:\/\//i.test(event.href)) return action("link", event.href)
+      if (event.href === "resume:") return action("resume", index)
       const url = new URL(event.href, "https://snapshot.invalid/" + (displayed.source ?? ""))
       if (url.origin !== "https://snapshot.invalid") return
       const path = url.pathname.slice(1)

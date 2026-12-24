@@ -493,7 +493,7 @@ impl Connection {
                     anyhow::bail!("{error}");
                 }
                 let mut update = serde_json::from_value(item)?;
-                let pages = Client::history_pages(&mut update)?;
+                let pages = api.history_pages(&mut update).await?;
                 self.open(Some(id));
                 self.voice = update;
                 self.failures = 0;

@@ -17,7 +17,7 @@ const instructions = `Use the following response format for ${marker} requests a
 Response = Actions* View? (nonempty).
 
 Actions:
-<resume sessionId="ses_..."/> — Reopen session.
+<resume sessionId="ses_..."/> — Reopen session. Usually needs no view.
 
 View:
 <view title="..." size="large">HTML</view>

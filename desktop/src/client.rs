@@ -234,6 +234,12 @@ pub struct Page {
     pub title: Option<String>,
     #[serde(skip)]
     pub message: String,
+    // Conversations that the button on this page opens.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub resume: Vec<String>,
+    // The conversation has only opened others. Nothing is lost when it closes.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub blank: bool,
 }
 
 // Shown over the current answer. The fields pass through to the shared frontend.
@@ -358,25 +364,117 @@ impl Completed {
             title: answer.title,
             seconds: self.seconds,
             model: self.model,
+            ..Default::default()
         })
     }
 }
 
+// Commands run only when their answer arrives live. Loading a conversation offers the latest ones
+// as a button, because they may have been missed.
+fn history_pages(answers: Vec<Completed>) -> Vec<Page> {
+    let mut pages: Vec<Page> = Vec::new();
+    let mut resume = Vec::new();
+    let mut message = String::new();
+    for item in answers {
+        let parse = if item.legacy {
+            response::parse_history
+        } else {
+            response::parse
+        };
+        let Ok(mut answer) = parse(&item.text) else {
+            continue;
+        };
+        if answer.html.is_some() {
+            resume.clear();
+        }
+        for id in std::mem::take(&mut answer.resume) {
+            if !resume.contains(&id) {
+                resume.push(id);
+            }
+        }
+        message.clone_from(&item.id);
+        pages.extend(item.page(answer));
+    }
+    if !resume.is_empty() {
+        if pages.is_empty() {
+            pages.push(Page {
+                message,
+                title: Some("Open session".into()),
+                blank: true,
+                ..Default::default()
+            });
+        }
+        pages.last_mut().unwrap().resume = resume;
+    }
+    pages
+}
+
+fn resume_button(titles: &[String], count: usize) -> String {
+    let titles = titles
+        .iter()
+        .map(|t| t.replace('&', "&amp;").replace('<', "&lt;"))
+        .collect::<Vec<_>>()
+        .join("<br>");
+    let label = if count == 1 {
+        "Open session".into()
+    } else {
+        format!("Open {count} sessions")
+    };
+    format!(
+        "<div class=\"my-4\"><p>{titles}</p><a href=\"resume:\" class=\"inline-block rounded-lg \
+         bg-cyan-200 px-4 py-2 font-semibold text-slate-900 no-underline\">{label}</a></div>"
+    )
+}
+
 #[test]
 fn history_requires_titles_after_upgrade() {
-    let mut update = VoiceUpdate::default();
-    for (id, legacy) in [("old", true), ("new", false)] {
-        update.answers.push(Completed {
-            id: id.into(),
-            legacy,
-            text: "<view>Missing title</view>".into(),
+    let answers = [("old", true), ("new", false)].map(|(id, legacy)| Completed {
+        id: id.into(),
+        legacy,
+        text: "<view>Missing title</view>".into(),
+        model: String::new(),
+        seconds: 1.0,
+    });
+    let pages = history_pages(answers.into());
+    assert_eq!(pages.len(), 1);
+    assert_eq!(pages[0].message, "old");
+}
+
+#[test]
+fn loading_offers_commands_that_may_have_been_missed() {
+    let load = |texts: &[&str]| {
+        let answers = texts.iter().enumerate().map(|(i, text)| Completed {
+            id: format!("msg_{i}"),
+            legacy: false,
+            text: (*text).into(),
             model: String::new(),
             seconds: 1.0,
         });
-    }
-    let pages = Client::history_pages(&mut update).unwrap();
+        history_pages(answers.collect())
+    };
+    let (a, b) = (
+        "<resume sessionId='ses_a'/>",
+        "<resume sessionId='ses_b'/><resume sessionId='ses_a'/>",
+    );
+    let view = "<view title='Text'>Text</view>";
+    let pages = load(&[a, b]);
     assert_eq!(pages.len(), 1);
-    assert_eq!(pages[0].message, "old");
+    assert!(pages[0].blank);
+    assert_eq!(pages[0].message, "msg_1");
+    assert_eq!(pages[0].resume, ["ses_a", "ses_b"]);
+    // A conversation with content keeps showing it.
+    for texts in [vec![view, a], vec![view, &format!("{a}{view}")]] {
+        let pages = load(&texts);
+        let last = pages.last().unwrap();
+        assert_eq!((last.blank, last.html.as_str()), (false, "Text"));
+        assert_eq!(last.resume, ["ses_a"]);
+    }
+    let pages = load(&[a, view]);
+    assert_eq!(pages.len(), 1);
+    assert!(pages[0].resume.is_empty() && !pages[0].blank);
+    assert!(load(&[]).is_empty());
+    let button = resume_button(&["A <b> & B".into()], 2);
+    assert!(button.contains("A &lt;b> &amp; B") && button.contains("Open 2 sessions"));
 }
 
 fn field<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
@@ -779,23 +877,25 @@ impl Client {
             return Ok(None);
         };
         let mut update = self.voice_update(session, "").await?;
-        let pages = Self::history_pages(&mut update)?;
+        let pages = self.history_pages(&mut update).await?;
         Ok(Some((title, selection, pages, update)))
     }
 
-    pub fn history_pages(update: &mut VoiceUpdate) -> Result<Vec<Page>> {
-        let mut pages = Vec::new();
-        for item in update.answers.drain(..) {
-            let parse = if item.legacy {
-                response::parse_history
-            } else {
-                response::parse
-            };
-            if let Ok(answer) = parse(&item.text) {
-                if let Some(p) = item.page(answer) {
-                    pages.push(p)
-                }
-            }
+    pub async fn history_pages(&self, update: &mut VoiceUpdate) -> Result<Vec<Page>> {
+        let mut pages = history_pages(std::mem::take(&mut update.answers));
+        if let Some(page) = pages.last_mut().filter(|p| !p.resume.is_empty()) {
+            let requests: Vec<_> = page.resume.iter().map(|id| json!({"id":id})).collect();
+            // The button works without titles too.
+            let titles: Vec<_> = self
+                .voice_updates(&requests)
+                .await
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|s| s["title"].as_str())
+                .filter(|t| !t.is_empty() && *t != "Voxpane voice question")
+                .map(String::from)
+                .collect();
+            page.html += &resume_button(&titles, page.resume.len());
         }
         ensure!(
             update.busy || !pages.is_empty(),

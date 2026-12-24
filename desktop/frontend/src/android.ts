@@ -149,6 +149,8 @@ let dirty = false
 let epoch = 0
 let timer: number
 let deferred: Update | undefined
+// A command that could not open its conversations. Keep offering it.
+let blocked: { reason: string; ids: string[] } | undefined
 let pendingSend = false
 let sentAt = 0
 let backRegistration = Promise.resolve()
@@ -670,6 +672,7 @@ function clearPages() {
   }
   epoch++
   clearTimeout(timer)
+  blocked = undefined
   asked.render(null)
   upload.clear()
   dirty = pendingSend = false
@@ -762,6 +765,7 @@ async function navigate(i: number, history: Visit[], visit: Visit, hash = "") {
 
 async function follow(href: string, source: string | null, i: number, download: boolean) {
   if (/^https?:\/\//i.test(href)) return invoke("link", { url: href })
+  if (href === "resume:" && pages[i].resume) return reopen(pages[i].resume!)
   if (!href || /^(?:[a-z][\w+.-]*:|\/\/)|\\|[\x00-\x1f]/i.test(href)) throw Error("Unsupported link")
   const url = new URL(href, "https://snapshot.invalid/" + (source ?? ""))
   if (url.origin !== "https://snapshot.invalid") throw Error("Invalid file path")
@@ -893,12 +897,40 @@ async function resume(id: string) {
     workingState(history.busy)
     asked.render(history.question, pages.length > 0)
     schedule()
+    return true
   } catch (e) {
     status(`Could not open conversation: ${e}`)
     retry.hidden = false
     retry.onclick = () => switchTo(id)
     return false
   }
+}
+
+// Without any content of its own, a conversation has served its purpose once it opened another.
+async function reopen(ids: string[]) {
+  const source = current
+  const { busy, question } = sessions.get(source)!
+  const spent = !busy && !question && !ids.includes(source) && pages.every(p => p.blank)
+  lock(true)
+  try {
+    for (const id of ids) remember(id)
+    let opened: Awaited<ReturnType<typeof resume>> = "deleted"
+    while (ids.length && opened === "deleted") {
+      opened = await resume(ids[0])
+      if (opened === "deleted") ids = ids.slice(1)
+    }
+    if (opened === true) {
+      if (spent && !elsewhere.has(source)) removeSession(source)
+    } else {
+      blocked = { reason: document.querySelector("footer")!.textContent, ids }
+      offerBlocked()
+    }
+  } finally { lock(false) }
+}
+
+function offerBlocked() {
+  retry.hidden = !blocked?.ids.length
+  if (blocked) retry.onclick = () => reopen(blocked!.ids)
 }
 
 async function switchTo(id: string) {
@@ -947,22 +979,22 @@ async function updates() {
       return
     }
     deferred = undefined
-    retry.hidden = true
+    if (update.busy || update.pages.length) blocked = undefined
+    offerBlocked()
     remember(current, update)
     if (update.pages.length) {
       pages.push(...update.pages)
       void show(pages.length - 1)
     }
     if (update.resume.length) {
-      for (const id of update.resume) remember(id)
-      await switchTo(update.resume[0])
+      await reopen(update.resume)
       return
     }
     if (update.busy || update.pages.length || update.errors.length || Date.now() - sentAt > 5000) pendingSend = false
     upload.render(update.upload)
     workingState(update.busy || pendingSend)
     asked.render(update.question, pages.length > 0)
-    status(update.errors.join(" · ") || (working ? pages.length || update.question ? "" : "Working…" :
+    status(update.errors.join(" · ") || blocked?.reason || (working ? pages.length || update.question ? "" : "Working…" :
       ready ? "Hold to talk" : "Tap to enable the microphone"))
     if (update.refresh) schedule()
     else if (working) schedule(3000)

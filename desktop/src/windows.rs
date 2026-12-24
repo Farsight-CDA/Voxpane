@@ -518,6 +518,35 @@ pub async fn restore(app: &AppHandle, id: &str) -> Result<()> {
     load_session(app, id, false).await
 }
 
+// The button does what the command would have done live.
+async fn resume(window: &Popup, index: usize) -> Result<()> {
+    let (app, label) = (window.app_handle(), window.label());
+    let ids = state(app)
+        .cards
+        .get(label)
+        .and_then(|c| c.pages.get(index))
+        .map(|p| p.resume.clone())
+        .context("Unknown answer")?;
+    let mut result = Ok(());
+    for id in &ids {
+        if let Err(e) = restore(app, id).await {
+            result = Err(e);
+        }
+    }
+    result?;
+    let spent = state(app).cards.get(label).is_some_and(|c| {
+        !c.busy
+            && c.outbox.is_empty()
+            && c.voice.question.is_none()
+            && c.pages.iter().all(|p| p.blank)
+            && !ids.iter().any(|id| c.session.as_ref() == Some(id))
+    });
+    if spent && !hide_running(app, label) {
+        window.destroy()?;
+    }
+    Ok(())
+}
+
 async fn load_session(app: &AppHandle, id: &str, startup: bool) -> Result<()> {
     let existing = state(app).session_label(id);
     if let Some(w) = existing.and_then(|k| get(app, &k)) {
@@ -535,6 +564,7 @@ async fn load_session(app: &AppHandle, id: &str, startup: bool) -> Result<()> {
     }
     let Some((title, model, pages, voice)) = connected(app)?.history(id).await? else {
         state(app).connection.sessions.set_open(id, false);
+        ensure!(startup, "This conversation was deleted");
         return Ok(());
     };
     if startup && !state(app).connection.sessions.ids.iter().any(|s| s == id) {
@@ -870,6 +900,8 @@ async fn run(window: &Popup, op: &str, value: Value) -> Result<Value> {
         layout(window, &value)?;
     } else if op == "download" {
         download(window, &value).await?;
+    } else if op == "resume" {
+        resume(window, value.as_u64().context("Missing index")? as usize).await?;
     } else if op == "stop" {
         if let Some(c) = state(app).cards.get_mut(label) {
             if c.started.is_some() && c.stop.as_ref().is_some_and(|tx| tx.try_send(()).is_ok()) {

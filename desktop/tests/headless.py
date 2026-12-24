@@ -72,6 +72,10 @@ class API(BaseHTTPRequestHandler):
             self.reply(data={"title": "Yesterday", "projectID": "scratch-test",
                              "metadata": {"voxpane": {"voiceSessionID": "ses_previous"}},
                              "model": {"providerID": "test", "id": "audio"}})
+        elif path == "/api/session/ses_helper":
+            self.reply(data={"title": "Voxpane voice question", "projectID": "scratch-test",
+                             "metadata": {"voxpane": {"voiceSessionID": "ses_helper"}},
+                             "model": {"providerID": "test", "id": "audio"}})
         elif path == f"/api/session/{session}":
             calls.append("restore_session")
             if fail_restore.is_set():
@@ -158,6 +162,9 @@ class API(BaseHTTPRequestHandler):
             if request["id"] == "ses_previous":
                 items = ["<view><div style='height:80px;background:#ae4099'>Yesterday</div></view>"]
                 busy = False
+            elif request["id"] == "ses_helper":
+                items = ['<resume sessionId="ses_previous"/>']
+                busy = False
             else:
                 items = turns[:1] + turns[2:]
                 busy = len(turns) == 2 or not background_done.is_set()
@@ -169,7 +176,7 @@ class API(BaseHTTPRequestHandler):
                     items.insert(1, "<view title='Demo'><a href='sub/detail.html'><div style='height:80px;background:#1278ab'>Background</div></a>"
                                     "<a download href='missing.json'><div style='height:40px;background:#aa8855'>Download</div></a></view>")
             answers = [dict(id=f"msg_a{i}", text=text, model=model, seconds=1, legacy=request["id"] == "ses_previous")
-                       for i, text in enumerate(items) if i >= int(request["after"] or 0)]
+                       for i, text in enumerate(items) if i >= int(request.get("after") or 0)]
             self.reply(output={"sessions": [dict(id=request["id"], title="Demo", model=model,
                 lastAnswerId=f"msg_a{len(items)-1}" if items else "",
                 after=str(len(items)), busy=busy or bool(pending), answers=answers, owners=[],
@@ -272,7 +279,7 @@ try:
     run("pactl", "load-module", "module-remap-source", "master=test.monitor", "source_name=mic")
     run("pactl", "set-default-source", "mic")
     tone = b"".join(struct.pack("<h", int(3000 * math.sin(i * math.pi / 20))) for i in range(40))
-    (home / "input.raw").write_bytes(tone * 40000)
+    (home / "input.raw").write_bytes(tone * 80000)
     children.append(subprocess.Popen(["pacat", "--device=test", "--latency-msec=50", "--channels=1", "--rate=16000", str(home / "input.raw")]))
     run("xset", "r", "off")
     assert launch(1).wait(timeout=20) == 0
@@ -535,6 +542,21 @@ try:
     assert calls.count("restore_session") == restores + 2
     assert calls.count("prompt") == 5
     color_region(screenshot("cold-start"), (33,133,239))
+    # A command missed by a closed app becomes a button. Its conversation closes once the other one is open.
+    os.killpg(cold.pid, signal.SIGTERM)
+    time.sleep(.8)
+    lists[0].write_text(json.dumps(["ses_helper", session]))
+    launchers.append(subprocess.Popen([install / "current/voxpane"], start_new_session=True))
+    time.sleep(3)
+    # Demo offers its last command too. The button of the newer window is further up.
+    image = screenshot("missed-command")
+    color_region(image, (162,244,253))
+    first = list(image.get_flattened_data()).index((162,244,253))
+    run("xdotool", "mousemove", str(first % image.width + 20), str(first // image.width + 6), "click", "1")
+    time.sleep(2)
+    activate(*color_region(screenshot("command-opened"), (174,64,153)))
+    assert json.loads(lists[0].read_text()) == ["ses_previous", session]
+    keys("Escape")
     # A recording that could not be sent stays in the window until it was sent.
     window = activate(*color_region(screenshot("before-failure"), (33,133,239)))
     fail_prompt.set()

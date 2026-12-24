@@ -21,6 +21,10 @@ export interface Page {
   html: string
   title?: string | null
   source?: string
+  // Conversations that the button on this page opens.
+  resume?: string[]
+  // The conversation has only opened others.
+  blank?: boolean
 }
 
 interface Snapshot {
@@ -103,6 +107,7 @@ type Actions = {
   layout: [size: Insets & { index: number; height: number; page: boolean }]
   download: [asset: Asset]
   link: [url: string]
+  resume: [index: number]
   resize: [direction: string]
   model: [selection: string]
   listeningModel: [selection: string]

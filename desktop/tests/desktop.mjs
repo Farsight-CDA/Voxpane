@@ -89,6 +89,10 @@ try {
   await page.evaluate(() => window.dispatchEvent(new Event("blur")))
   assert.ok(!await dialog.isVisible())
 
+  // Only the button that the app added to a page opens other conversations.
+  await page.evaluate(() => contentEvent(displayed.revision, { type: "follow", href: "resume:", download: false }))
+  assert.deepEqual(await page.evaluate(() => window.calls.at(-1)), { op: "resume", value: 0 })
+
   const question = page.locator("#question")
   const shown = question.locator(".question-field:not(.away)")
   const shot = async name => { if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/desktop-${name}.png` }) }
