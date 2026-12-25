@@ -35,11 +35,12 @@ function isVoice(session: Awaited<ReturnType<Plugin.Context["session"]["get"]>>)
     && typeof metadata === "object" && metadata !== null && "voiceSessionID" in metadata && metadata.voiceSessionID === session.id
 }
 
-function attachments(value: unknown) {
+function attachments(value: unknown, regions: unknown) {
   if (!Array.isArray(value) || !value.length) return ""
   if (!value.every(path => typeof path === "string" && path.startsWith("attachments/") && validPath(path)))
     throw Error("Invalid attachment path")
-  return "\nAttachments:\n" + value.map(path => `- ${path}`).join("\n")
+  return "\nAttachments:\n" + value.map(path => Array.isArray(regions) && regions.includes(path)
+    ? `- ${path} (User-selected region of your response)` : `- ${path}`).join("\n")
 }
 
 // Several recordings can answer different parts of one question.
@@ -61,10 +62,12 @@ export async function sendVoice(ctx: Plugin.Context, signal: AbortSignal, input:
   const messageId = input.id ?? `msg_${crypto.randomUUID()}`
   return receive({ sessionId, messageId }, workspace, files, async attachments => {
     const paths = attachments.map(file => file.path)
+    const regions = paths.filter((_, i) => files[i]?.region === true)
     const queued = await ctx.session.prompt({
       sessionID: sessionId, id: messageId, text: marker, delivery: "steer",
       metadata: {
         ...(paths.length && { voxpanePaths: paths }),
+        ...(regions.length && { voxpaneRegions: regions }),
         ...(listener && { voxpaneListener: listener }),
         ...(questions && { voxpaneQuestions: true }),
         ...(question && { voxpaneQuestion: question }),
@@ -177,7 +180,8 @@ export async function registerVoice(ctx: Plugin.Context) {
       // Recordings from older plugin versions have no ID and cannot be retrieved.
       const text = typeof input !== "string" ? `${marker} Earlier recording unavailable.`
         : message === current ? voiceNotice(input) : `${marker} Earlier voice input ${input}.`
-      event.messages[index] = { ...message, content: [{ type: "text", text: text + answered(message.metadata.voxpaneQuestion) + attachments(message.metadata.voxpanePaths) }] }
+      const { voxpaneQuestion, voxpanePaths, voxpaneRegions } = message.metadata
+      event.messages[index] = { ...message, content: [{ type: "text", text: text + answered(voxpaneQuestion) + attachments(voxpanePaths, voxpaneRegions) }] }
     }
     if (!active) delete event.tools.listen
   })
@@ -202,7 +206,7 @@ export async function registerVoice(ctx: Plugin.Context) {
       selection(models, event.metadata.voxpaneListener)
       prompt.text = voiceNotice(id)
     }
-    prompt.text += answered(event.metadata.voxpaneQuestion) + attachments(event.metadata.voxpanePaths)
+    prompt.text += answered(event.metadata.voxpaneQuestion) + attachments(event.metadata.voxpanePaths, event.metadata.voxpaneRegions)
   })
 
   // With queued input OpenCode skips idle. The step hook runs before delivery,

@@ -37,7 +37,9 @@ const rpc = Rpc.define({
   methods: {
     voice_send: {
       input: { ...object({ sessionId: text, id: text, wav: text, listener: string, questions: { type: "boolean" }, question: string,
-        files: { type: "array", maxItems: 16, items: object({ name: text, data: string }) } }),
+        files: { type: "array", maxItems: 16, items: {
+          ...object({ name: text, data: string, region: { type: "boolean" } }), required: ["name", "data"],
+        } } }),
         required: ["sessionId", "wav", "listener", "files"] },
       output: object({ messageId: text, attachments: { type: "array",
         items: object({ path: text, hash: text, size: { type: "number", minimum: 0 } }) } }),

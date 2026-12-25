@@ -1,4 +1,6 @@
-export interface Upload { name: string; data: string; size: number }
+import { captureRegion } from "./region"
+
+export interface Upload { name: string; data: string; size: number; region?: boolean }
 const attachmentMiB = 64
 const maxFiles = 16
 
@@ -107,6 +109,10 @@ export function attachments(trigger: HTMLButtonElement, sources: Sources, change
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5H5v16h14V5h-4M9 3h6v4H9Z"/></svg>
       Paste
     </button>
+    <button class="region">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8V3h5M16 3h5v5M21 16v5h-5M8 21H3v-5"/><rect x="7" y="7" width="10" height="10" rx="1" stroke-dasharray="2 2"/></svg>
+      ${sources.sheetVisible ? "Capture region" : "Region"}
+    </button>
   </div>`
   document.body.append(dialog)
   const input = dialog.querySelector("input")!
@@ -171,7 +177,9 @@ export function attachments(trigger: HTMLButtonElement, sources: Sources, change
       const result = [...next, ...await Promise.all(added.map(encode))]
       if (current !== files) return
       await change?.(result)
-      if (current === files) render(result)
+      if (current !== files) return
+      render(result)
+      return true
     } catch (e) { error.textContent = String(e) }
     finally {
       buttons.forEach(button => button.disabled = false)
@@ -184,7 +192,24 @@ export function attachments(trigger: HTMLButtonElement, sources: Sources, change
   if (gallery) gallery.onclick = () => update(files, [], () => sources.gallery!(maxFiles - files.length))
   const paste = dialog.querySelector<HTMLButtonElement>(".clipboard")!
   paste.onclick = () => update(files, [], sources.clipboard)
+  const region = dialog.querySelector<HTMLButtonElement>(".region")!
+  const sourcesRow = region.parentElement!
+  let preview: (() => Promise<string>) | undefined
+  region.onclick = async () => {
+    if (!preview) return
+    error.textContent = ""
+    try {
+      if (files.length >= maxFiles) throw Error(`Select up to ${maxFiles} files.`)
+      await captureRegion(dialog, preview, crop => update(files, [], async () => {
+        let i = 1
+        while (files.some(file => file.name === `region-${i}.png`)) i++
+        const file = new File([await crop()], `region-${i}.png`, { type: "image/png" })
+        return { ...await encode(file), region: true }
+      }))
+    } catch (e) { error.textContent = String(e) }
+  }
   dialog.onkeydown = e => {
+    if (dialog.querySelector(".region-editor")) return
     if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "v") {
       e.preventDefault()
       if (!e.repeat) paste.click()
@@ -212,10 +237,14 @@ export function attachments(trigger: HTMLButtonElement, sources: Sources, change
   // Dismiss only via the backdrop, close button or Escape.
   dialog.oncancel = e => { if (done.disabled) e.preventDefault() }
   dialog.onclose = () => {
+    preview = undefined
     sources.sheetVisible?.(false)
     layout?.()
   }
-  function open() {
+  function open(source?: () => Promise<string>) {
+    preview = source
+    if (source) sourcesRow.append(region)
+    else region.remove()
     error.textContent = ""
     render(files)
     dialog.showModal()

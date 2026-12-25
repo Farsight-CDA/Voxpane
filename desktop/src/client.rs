@@ -24,6 +24,8 @@ use zeroize::Zeroizing;
 pub struct Upload {
     name: String,
     data: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    region: bool,
 }
 
 pub fn uploads(value: Value) -> Result<Vec<Upload>> {
@@ -1056,6 +1058,16 @@ fn is_voice(info: &Value, session: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_selected_regions_carry_the_marker() {
+        let files = json!([
+            {"name":"region-1.png","data":"YQ=="},
+            {"name":"region-2.png","data":"Yg==","region":true}
+        ]);
+        let parsed = uploads(files.clone()).unwrap();
+        assert_eq!(json!(parsed), files);
+    }
 
     #[test]
     fn progress_follows_the_network_instead_of_its_buffers() {

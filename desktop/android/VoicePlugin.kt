@@ -5,6 +5,8 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.ClipboardManager
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import androidx.core.content.FileProvider
@@ -42,6 +44,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
 import kotlin.concurrent.thread
+import kotlin.math.roundToInt
 
 private const val MAX_ATTACHMENT_BYTES = 64 * 1024 * 1024
 
@@ -53,14 +56,55 @@ class StartArgs {
 @TauriPlugin(permissions = [Permission(alias = "mic", strings = [Manifest.permission.RECORD_AUDIO])])
 class VoicePlugin(private val host: Activity) : Plugin(host) {
     private lateinit var settingsBack: OnBackPressedCallback
+    private lateinit var answerView: WebView
 
     override fun load(webView: WebView) {
+        answerView = webView
         // Pinching enlarges the answer in zoom.ts, never the whole app.
         webView.settings.setSupportZoom(false)
         settingsBack = object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 webView.evaluateJavascript("window.dispatchEvent(new Event('settings-back'))", null)
             }
+        }
+    }
+
+    // The shell hides its controls before requesting the visible iframe. Wait for
+    // that DOM change to reach the compositor, then draw only the answer bounds.
+    @Command
+    fun answerPreview(invoke: Invoke) {
+        val args = invoke.getArgs()
+        val view = answerView
+        host.runOnUiThread {
+            view.postVisualStateCallback(0, object : WebView.VisualStateCallback() {
+                override fun onComplete(requestId: Long) {
+                    try {
+                        fun edge(key: String, extent: Int) =
+                            (args.getDouble(key) * extent).roundToInt().coerceIn(0, extent)
+                        val x = edge("left", view.width)
+                        val y = edge("top", view.height)
+                        val width = edge("right", view.width) - x
+                        val height = edge("bottom", view.height) - y
+                        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                        val canvas = Canvas(bitmap)
+                        canvas.translate(-x.toFloat(), -y.toFloat())
+                        view.draw(canvas)
+                        thread {
+                            try {
+                                val png = ByteArrayOutputStream()
+                                check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, png))
+                                invoke.resolve(JSObject().put("data", Base64.encodeToString(png.toByteArray(), Base64.NO_WRAP)))
+                            } catch (_: Exception) {
+                                invoke.reject("Could not encode the answer preview.")
+                            } finally {
+                                bitmap.recycle()
+                            }
+                        }
+                    } catch (_: Exception) {
+                        invoke.reject("Could not capture the answer.")
+                    }
+                }
+            })
         }
     }
 

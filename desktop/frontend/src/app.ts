@@ -319,7 +319,8 @@ function uncover() {
 attach.onclick = async () => {
   if (opening || sheet.dialog.open) return
   if (displayed && !covering && !await still()) return
-  sheet.open()
+  const preview = document.querySelector<HTMLImageElement>("#answer-preview")
+  sheet.open(preview && !covering ? async () => preview.src : undefined)
 }
 sheet.dialog.addEventListener("close", uncover)
 window.addEventListener("attachments-sent", () => sheet.clear())

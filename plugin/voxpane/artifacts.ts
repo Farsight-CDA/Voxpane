@@ -218,7 +218,7 @@ export function createSnapshot(snapshot: Snapshot, workspace: string) {
   return writeSession(snapshot.sessionId, () => publish(snapshot, workspace))
 }
 
-export interface Upload { name: string; data: string }
+export interface Upload { name: string; data: string; region?: boolean }
 
 function decode(data: string, limit: number) {
   if (data.length > 4 * Math.ceil(limit / 3)) throw Error("Upload too large")

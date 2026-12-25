@@ -59,6 +59,16 @@ try {
           return { files: window.picked ?? [] }
         }
         if (op === "clipboard") return { name: "clipboard.png", data: "YWJj", size: 3 }
+        if (op === "answerPreview") {
+          const visible = selector => getComputedStyle(document.querySelector(selector)).visibility !== "hidden"
+          if (visible("#talk") || visible("#position") || visible("#attachments") ||
+              getComputedStyle(document.querySelector("main")).filter !== "none") throw Error("Obscured preview")
+          window.captureBounds = input
+          const canvas = document.createElement("canvas")
+          canvas.width = 824
+          canvas.height = 1600
+          return { data: canvas.toDataURL().split(",")[1] }
+        }
         if (op === "settingsVisible") window.settingsBackEnabled = input.visible
         if (op === "profiles") return { profiles: window.profiles }
         if (op === "protect") {
@@ -419,6 +429,24 @@ try {
   assert.ok(onScreen(counter))
   assert.ok(onScreen(await page.locator("iframe").boundingBox()))
   const cdp = await page.context().newCDPSession(page)
+  const region = sheet.locator(".region")
+  await page.tap("#attach")
+  await region.tap()
+  await sheet.locator(".region-tools").waitFor()
+  await page.evaluate(() => window.dispatchEvent(new Event("settings-back")))
+  await sheet.waitFor({ state: "hidden" })
+  assert.equal(await page.textContent(".attachment-count"), "")
+  const capture = async () => {
+    await page.tap("#attach")
+    await region.tap()
+    await sheet.locator(".region-stage img").waitFor()
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: 65, y: 200 }] })
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: 300, y: 450 }] })
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] })
+    if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/android-region.png` })
+    await sheet.getByText("Attach", { exact: true }).tap()
+    await sheet.waitFor({ state: "hidden" })
+  }
   async function swipe(from, to, y = 300) {
     for (const [type, x] of [["touchStart", from], ["touchMove", to], ["touchEnd", null]]) {
       await cdp.send("Input.dispatchTouchEvent", { type, touchPoints: x ? [{ x, y }] : [] })
@@ -465,6 +493,18 @@ try {
   assert.ok(enlarged.scale > 1.5 && enlarged.x > 0, JSON.stringify(enlarged))
   assert.equal(enlarged.app, 1)
   assert.deepEqual(await page.locator("#talk").boundingBox(), button)
+  await capture()
+  assert.deepEqual(await zoomed(), enlarged)
+  const bounds = await frame.boundingBox()
+  assert.deepEqual(await page.evaluate(() => window.captureBounds),
+    { top: bounds.y / 915, bottom: (bounds.y + bounds.height) / 915, left: 0, right: 1 })
+  await capture()
+  assert.equal(await page.textContent(".attachment-count"), "2")
+  await page.tap("#attach")
+  for (const name of ["region-1.png", "region-2.png"]) {
+    await sheet.getByRole("button", { name: `Remove ${name}` }).tap()
+  }
+  await sheet.locator(".attachment-heading .dismiss").tap()
   // A swipe only moves the enlarged answer, even at its edge.
   const drag = async (from, to) => {
     const touch = (type, x) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: x ? [{ x, y: 300 }] : [] })

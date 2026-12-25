@@ -24,7 +24,13 @@ try {
         if (op === "answerPreview") {
           window.dispatchEvent(new Event("blur"))
           if (window.noPreview) return null
-          return document.createElement("canvas").toDataURL().split(",")[1]
+          const image = document.createElement("canvas")
+          image.width = 1040
+          image.height = 400
+          const ctx = image.getContext("2d")
+          ctx.fillStyle = "#21a084"
+          ctx.fillRect(240, 100, 320, 180)
+          return image.toDataURL().split(",")[1]
         }
         if (op === "retryUpload") window.pendingUpload = { ...window.pendingUpload, progress: 0, error: null }
         if (op === "layout") window.layout = value
@@ -77,7 +83,7 @@ try {
   const rect = await dialog.boundingBox()
   assert.ok(rect.y >= 0 && rect.y + rect.height <= page.viewportSize().height)
   assert.equal(await dialog.locator(".camera").count(), 0)
-  assert.deepEqual(await dialog.locator(".sources button").allInnerTexts(), ["Files", "Paste"])
+  assert.deepEqual(await dialog.locator(".sources button").allInnerTexts(), ["Files", "Paste", "Region"])
   assert.equal(await dialog.locator("progress").isVisible(), false)
   await page.keyboard.press("Control+v")
   await page.getByText("clipboard.txt").waitFor()
@@ -99,10 +105,55 @@ try {
   assert.ok(!await dialog.isVisible())
   await page.locator("#answer-preview").waitFor({ state: "detached" })
   assert.equal(await page.locator("#attach span").textContent(), "1")
+  const select = async () => {
+    await page.click("#attach")
+    await dialog.locator(".region").click()
+    await dialog.locator(".region-tools").waitFor()
+    assert.ok(await dialog.getByText("Attach", { exact: true }).isDisabled())
+  }
+  await select()
+  await page.keyboard.press("Escape")
+  await dialog.waitFor({ state: "hidden" })
+  assert.equal(await page.locator("#attach span").textContent(), "1")
+  await select()
+  const stage = await dialog.locator(".region-stage").boundingBox()
+  assert.equal(stage.width, 520)
+  const drag = async (x, y, endX, endY) => {
+    await page.mouse.move(stage.x + x, stage.y + y)
+    await page.mouse.down()
+    await page.mouse.move(stage.x + endX, stage.y + endY, { steps: 4 })
+    await page.mouse.up()
+  }
+  await drag(240, 120, 100, 30)
+  await drag(150, 70, 170, 90)
+  await drag(260, 140, 280, 140)
+  await dialog.getByText("320 × 180").waitFor()
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/desktop-region.png` })
+  await dialog.getByText("Attach", { exact: true }).click()
+  await dialog.waitFor({ state: "hidden" })
+  assert.equal(await page.locator("#attach span").textContent(), "2")
+  const [ordinary, crop] = await page.evaluate(() => calls.at(-1).value)
+  assert.equal(ordinary.name, "demo.txt")
+  assert.equal(crop.name, "region-1.png")
+  assert.equal(crop.region, true)
+  assert.equal(crop.size, Buffer.from(crop.data, "base64").length)
+  assert.deepEqual(await page.evaluate(async data => {
+    const png = new Image()
+    png.src = `data:image/png;base64,${data}`
+    await png.decode()
+    const canvas = document.createElement("canvas")
+    canvas.width = png.width
+    canvas.height = png.height
+    const ctx = canvas.getContext("2d")
+    ctx.drawImage(png, 0, 0)
+    const pixel = (x, y) => [...ctx.getImageData(x, y, 1, 1).data]
+    return [png.width, png.height, pixel(0, 0), pixel(319, 179)]
+  }, crop.data), [320, 180, [33, 160, 132, 255], [33, 160, 132, 255]])
   await page.evaluate(() => { window.noPreview = true })
   await page.click("#attach")
   await dialog.waitFor()
   assert.equal(await page.locator("#answer-preview").count(), 0)
+  assert.equal(await dialog.locator(".region").count(), 0)
   await page.evaluate(() => window.dispatchEvent(new Event("blur")))
   assert.ok(await dialog.isVisible())
   await page.keyboard.press("Escape")

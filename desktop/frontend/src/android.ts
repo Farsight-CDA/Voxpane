@@ -25,7 +25,23 @@ const sheet = attachments(attach, {
   clipboard: () => invoke("clipboard"),
   sheetVisible: registerBack,
 })
-attach.onclick = () => sheet.open()
+attach.onclick = () => sheet.open(frame.hidden || asked.covers ? undefined : captureAnswer)
+
+async function captureAnswer() {
+  const version = generation
+  // Let the sheet, its backdrop and the floating microphone disappear first.
+  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+  const bounds = frame.getBoundingClientRect()
+  if (!sheet.dialog.open || frame.hidden || asked.covers || !bounds.height) throw Error("No answer to capture.")
+  const { data } = await invoke<{ data: string }>("answerPreview", {
+    top: bounds.top / innerHeight, bottom: bounds.bottom / innerHeight,
+    left: bounds.left / innerWidth, right: bounds.right / innerWidth,
+  })
+  const now = frame.getBoundingClientRect()
+  if (version !== generation || asked.covers || bounds.width !== now.width || bounds.height !== now.height || bounds.top !== now.top)
+    throw Error("Answer changed. Try again.")
+  return `data:image/png;base64,${data}`
+}
 const retry = button("retry")
 const status = (text: string) => {
   document.querySelector("footer")!.textContent = text

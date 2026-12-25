@@ -326,6 +326,34 @@ test("voice_send delivers audio alone without staging attachments or archiving t
   } finally { rpc.dispose(); session.dispose() }
 })
 
+test("region labels follow the final attachment paths in native and listening prompts", async () => {
+  const workspace = await scratch()
+  const sessionId = "ses_regions"
+  let event
+  const { handlers, hooks, dispose } = await location({}, {
+    get: async () => ({ ...voiceInfo(sessionId), location: workspace }),
+    prompt: async ({ sessionID, id, files, text, metadata }) => {
+      event = { sessionID, messageID: id, prompt: { files, text }, metadata }
+      await hooks.prompt(event)
+      return { id }
+    },
+  }, { list: async () => ({ data: [audio] }) }, workspace.directory)
+  try {
+    const file = { name: "region-1.png", data: "YQ==" }
+    const region = { ...file, region: true }
+    await handlers.voice_send({ sessionId, listener: "", wav: "YQ==", files: [file, region, region] }, context)
+    const paths = "\nAttachments:\n- attachments/region-1.png" +
+      "\n- attachments/region-1-2.png (User-selected region of your response)" +
+      "\n- attachments/region-1-3.png (User-selected region of your response)"
+    expect(event.prompt.text).toBe("[Voxpane]" + paths)
+    const replay = { sessionID: sessionId, tools: {}, messages: [
+      { role: "user", metadata: { ...event.metadata, voxpaneListener: "test/fast" } },
+    ] }
+    await hooks.context(replay)
+    expect(replay.messages[0].content[0].text.endsWith(paths)).toBe(true)
+  } finally { dispose() }
+})
+
 test("input originals precede delivery, survive edits and never replace the workspace cache", async () => {
   const workspace = await scratch()
   const sessionId = "ses_upload"

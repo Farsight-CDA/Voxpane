@@ -744,7 +744,13 @@ async fn voice(
     }
     if matches!(
         op.as_str(),
-        "settingsVisible" | "saveDock" | "haptic" | "camera" | "gallery" | "clipboard"
+        "settingsVisible"
+            | "saveDock"
+            | "haptic"
+            | "camera"
+            | "gallery"
+            | "clipboard"
+            | "answerPreview"
     ) {
         return native
             .run_mobile_plugin_async::<Value>(op, input)

@@ -116,7 +116,14 @@ class API(BaseHTTPRequestHandler):
             assert self.path == "/api/rpc/voxpane/voice_send"
             data = data["input"]
             assert data["sessionId"] == session and data["questions"] is True
-            assert data["files"] == []
+            if len(turns) == 1 and not data.get("question"):
+                region, = data["files"]
+                assert region["name"] == "region-1.png" and region["region"] is True
+                with Image.open(io.BytesIO(base64.b64decode(region["data"], validate=True))) as image:
+                    assert image.format == "PNG" and image.size == (100, 20)
+                    assert image.convert("RGB").getcolors() == [(2000, (23, 184, 144))]
+            else:
+                assert data["files"] == []
             wav = base64.b64decode(data["wav"], validate=True)
             with wave.open(io.BytesIO(wav)) as audio:
                 assert (audio.getframerate(), audio.getnchannels(), audio.getsampwidth()) == (16000, 1, 2)
@@ -450,6 +457,19 @@ try:
     run("xdotool", "click", "1")
     time.sleep(.5)
     color_region(screenshot("attachments-closed"), (23,184,144))
+    # Crop the solid part of the native preview and send it with the next recording.
+    activate(int(mic[0]) - 39, int(mic[1]))
+    geo = geometry(window)
+    left, top, width, height = (int(geo[k]) for k in ("X", "Y", "WIDTH", "HEIGHT"))
+    activate(left + width // 2 + 115, top + height // 2 + 22)
+    _, stripe = color_region(screenshot("region"), (23,184,144))
+    middle = left + width // 2
+    run("xdotool", "mousemove", str(middle - 50), str(stripe - 10), "mousedown", "1",
+        "mousemove", str(middle + 50), str(stripe + 10), "mouseup", "1")
+    time.sleep(.3)
+    screenshot("region-selected")
+    activate(left + width - 42, top + height - 24)
+    color_region(screenshot("region-attached"), (23,184,144))
     # Both the hotkey and the microphone show the normal follow-up indicator.
     run("xdotool", "mousemove", *mic, "mousedown", "1")
     time.sleep(1)
@@ -462,6 +482,9 @@ try:
     time.sleep(2)
     assert not subprocess.run(indicator, capture_output=True).stdout
     assert calls.count("voice_send")==2 and "artifact_manifest" not in calls, calls
+    # A manual override should not survive restoration into a new window.
+    toggle_pin(window)
+    assert not pinned(window)
     update = launch(2)
     time.sleep(1)
     assert update.poll() is None and version()=="1", "Update interrupted a busy session"
@@ -476,7 +499,7 @@ try:
     image = screenshot("followup")
     x,y=color_region(image,(33,133,239))
     window=activate(x,y)
-    assert not pinned(window), "Restoration should use the default pin setting"
+    assert pinned(window), "Restoration should pin a finished answer by default"
     time.sleep(.6)
     x,y=color_region(screenshot("detail"), (255,113,52))
     activate(x,y)

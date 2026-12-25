@@ -26,7 +26,7 @@ header #talk.live { background: #ff8585 }
   width: 35px; height: 4px; background: #637084; border-radius: 8px;
 }
 #attachments::backdrop { background: #10162247 }
-body:has(> #attachments[open]) > :is(header, #status, footer, main, #question, #answer-preview) {
+body:has(> #attachments[open]:not(.capturing)) > :is(header, #status, footer, main, #question, #answer-preview) {
   filter: blur(2px) grayscale(40%);
 }
 #answer-preview { position: fixed; left: 4px; width: calc(100% - 8px); pointer-events: none }
@@ -59,11 +59,12 @@ body:has(> #attachments[open]) > :is(header, #status, footer, main, #question, #
 #attachments .dismiss:hover { background: #ffffff10; color: white }
 #attachments li .dismiss:hover { color: #ffb1b1 }
 #attachments .sources { display: grid; flex: none; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 9px }
-#attachments .sources:has(> :last-child:is(:nth-child(2), :nth-child(4))) { grid-template-columns: repeat(2,minmax(0,1fr)) }
+#attachments.sheet .sources, #attachments .sources:has(> :last-child:nth-child(2)) { grid-template-columns: repeat(2,minmax(0,1fr)) }
 #attachments .sources button { flex-direction: column; gap: 8px; min-height: 79px; background: #2c3442;
   color: inherit; border: 1px solid #ffffff08; border-radius: 15px; font-size: 13px; font-weight: 500 }
 #attachments .sources svg { width: 24px; height: 24px; color: #a4eff0 }
 #attachments.sheet .sources button { min-height: 87px }
+#attachments.sheet .sources .region { grid-column: 1/-1; flex-direction: row; min-height: 58px }
 #attachments.sheet .sources svg { width: 26px; height: 26px }
 #attachments .sources button:is(:hover, :active) { background: #384757 }
 #attachments button:disabled { opacity: .6 }
@@ -81,3 +82,33 @@ body:has(> #attachments[open]) > :is(header, #status, footer, main, #question, #
   @keyframes attachment-in { from { opacity: 0; transform: scale(.96) } }
   @keyframes sheet-in { from { transform: translateY(100%) } }
 }
+
+/* Android draws the WebView itself. Keep the iframe at its original size. */
+#attachments.capturing, body:has(#attachments.capturing) :is(#overlay, #position, footer, #retry, .hold-target) {
+  visibility: hidden;
+}
+#attachments.capturing::backdrop { background: transparent }
+#attachments.selecting {
+  width: 100%; max-width: none; height: 100dvh; max-height: none; margin: 0;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  overflow: hidden; border: 0; border-radius: 0; background: #101218; animation: none;
+}
+#attachments.sheet.selecting { padding-top: max(32px, env(safe-area-inset-top)) }
+#attachments.selecting > :not(.region-editor) { display: none }
+.region-editor { display: flex; flex-direction: column; height: 100%; user-select: none; -webkit-user-select: none }
+.region-area { flex: 1; min-height: 0; display: grid; place-items: center; overflow: hidden; container-type: size }
+.region-stage { position: relative; touch-action: none; cursor: crosshair; -webkit-touch-callout: none }
+.region-stage img { display: block; max-width: 100cqw; max-height: 100cqh; pointer-events: none }
+.region-box { position: absolute; box-shadow: 0 0 0 200vmax #060b15a8, inset 0 0 0 2px #a4eff0; cursor: move }
+.region-box i { position: absolute; width: 24px; height: 24px; transform: translate(-50%, -50%);
+  background: radial-gradient(circle, #a4eff0 4px, #17363b 5px, transparent 6px); cursor: nwse-resize }
+.region-box :is([data-corner=ne], [data-corner=sw]) { cursor: nesw-resize }
+.region-box [data-corner^=s] { top: 100% }
+.region-box [data-corner$=e] { left: 100% }
+@media (pointer: coarse) {
+  .region-box i { width: 42px; height: 42px; background: radial-gradient(circle, #a4eff0 6px, #17363b 7px, transparent 8px) }
+}
+.region-tools { display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  padding: 8px; background: #202632; font-size: 13px; font-variant-numeric: tabular-nums }
+#attachments .region-tools button { padding: 8px 14px; background: #354251 }
+#attachments .region-tools button:last-child { background: #a4eff0; color: #07252d }

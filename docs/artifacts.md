@@ -25,6 +25,16 @@ in proxy request limits.
 Attachments count toward the workspace limit; the recording stays outside the
 workspace.
 
+With an answer visible, open **Attachments → Region** (**Capture region** on
+Android). Drag on the frozen preview to select an area, move it or adjust its
+corners, then choose **Attach**. Only the cropped PNG joins the next recording.
+Cancel, Escape or Android Back leaves the attachments unchanged.
+
+Update the plugin before sending regions. A selected crop has `region: true`
+in its `voice_send` file entry. The plugin appends `(User-selected region of
+your response)` to the final attachment path in the prompt. Ordinary files
+omit the flag, even when named `region-1.png`.
+
 OpenCode stores the recording with the message; it is not part of the archive.
 Enable `experimental.media_blob` in the OpenCode configuration to keep
 recordings as files under `opencode/blobs/` instead of inside the database.
