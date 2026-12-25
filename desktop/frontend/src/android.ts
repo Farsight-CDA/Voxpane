@@ -1,3 +1,4 @@
+import { scrollToHash } from "./anchor"
 import { answerDocument } from "./answer"
 import { attachments, type Upload as Attachment } from "./attachments"
 import { questions, type Draft, type Question } from "./question"
@@ -916,12 +917,7 @@ async function show(i: number, page = pages[i], history: Visit[] = [], y = 0, ha
     if (!doc || version !== generation) return
     zoom = zoomable(doc)
     swipe(doc, version)
-    const scrollToHash = (fragment: string) => {
-      let id = fragment.slice(1)
-      try { id = decodeURIComponent(id) } catch { /* literal percent sign */ }
-      doc.getElementById(id)?.scrollIntoView()
-    }
-    if (hash) scrollToHash(hash)
+    if (hash) scrollToHash(doc, hash)
     else if (y) frame.contentWindow?.scrollTo(0, y)
     for (const link of doc.querySelectorAll("a,area")) {
       const href = (link.getAttribute("href") ?? link.getAttribute("xlink:href"))?.trim()
@@ -933,7 +929,7 @@ async function show(i: number, page = pages[i], history: Visit[] = [], y = 0, ha
       const activate = (event: Event) => {
         event.preventDefault()
         if (!event.isTrusted || version !== generation) return
-        if (href.startsWith("#")) scrollToHash(href)
+        if (href.startsWith("#")) scrollToHash(doc, href)
         else void withNavigationLock(() => follow(href, page.source ?? null, i, link.hasAttribute("download")))
       }
       link.addEventListener("click", activate)

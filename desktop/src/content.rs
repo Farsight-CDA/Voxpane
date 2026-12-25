@@ -255,7 +255,7 @@ pub fn display(window: &Window, value: &Value) -> Result<()> {
 pub fn event(view: &Webview, op: &str, value: Value) -> Result<Value> {
     ensure!(op == "content", "Shell only");
     let window = view.window();
-    let (revision, y, hash) = {
+    let (revision, position) = {
         let s = state(view.app_handle());
         let doc = s
             .cards
@@ -263,15 +263,13 @@ pub fn event(view: &Webview, op: &str, value: Value) -> Result<Value> {
             .and_then(|c| c.content.document.as_ref())
             .context("Closed")?;
         ensure!(value["path"] == doc.url.path(), "Stale page");
-        (doc.revision, doc.y, doc.hash.clone())
+        let position =
+            (value["type"] == "ready").then(|| serde_json::json!({"y": doc.y, "hash": doc.hash}));
+        (doc.revision, position)
     };
     window
         .get_webview(window.label())
         .context("Closed")?
         .eval(format!("window.contentEvent({revision},{value})"))?;
-    if value["type"] == "ready" {
-        let anchor = serde_json::to_string(hash.trim_start_matches('#'))?;
-        view.eval(format!("requestAnimationFrame(()=>{{scrollTo(0,{y}); if ({anchor}) document.getElementById({anchor})?.scrollIntoView()}})"))?;
-    }
-    Ok(Value::Null)
+    Ok(position.unwrap_or(Value::Null))
 }

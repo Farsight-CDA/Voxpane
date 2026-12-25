@@ -126,7 +126,7 @@ try {
         if (op === "page") {
           if (input.index !== 0) throw Error("Wrong snapshot")
           if (input.path === "sub/details.html") return `<div style="height:1200px"></div>
-            <a id="more" href="../stats.html">Statistics</a><img src="detail.svg">`
+            <a id="Größe" href="../stats.html">Statistics</a><img src="detail.svg">`
           if (input.path === "stats.html") return `<a href="stats.html" download>Save HTML</a>`
           throw Error("Missing page")
         }
@@ -385,7 +385,7 @@ try {
     window.responses.push(
       { error: "Offline", retry: true, delay: 200 },
       { session: "ses_a", busy: false, title: "Voice dashboard", lastAnswerId: "msg_old", owners: [], pages: [{
-        title: "First view", html: '<b>First answer</b><img src="inline.svg"><a href="sub/details.html#more">Details</a>',
+        title: "First view", html: '<b>First answer</b><img src="inline.svg"><a href="sub/details.html#Gr%C3%B6%C3%9Fe">Details</a>',
       }, {
         title: "Second view",
         html: `<link rel="stylesheet" href="sub/css/theme.css"><b>Background result</b>

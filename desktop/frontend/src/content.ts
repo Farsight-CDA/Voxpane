@@ -1,3 +1,4 @@
+import { scrollToHash } from "./anchor"
 import { action, type ContentEvent } from "./ipc"
 
 // Host code only. The response CSP disallows scripts from the document.
@@ -49,7 +50,7 @@ document.addEventListener(
     if (!e.isTrusted) return
     const href = el.getAttribute("href") || el.getAttribute("xlink:href")
     if (!href) return
-    if (href.startsWith("#")) document.getElementById(href.slice(1))?.scrollIntoView()
+    if (href.startsWith("#")) scrollToHash(document, href)
     else send({ type: "follow", href, download: el.hasAttribute("download") })
   },
   true,
@@ -59,4 +60,10 @@ window.addEventListener("scroll", () => {
   clearTimeout(settled)
   settled = setTimeout(() => send({ type: "scroll", y: Math.max(0, Math.round(scrollY)) }), 100)
 })
-send({ type: "ready", height: measure() })
+send({ type: "ready", height: measure() }).then(position => {
+  if (!position) return
+  requestAnimationFrame(() => {
+    window.scrollTo(0, position.y)
+    if (position.hash) scrollToHash(document, position.hash)
+  })
+})

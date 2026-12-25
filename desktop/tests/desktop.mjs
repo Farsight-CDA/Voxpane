@@ -370,7 +370,25 @@ try {
   await touch("pointerup")
   await page.waitForFunction(() => window.calls.filter(c => c.op === "release").length === 3)
   assert.deepEqual(await calls("release"), ["keep", "cancel", "send"])
-  console.log("Passed: Windows mouse hold, focus changes, file selection, outside dismissal, questions and uploads")
+  // The child webview restores the initial fragment and handles local links itself.
+  const child = await browser.newPage()
+  child.setDefaultTimeout(5000)
+  await child.setContent(`<a href="#Gr%C3%B6%C3%9Fe">Jump</a> <a href="#50%">Literal</a>
+    <div style="height:1200px"></div><p id="Größe">Target</p>
+    <div style="height:1200px"></div><p id="50%">Percent</p>`)
+  await child.evaluate(() => {
+    window.__TAURI_INTERNALS__ = {
+      invoke: async (_, { value }) => value.type === "ready" ? { y: 0, hash: "#Gr%C3%B6%C3%9Fe" } : null,
+    }
+  })
+  await child.addScriptTag({ path: new URL("../ui/dist/content.js", import.meta.url).pathname })
+  await child.waitForFunction(() => window.scrollY > 0)
+  const target = await child.evaluate(() => window.scrollY)
+  await child.getByText("Literal").click()
+  assert.ok(await child.evaluate(() => window.scrollY) > target)
+  await child.getByText("Jump").click()
+  assert.equal(await child.evaluate(() => window.scrollY), target)
+  console.log("Passed: Windows mouse hold, focus changes, file selection, outside dismissal, questions, uploads and anchors")
 } finally {
   await browser.close()
 }
