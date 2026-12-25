@@ -22,6 +22,7 @@ try {
         }
         if (op === "display") { window.displayed = value; return }
         if (op === "answerPreview") {
+          window.dispatchEvent(new Event("blur"))
           if (window.noPreview) return null
           return document.createElement("canvas").toDataURL().split(",")[1]
         }
@@ -88,6 +89,8 @@ try {
   await dialog.waitFor()
   assert.equal(await page.locator("#answer-preview").count(), 0)
   await page.evaluate(() => window.dispatchEvent(new Event("blur")))
+  assert.ok(await dialog.isVisible())
+  await page.keyboard.press("Escape")
   assert.ok(!await dialog.isVisible())
 
   // Only the button that the app added to a page opens other conversations.

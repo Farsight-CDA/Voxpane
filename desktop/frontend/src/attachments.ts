@@ -190,14 +190,8 @@ export function attachments(trigger: HTMLButtonElement, sources: Sources, change
       if (!e.repeat) paste.click()
     }
   }
-  let picking = false
-  choose.onclick = () => {
-    picking = true
-    input.click()
-  }
-  input.addEventListener("cancel", () => { picking = false })
+  choose.onclick = () => input.click()
   input.onchange = () => {
-    picking = false
     void update(files, Array.from(input.files ?? []))
     input.value = ""
   }
@@ -214,17 +208,14 @@ export function attachments(trigger: HTMLButtonElement, sources: Sources, change
     if (backdrop && e.target === dialog && outside(e) && !done.disabled) dialog.close()
     backdrop = false
   }
-  // A click outside the desktop window blurs it. The OS file picker does too.
-  if (layout) window.addEventListener("blur", () => {
-    if (dialog.open && !picking && !done.disabled) dialog.close()
-  })
+  // Switching native webviews can blur the shell while the dialog opens.
+  // Dismiss only via the backdrop, close button or Escape.
   dialog.oncancel = e => { if (done.disabled) e.preventDefault() }
   dialog.onclose = () => {
     sources.sheetVisible?.(false)
     layout?.()
   }
   function open() {
-    picking = false
     error.textContent = ""
     render(files)
     dialog.showModal()
