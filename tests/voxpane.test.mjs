@@ -294,6 +294,38 @@ test("reads and downloads require a published manifest", async () => {
   await expect(download(input)).rejects.toThrow("Snapshot not found")
 })
 
+test("voice_send delivers audio alone without staging attachments or archiving the recording", async () => {
+  const workspace = await scratch()
+  const sessionId = "ses_audio"
+  const get = async () => ({ ...voiceInfo(sessionId), location: workspace })
+  const session = await location({}, { get }, { list: async () => ({ data: [audio] }) }, workspace.directory)
+  let event
+  const rpc = await location({}, { get, prompt: async ({ sessionID, id, files, text, metadata, delivery }) => {
+    expect(sessionID).toBe(sessionId)
+    expect(delivery).toBe("steer")
+    expect(files).toEqual([{ name: "question.wav", uri: "data:audio/wav;base64,YQ==" }])
+    event = { sessionID, messageID: id, prompt: { files, text }, metadata }
+    await session.hooks.prompt(event)
+    return { id }
+  } }, {}, "/root", "default")
+  try {
+    const schema = rpc.methods.voice_send.input.properties.files
+    expect(schema.minItems ?? 0).toBe(0)
+    expect(schema.maxItems).toBe(16)
+    const input = { sessionId, id: "msg_audio", listener: "", wav: "YQ==", files: [], questions: true }
+    expect(await rpc.handlers.voice_send(input, context)).toEqual({ messageId: input.id, attachments: [] })
+    expect(event.prompt.text).toBe("[Voxpane]")
+    expect(event.metadata).toMatchObject({ voxpane: true, voxpaneQuestions: true })
+    expect(event.metadata.voxpanePaths).toBeUndefined()
+    const reply = { ...input, id: "msg_reply", listener: "test/fast#low", question: "Continue?" }
+    expect(await rpc.handlers.voice_send(reply, context)).toEqual({ messageId: reply.id, attachments: [] })
+    expect(event.metadata.voxpaneListener).toBe(reply.listener)
+    expect(event.prompt.text).toBe(`[Voxpane] Listen to ${event.metadata.voxpaneInput}.\nAnswers your question: "Continue?"`)
+    expect(await readdir(workspace.directory)).toEqual([])
+    expect(await Bun.file(join(store, "snapshots", sessionId, `${input.id}.json`)).exists()).toBe(false)
+  } finally { rpc.dispose(); session.dispose() }
+})
+
 test("input originals precede delivery, survive edits and never replace the workspace cache", async () => {
   const workspace = await scratch()
   const sessionId = "ses_upload"

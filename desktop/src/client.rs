@@ -663,12 +663,10 @@ impl Client {
     // Recordings have no length limit. Give up only when nothing moves anymore.
     async fn upload(
         &self,
-        path: &str,
-        data: &impl Serialize,
+        body: Arc<[u8]>,
         progress: &(dyn Fn(f64) + Sync),
     ) -> Result<reqwest::Response> {
         const CHUNK: usize = 64 * 1024;
-        let body: Arc<[u8]> = serde_json::to_vec(data)?.into();
         let total = body.len();
         let sent = Arc::new(AtomicUsize::new(0));
         let count = sent.clone();
@@ -682,7 +680,7 @@ impl Client {
         });
         let request = self
             .http
-            .post(format!("{}{path}", self.server))
+            .post(format!("{}/api/rpc/voxpane/voice_send", self.server))
             .header(header::CONTENT_TYPE, "application/json")
             .header(header::CONTENT_LENGTH, total)
             .body(Body::wrap_stream(chunks))
@@ -708,9 +706,10 @@ impl Client {
                 }
             }
         };
-        let response = response.error_for_status()?;
-        let speed = total as f64 / start.elapsed().as_secs_f64();
-        self.speed.store(speed as usize, Ordering::Relaxed);
+        if response.status().is_success() {
+            let speed = total as f64 / start.elapsed().as_secs_f64();
+            self.speed.store(speed as usize, Ordering::Relaxed);
+        }
         Ok(response)
     }
 
@@ -728,24 +727,6 @@ impl Client {
             files,
             ..
         } = recording;
-        let wav = STANDARD.encode(wav);
-        if files.is_empty() {
-            let mut metadata = json!({"voxpaneQuestions":true});
-            if let Some(model) = listener {
-                metadata["voxpaneListener"] = json!(model);
-            }
-            if let Some(question) = question {
-                metadata["voxpaneQuestion"] = json!(question);
-            }
-            let data = json!({
-                "id":id,"text":"[Voxpane]","delivery":"steer","metadata":metadata,
-                "files":[{"name":"question.wav","uri":format!("data:audio/wav;base64,{wav}")}]
-            });
-            // The response repeats the recording. Do not download it.
-            self.upload(&format!("/api/session/{session}/prompt"), &data, progress)
-                .await?;
-            return Ok(());
-        }
         // Serialize borrowed attachments directly into the request body.
         #[derive(Serialize)]
         #[serde(rename_all = "camelCase")]
@@ -762,35 +743,53 @@ impl Client {
         let input = VoiceSend {
             session_id: session,
             id,
-            wav,
+            wav: STANDARD.encode(wav),
             listener: listener.as_deref().unwrap_or_default(),
             questions: true,
             question,
             files,
         };
-        // Older plugins cannot accept attachments. Never retry as audio-only.
-        let response = self
-            .upload("/api/rpc/voxpane/voice_send", &Request { input }, progress)
-            .await?;
+        // A newly loaded location can accept requests before its RPCs are registered.
+        // Replay the exact same message ID, even if the previous admission succeeded.
+        let body: Arc<[u8]> = serde_json::to_vec(&Request { input })?.into();
+        let mut attempt = 0;
+        let response = loop {
+            let response = self.upload(body.clone(), progress).await?;
+            let Err(error) = response.error_for_status_ref() else {
+                ensure!(response.status().is_success(), "Unexpected upload response");
+                break response;
+            };
+            if attempt >= 3 || response.status() != reqwest::StatusCode::BAD_REQUEST {
+                return Err(error.into());
+            }
+            let result = tokio::time::timeout(STALL, response.json::<Value>()).await;
+            if !matches!(result, Ok(Ok(e)) if e["type"] == "rpc.unavailable") {
+                return Err(error.into());
+            }
+            tokio::time::sleep(crate::conversation::reconnect_delay(attempt)).await;
+            attempt += 1;
+        };
+        drop(body);
+        // The recording is never cached. Only read the upload metadata for attachments.
+        let Some(cache) = self.cache.clone().filter(|_| !files.is_empty()) else {
+            return Ok(());
+        };
         let Ok(Ok(result)) = tokio::time::timeout(STALL, response.json::<Value>()).await else {
             return Ok(());
         };
-        // The recording is never cached.
-        if let Some(cache) = self.cache.clone() {
-            let files = files.clone();
-            let _ = tokio::task::spawn_blocking(move || {
-                if let Some(entries) = result["output"]["attachments"].as_array() {
-                    for (file, entry) in files.iter().zip(entries) {
-                        if let (Some(hash), Some(size)) =
-                            (entry["hash"].as_str(), entry["size"].as_u64())
-                        {
-                            let _ = cache.upload(hash, size, &file.data);
-                        }
+        let files = files.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            if let Some(entries) = result["output"]["attachments"].as_array() {
+                for (file, entry) in files.iter().zip(entries) {
+                    if let (Some(hash), Some(size)) =
+                        (entry["hash"].as_str(), entry["size"].as_u64())
+                    {
+                        let _ = cache.upload(hash, size, &file.data);
                     }
                 }
-            })
-            .await;
-        }
+            }
+        })
+        .await;
         Ok(())
     }
 

@@ -53,8 +53,9 @@ export async function sendVoice(ctx: Plugin.Context, signal: AbortSignal, input:
   const { sessionId, wav, files, listener, questions, question } = input
   const session = await ctx.session.get({ sessionID: sessionId }, { signal })
   const workspace = session.location.directory
-  if (!isVoice(session) || !isScratch(workspace) || !files.length) throw Error("Expected a Voxpane conversation with attachments.")
-  if (listener) selection((await listModels(ctx, signal, session.location)).models, listener)
+  if (!isVoice(session) || !isScratch(workspace)) throw Error("Expected a Voxpane conversation.")
+  // The prompt hook checks the listener. Validate early before writing any files.
+  if (files.length && listener) selection((await listModels(ctx, signal, session.location)).models, listener)
   // OpenCode returns the first message when a client repeats its ID, so a
   // recording is safe to send again after a lost response.
   const messageId = input.id ?? `msg_${crypto.randomUUID()}`
@@ -62,8 +63,12 @@ export async function sendVoice(ctx: Plugin.Context, signal: AbortSignal, input:
     const paths = attachments.map(file => file.path)
     const queued = await ctx.session.prompt({
       sessionID: sessionId, id: messageId, text: marker, delivery: "steer",
-      metadata: { voxpanePaths: paths, ...(listener && { voxpaneListener: listener }), ...(questions && { voxpaneQuestions: true }),
-        ...(question && { voxpaneQuestion: question }) },
+      metadata: {
+        ...(paths.length && { voxpanePaths: paths }),
+        ...(listener && { voxpaneListener: listener }),
+        ...(questions && { voxpaneQuestions: true }),
+        ...(question && { voxpaneQuestion: question }),
+      },
       files: [{ name: recordingName, uri: `data:audio/wav;base64,${wav}` }],
     }, { signal })
     return { messageId: queued.id, attachments }

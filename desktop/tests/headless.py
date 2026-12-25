@@ -112,29 +112,32 @@ class API(BaseHTTPRequestHandler):
         elif op == "create_session":
             assert data["input"]["model"] == model
             self.reply(output={"sessionId": session})
-        elif op == "prompt":
-            assert self.path == f"/api/session/{session}/prompt"
-            assert data["text"] == "[Voxpane]" and data["delivery"] == "steer"
-            wav = base64.b64decode(data["files"][0]["uri"].split(",")[1])
+        elif op == "voice_send":
+            assert self.path == "/api/rpc/voxpane/voice_send"
+            data = data["input"]
+            assert data["sessionId"] == session and data["questions"] is True
+            assert data["files"] == []
+            wav = base64.b64decode(data["wav"], validate=True)
             with wave.open(io.BytesIO(wav)) as audio:
                 assert (audio.getframerate(), audio.getnchannels(), audio.getsampwidth()) == (16000, 1, 2)
                 assert audio.getnframes() > 960
             assert data["id"].startswith("msg_")
+            output = {"messageId": data["id"], "attachments": []}
             if fail_prompt.is_set():
                 rejected.append(data["id"])
                 return self.send_error(500)
             if data["id"] in rejected:
                 resent.append(data["id"])
-                return self.reply(data={"id": data["id"]})
-            if part := data["metadata"].pop("voxpaneQuestion", None):
-                assert calls.pop() == "prompt"
+                return self.reply(output=output)
+            if part := data.get("question"):
+                assert calls.pop() == "voice_send"
                 spoken.append(part)
-                return self.reply(data={"id": "msg_spoken"})
+                return self.reply(output=output)
             n = len(turns)
             if n in (1, 2):
-                assert data["metadata"] == {"voxpaneListener": "test/audio#high", "voxpaneQuestions": True}
+                assert data["listener"] == "test/audio#high"
             else:
-                assert data["metadata"] == {"voxpaneQuestions": True}
+                assert data["listener"] == ""
             result = ('<view title="Demo" size="large"><h1>Voxpane</h1>'
                       '<div style="background:#17b890;height:70px">Audio received</div></view>'
                       if not n else '<view title="Old">Superseded</view>' if n == 1 else
@@ -142,7 +145,7 @@ class API(BaseHTTPRequestHandler):
                       '<a href="sub/detail.html"><div>Artifact loaded</div></a></view>'
                       if n == 2 else '<resume sessionId="ses_previous"/>')
             turns.append(result)
-            self.reply(data={"id": f"msg_u{n}"})
+            self.reply(output=output)
         elif op == "reply":
             assert self.path == f"/api/session/{session}/form/{pending[0]['id']}/reply"
             pending.clear()
@@ -288,7 +291,7 @@ try:
     assert "list_models" in calls and "history" not in calls, calls
     run("pactl","set-source-mute","mic","1")
     record()
-    assert "prompt" not in calls and "create_session" not in calls, calls
+    assert "voice_send" not in calls and "create_session" not in calls, calls
     assert not subprocess.run(["xdotool","search","--onlyvisible","--name","^Recording$"],capture_output=True).stdout
     run("pactl","set-source-mute","mic","0")
     run("xdotool","mousemove","700","447","click","1")
@@ -304,7 +307,7 @@ try:
     record()
     assert first_read.is_set()
     time.sleep(3)
-    assert calls.count("prompt") == 1
+    assert calls.count("voice_send") == 1
     image = screenshot("answer")
     x,y=color_region(image,(23,184,144))
     assert run("xdotool", "getwindowfocus") == before
@@ -347,7 +350,7 @@ try:
     # A recording waits for the other parts and names the question it answers.
     ask("frm_b", "q0", "q1")
     record()
-    assert not spoken and calls.count("prompt") == 1, calls
+    assert not spoken and calls.count("voice_send") == 1, calls
     press(option, "question-second")
     press(send, "question-send")
     assert spoken == ["Continue q0?"], spoken
@@ -365,7 +368,7 @@ try:
     assert events is not previous_stream, "Event stream was not reconnected"
     time.sleep(1)
     color_region(screenshot("reconnected"), (18,120,171))
-    assert calls.count("prompt") == 1
+    assert calls.count("voice_send") == 1
     for _ in range(2):
         events.put({"type":"session.idle","data":{"sessionID":session}})
     time.sleep(1)
@@ -426,7 +429,7 @@ try:
     assert not subprocess.run(indicator, capture_output=True).stdout
     run("xdotool", "keyup", "ctrl+shift+k")
     time.sleep(1)
-    assert calls.count("prompt") == 1, calls
+    assert calls.count("voice_send") == 1, calls
     _, answer_y = color_region(screenshot("canceled"), (23,184,144))
     # A single click on the paperclip opens the picker without recording.
     geo = geometry(window)
@@ -435,7 +438,7 @@ try:
     time.sleep(.5)
     assert int(geometry(window)["HEIGHT"]) >= 300
     assert not subprocess.run(indicator, capture_output=True).stdout
-    assert calls.count("prompt") == 1
+    assert calls.count("voice_send") == 1
     # The answer is a native child webview. A click alongside the centered
     # dialog must hit its backdrop and then restore that answer.
     geo = geometry(window)
@@ -458,7 +461,7 @@ try:
     run("xdotool", "mouseup", "1")
     time.sleep(2)
     assert not subprocess.run(indicator, capture_output=True).stdout
-    assert calls.count("prompt")==2 and "artifact_manifest" not in calls, calls
+    assert calls.count("voice_send")==2 and "artifact_manifest" not in calls, calls
     update = launch(2)
     time.sleep(1)
     assert update.poll() is None and version()=="1", "Update interrupted a busy session"
@@ -479,7 +482,7 @@ try:
     activate(x,y)
     time.sleep(.6)
     color_region(screenshot("return"), (33,133,239))
-    assert calls.count("create_session") == 1 and calls.count("prompt") == 3, calls
+    assert calls.count("create_session") == 1 and calls.count("voice_send") == 3, calls
     navigate(window,False)
     assert not any(msg == "msg_a1" for msg, _ in artifacts), artifacts
     activate(*color_region(screenshot("restored-background"), (170,136,85)))
@@ -524,7 +527,7 @@ try:
     assert upgrade.wait(timeout=20)==0 and version()=="3"
     time.sleep(3)
     assert not subprocess.run(["xdotool","search","--onlyvisible","--name","^Server card$"],capture_output=True).stdout
-    assert calls.count("prompt")==5, calls
+    assert calls.count("voice_send")==5, calls
     assert calls.count("restore_session") == restores + 1, calls
     assert session in json.loads(lists[0].read_text()), "503 dropped a session"
     # Explicitly closing Yesterday removes only that ID. A cold launch of the
@@ -539,7 +542,7 @@ try:
     launchers.append(cold)
     time.sleep(3)
     assert calls.count("restore_session") == restores + 2
-    assert calls.count("prompt") == 5
+    assert calls.count("voice_send") == 5
     color_region(screenshot("cold-start"), (33,133,239))
     # A command missed by a closed app becomes a button. Its conversation closes once the other one is open.
     os.killpg(cold.pid, signal.SIGTERM)

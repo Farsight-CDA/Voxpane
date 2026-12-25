@@ -427,6 +427,48 @@ mod tests {
         .unwrap();
     }
 
+    fn recording_id(socket: &TcpStream) -> Value {
+        let (path, body) = request(socket);
+        assert_eq!(path, "POST /api/rpc/voxpane/voice_send HTTP/1.1");
+        let input = &body["input"];
+        assert_eq!(input["sessionId"], "ses_a");
+        assert_eq!(input["files"], json!([]));
+        assert_eq!(input["questions"], true);
+        assert!(input["wav"].as_str().is_some_and(|s| !s.is_empty()));
+        input["id"].clone()
+    }
+
+    #[tokio::test]
+    async fn only_an_unavailable_rpc_retries_the_same_upload() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = format!("http://{}", listener.local_addr().unwrap());
+        let api = Client::authenticated(server, "test", true).unwrap();
+        let take = Recording::new(vec![1], Some("test/audio".into()), Default::default());
+        let expected = json!({"input": {
+            "sessionId": "ses_a", "id": take.id, "wav": "AQ==", "files": [],
+            "listener": "test/audio", "questions": true, "question": "Continue?"
+        }});
+        let worker = std::thread::spawn(move || {
+            for kind in [Some("rpc.unavailable"), None, Some("rpc.invalid_input")] {
+                let (socket, _) = listener.accept().unwrap();
+                let (path, body) = request(&socket);
+                assert_eq!(path, "POST /api/rpc/voxpane/voice_send HTTP/1.1");
+                assert_eq!(body, expected);
+                if let Some(kind) = kind {
+                    let error = json!({"_tag":"RpcError","type":kind});
+                    respond(socket, 400, &error.to_string());
+                } else {
+                    respond(socket, 200, "{}");
+                }
+            }
+        });
+        let send = || api.send("ses_a", &take, Some("Continue?"), &|_| {});
+        send().await.unwrap();
+        let error = send().await.unwrap_err();
+        assert_eq!(describe(&error), "OpenCode error 400");
+        worker.join().unwrap();
+    }
+
     #[test]
     fn interrupted_recordings_need_individual_decisions_behind_an_upload() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -436,9 +478,8 @@ mod tests {
             // Normal messages never query or answer a form.
             for _ in 0..3 {
                 let (socket, _) = listener.accept().unwrap();
-                let (path, body) = request(&socket);
-                assert!(path.starts_with("POST /api/session/ses_a/prompt"));
-                prompts.send((socket, body["id"].clone())).unwrap();
+                let id = recording_id(&socket);
+                prompts.send((socket, id)).unwrap();
             }
         });
         let (events, seen) = mpsc::channel();
@@ -500,9 +541,7 @@ mod tests {
         let worker = std::thread::spawn(move || {
             for status in [502, 409] {
                 let (socket, _) = listener.accept().unwrap();
-                let (path, body) = request(&socket);
-                assert!(path.starts_with("POST /api/session/ses_a/prompt"));
-                assert_eq!(body["id"], id);
+                assert_eq!(recording_id(&socket), id);
                 respond(socket, 200, "{}");
                 let (socket, _) = listener.accept().unwrap();
                 let (path, body) = request(&socket);
@@ -537,9 +576,7 @@ mod tests {
         std::thread::spawn(move || {
             for (n, socket) in listener.incoming().enumerate() {
                 let socket = socket.unwrap();
-                let (path, body) = request(&socket);
-                assert!(path.starts_with("POST /api/session/ses_a/prompt"), "{path}");
-                prompts.send(body["id"].clone()).unwrap();
+                prompts.send(recording_id(&socket)).unwrap();
                 match n {
                     // The server has the recording, but its response is lost.
                     0 => drop(socket),

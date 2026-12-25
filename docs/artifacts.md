@@ -18,9 +18,10 @@ with older answers.
 
 Each voice message accepts up to 16 attachments totaling 64 MiB, plus
 a separate recording. Recordings have no time limit in the clients. One
-minute takes about 2.6 MB on the wire, sent to `voice_send` with attachments and
-to the session's `prompt` route without. Allow for this in proxy request
-limits.
+minute takes about 2.6 MB on the wire. All recordings go to `voice_send`,
+with `files: []` for audio alone. Update the server plugin first: older
+versions reject an empty file list. Allow for both audio and attachments
+in proxy request limits.
 Attachments count toward the workspace limit; the recording stays outside the
 workspace.
 

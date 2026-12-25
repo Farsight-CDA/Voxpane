@@ -253,6 +253,8 @@ async function install(temp: string, folder: string, name: string) {
 // A repeated delivery keeps the files of the first one.
 export async function receive<T>(snapshot: Snapshot, workspace: string, uploads: Upload[],
   accept: (attachments: { path: string; hash: string; size: number }[]) => Promise<T>) {
+  // OpenCode owns the recording. Only additional files need a snapshot.
+  if (!uploads.length) return accept([])
   const dir = directory(snapshot)
   if (uploads.length > 16) throw Error("Too many attachments")
   const stage = await mkdtemp(join(workspace, "..", "voxpane-"))
