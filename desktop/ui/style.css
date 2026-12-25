@@ -174,11 +174,34 @@ body:not(.running) #time {
   padding-left: 10px;
 }
 /* The same line sweeps while the agent works. */
-.running .progress:not(.sending, .failed)::after {
+.running:has(#waiting[hidden]) .progress:not(.sending, .failed)::after {
   content: "";
   width: 25%;
   background: light-dark(royalblue, lightskyblue);
   animation: progress 1.05s ease-in-out infinite alternate;
+}
+#waiting {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 10px;
+  color: var(--secondary);
+  font: 13px "Segoe UI", sans-serif;
+  font-variant-numeric: tabular-nums;
+  background: radial-gradient(ellipse at center, #a366ff21, transparent 72%);
+  pointer-events: none;
+}
+#waiting[hidden] { opacity: 0 }
+@media (prefers-reduced-motion: no-preference) {
+  #waiting { transition: opacity .18s, display .18s allow-discrete }
+  #waiting svg { animation: breathe 3s ease-in-out infinite }
+}
+@keyframes breathe {
+  0%, 100% { transform: scale(.94); opacity: .8 }
+  50% { transform: scale(1.09); filter: drop-shadow(0 0 18px #b987ff66) }
 }
 @keyframes progress {
   to {

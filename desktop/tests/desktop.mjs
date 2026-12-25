@@ -17,7 +17,7 @@ try {
         if (cmd === "snapshot") return {
           windows: true, session: "ses_demo", model: "test/fast", title: "Test", connected: true,
           models: [{ id: "test/fast", audio: true, variants: [], name: "Fast" }],
-          question: window.pendingQuestion, upload: window.pendingUpload, elapsed: window.pendingQuestion || window.pendingUpload ? 42000 : null, count: window.noPage ? 0 : 1, scroll: { 0: 260 }, index: 0, listeningModel: "", status: "",
+          question: window.pendingQuestion, upload: window.pendingUpload, elapsed: window.working || window.pendingQuestion || window.pendingUpload ? 42000 : null, count: window.noPage ? 0 : 1, scroll: { 0: 260 }, index: 0, listeningModel: "", status: "",
           page: window.noPage ? null : { html: shown === 0 ? null : "<p>Example</p>", title: "Current answer", model: "test/fast", seconds: 1 },
         }
         if (op === "display") { window.displayed = value; return }
@@ -36,7 +36,22 @@ try {
       },
     }
   })
+  await page.addInitScript(() => {
+    window.working = window.noPage = true
+    window.pendingUpload = { progress: 1, waiting: 0, error: null }
+  })
   await page.goto("https://tauri.localhost/index.html")
+  await page.locator("#waiting svg").waitFor()
+  assert.equal(await page.textContent("#elapsed"), "0:42")
+  assert.ok(await page.isHidden("#time"))
+  await page.evaluate(() => { window.pendingUpload = null; return refresh() })
+  await page.locator(".progress.sending").waitFor({ state: "hidden" })
+  assert.ok(await page.isVisible("#waiting svg"))
+  assert.ok(await page.evaluate(() => layout.height >= layout.top + layout.bottom + 190))
+  await page.evaluate(() => { window.noPage = false; return refresh() })
+  await page.locator("#waiting").waitFor({ state: "hidden" })
+  assert.ok(await page.isVisible("#time"))
+  await page.evaluate(() => { window.working = false; return refresh() })
   await page.hover("#talk")
   await page.mouse.down()
   await page.evaluate(() => {

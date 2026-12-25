@@ -99,7 +99,13 @@
     </div>
     <p id="connectionMessage" role="status"></p>
     <label class="launch" hidden><input id="launch" type="checkbox" disabled /> Start at login</label>
-    <label class="launch"><input id="alwaysOnTop" type="checkbox" /> Always on top by default for new popups</label>
+    <label class="launch" for="alwaysOnTop">Always on top
+      <select id="alwaysOnTop" style="margin-left:auto; width:155px" title="For new popups. When ready keeps answers and questions on top until the next request. Use the pin to override this for one window.">
+        <option value="never">Never</option>
+        <option value="ready">When ready</option>
+        <option value="always">Always</option>
+      </select>
+    </label>
   </section>
   <section id="modelPanel" role="tabpanel" aria-labelledby="modelTab" hidden>
   <h2>Model</h2>
@@ -137,6 +143,14 @@
   </section>
 </main>
 <div id="sessionPicker" hidden><strong id="pickerTitle"></strong></div>
+<div id="waiting" hidden>
+  <svg width="56" height="56" viewBox="0 0 100 100" aria-hidden="true">
+    <path fill="#b987ff" d="M12 21H34L59 78H38Z"/>
+    <path fill="#ff805c" d="M38 78L64 21H88L61 78Z"/>
+    <path fill="#ffd597" d="M64 21L88 21L76 46H53Z"/>
+  </svg>
+  <span id="elapsed" role="timer" aria-label="Waiting for the first answer"></span>
+</div>
 <section id="question" hidden></section>
 <footer hidden>
   <nav hidden>

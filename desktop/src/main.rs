@@ -58,8 +58,9 @@ struct Preferences {
     delay: u64,
     #[serde(default = "default_modifier_delay")]
     modifier_delay: u64,
+    // None means "When ready"; preserve explicit booleans from older settings.
     #[serde(default)]
-    always_on_top: bool,
+    always_on_top: Option<bool>,
 }
 fn default_modifier_delay() -> u64 {
     220
@@ -74,7 +75,7 @@ impl Default for Preferences {
             forward: 0,
             delay: 220,
             modifier_delay: default_modifier_delay(),
-            always_on_top: false,
+            always_on_top: None,
         }
     }
 }
@@ -113,6 +114,7 @@ struct Card {
 
 #[derive(Default)]
 struct View {
+    fixed_pin: Option<bool>,
     pinned: bool,
     index: usize,
     scroll: std::collections::BTreeMap<usize, u32>,
@@ -267,6 +269,12 @@ async fn network(
 }
 
 impl Card {
+    fn desired_pin(&self) -> bool {
+        self.view.fixed_pin.unwrap_or_else(|| {
+            self.voice.question.is_some() || (!self.busy && !self.pages.is_empty())
+        })
+    }
+
     fn refresh(&self) {
         if let Some(tx) = &self.refresh {
             let _ = tx.try_send(());

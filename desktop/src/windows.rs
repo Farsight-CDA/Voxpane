@@ -364,7 +364,16 @@ impl crate::State {
 
 pub fn open(app: &AppHandle, mut card: Card) -> Result<String> {
     card.view.index = card.pages.len().saturating_sub(1);
-    card.view.pinned = state(app).prefs.always_on_top;
+    card.view.fixed_pin = state(app).prefs.always_on_top;
+    card.view.pinned = card.desired_pin();
+    #[cfg(windows)]
+    let raise_once = card.busy && card.session.is_none() && !card.view.pinned;
+    // Reserve the first-answer area before the webview sends its first layout.
+    let initial_height = if card.busy && card.pages.is_empty() {
+        46. + 190. + 48.
+    } else {
+        158.
+    };
     let label = Uuid::new_v4().to_string();
     let monitor = app
         .cursor_position()
@@ -380,7 +389,7 @@ pub fn open(app: &AppHandle, mut card: Card) -> Result<String> {
         .title(&card.title)
         .min_inner_size(320., 96.)
         .shadow(false)
-        .inner_size(520., 96.)
+        .inner_size(520., initial_height)
         .decorations(false)
         .visible(false)
         .always_on_top(card.view.pinned)
@@ -393,7 +402,7 @@ pub fn open(app: &AppHandle, mut card: Card) -> Result<String> {
         let height = if size == ViewSize::Full {
             area.size.height as f64
         } else {
-            (if card.busy { 96. } else { 158. }) * m.scale_factor()
+            initial_height * m.scale_factor()
         };
         b = b
             .inner_size(width / m.scale_factor(), height / m.scale_factor())
@@ -471,6 +480,30 @@ pub fn open(app: &AppHandle, mut card: Card) -> Result<String> {
     });
     crate::observe(app, &label);
     w.show()?;
+    #[cfg(windows)]
+    if raise_once {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SetWindowPos, HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        };
+        // Queue behind show on the owning thread. HWND_TOP leaves the popup
+        // in the normal window group and SWP_NOACTIVATE preserves keyboard focus.
+        let popup = w.clone();
+        let _ = w.run_on_main_thread(move || {
+            if let Ok(handle) = popup.hwnd() {
+                unsafe {
+                    SetWindowPos(
+                        handle.0,
+                        HWND_TOP,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+                    );
+                }
+            }
+        });
+    }
     // Let the window manager map the non-activating popup before allowing clicks
     // to focus it for a follow-up. Enabling focus immediately steals it on X11.
     tauri::async_runtime::spawn(async move {
@@ -601,7 +634,7 @@ pub fn snapshot(
     if webview.label() != window.label() {
         return Err("Shell only".into());
     }
-    let s = state(window.app_handle());
+    let mut s = state(window.app_handle());
     if window.label() == "settings" {
         return Ok(
             json!({"settings":s.prefs,"windows":cfg!(windows),"status":s.shortcut_error.as_ref().or(s.notice.as_ref()).unwrap_or(&s.status),"models":s.models,"connected":s.client.is_some(),
@@ -609,6 +642,18 @@ pub fn snapshot(
                 "local":s.connection.local,"sessionOnly":s.connection.session_only,
                 "server":s.connection.server,"saved":s.connection.saved,"active":s.connection.active}),
         );
+    }
+    // Reconcile on the shell thread, without showing or activating the window.
+    let card = s.cards.get(window.label()).ok_or("Unknown window")?;
+    let pinned = card.desired_pin();
+    if pinned != card.view.pinned {
+        drop(s);
+        let changed = window.set_always_on_top(pinned).is_ok();
+        s = state(window.app_handle());
+        if changed {
+            let card = s.cards.get_mut(window.label()).ok_or("Unknown window")?;
+            card.view.pinned = pinned;
+        }
     }
     let card = s.cards.get(window.label()).ok_or("Unknown window")?;
     let index = index
@@ -900,6 +945,7 @@ async fn run(window: &Popup, op: &str, value: Value) -> Result<Value> {
         let mut s = state(app);
         let card = s.cards.get_mut(label).context("Card closed")?;
         card.view.pinned = pinned;
+        card.view.fixed_pin = Some(pinned);
     } else if op == "view" {
         let index = value["index"].as_u64().context("Missing index")? as usize;
         let mut s = state(app);
@@ -1001,13 +1047,18 @@ mod registration_tests {
     use super::*;
 
     #[test]
-    fn existing_settings_default_to_unpinned() {
+    fn missing_pin_mode_defaults_to_ready_and_preserves_explicit_choices() {
         let mut settings = json!(Preferences::default());
-        assert_eq!(settings["always_on_top"], false);
+        assert!(settings["always_on_top"].is_null());
+        for pinned in [false, true] {
+            settings["always_on_top"] = json!(pinned);
+            let prefs: Preferences = serde_json::from_value(settings.clone()).unwrap();
+            assert_eq!(prefs.always_on_top, Some(pinned));
+        }
         settings.as_object_mut().unwrap().remove("always_on_top");
         settings["delay"] = json!(350);
         let prefs: Preferences = serde_json::from_value(settings).unwrap();
-        assert!(!prefs.always_on_top);
+        assert_eq!(prefs.always_on_top, None);
         assert_eq!(prefs.delay, 350);
     }
 

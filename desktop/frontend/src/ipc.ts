@@ -6,7 +6,7 @@ export interface Preferences {
   forward: number
   delay: number
   modifier_delay: number
-  always_on_top: boolean
+  always_on_top: boolean | null
 }
 
 export interface Model {

@@ -6,8 +6,8 @@ import { attachments } from "./attachments"
 import { questions, type Draft } from "./question"
 import { uploads, type Upload } from "./upload"
 
-function $(id: "modifierDelay" | "delay" | "link" | "launch" | "alwaysOnTop" | "newName" | "profileName"): HTMLInputElement
-function $(id: "mic" | "activation" | "forward"): HTMLSelectElement
+function $(id: "modifierDelay" | "delay" | "link" | "launch" | "newName" | "profileName"): HTMLInputElement
+function $(id: "mic" | "activation" | "forward" | "alwaysOnTop"): HTMLSelectElement
 function $(id: "stop" | "prev" | "next" | "pair" | "clear" | "pin" | "sessionModel" | "talk" | "attach"): HTMLButtonElement
 function $(id: string): HTMLElement
 function $(id: string) {
@@ -218,7 +218,7 @@ function configure(s: Settings, opened = false) {
   $("title").textContent = "Voxpane — Settings"
   $("status").textContent = ["Ready", "Connecting…", "Disconnected"].includes(s.status) ? "" : s.status
   if (!initialized) prefs = s.settings
-  $("alwaysOnTop").checked = prefs.always_on_top
+  $("alwaysOnTop").value = prefs.always_on_top == null ? "ready" : prefs.always_on_top ? "always" : "never"
   $("modelHint").textContent = s.models.length
     ? "Defaults for new conversations."
     : "Connect to OpenCode to see available voice models."
@@ -521,7 +521,7 @@ function layout(resized = false) {
   if (initialized) return
   const { top, bottom, modal } = insets()
   question.style.inset = asked.covers ? `${top}px 0 ${footerHeight()}px` : ""
-  const page = displayed?.height || 0
+  const page = $("waiting").hidden ? displayed?.height || 0 : 190
   const content = asked.covers ? Math.max(page, asked.height + 32) : page + asked.height
   const height = Math.max(sheet.dialog.open ? 320 : 0, top + Math.max(bottom, content + footerHeight()))
   return action("layout", { index: current, height, top, bottom, modal, page: resized })
@@ -606,21 +606,31 @@ async function refresh(index: number | null = null, opened = false): Promise<voi
   $("pin").setAttribute("aria-pressed", String(s.pinned))
   document.title = s.page?.title ?? s.title
   upload.render(s.upload)
-  const running = s.elapsed !== null
+  const running = s.elapsed !== null || s.busy
+  // Upload completion can arrive without another snapshot. Keep the first
+  // answer area visible throughout the upload and the subsequent work.
+  const waiting = running && !s.count && !s.question && !s.stopping && !upload.failed
+  $("waiting").hidden = !waiting
+  $("time").hidden = waiting
   document.body.classList.toggle("running", running)
   document.querySelector("footer")!.hidden = !s.session && !running && !upload.failed
   $("stop").hidden = !running
   $("stop").disabled = s.stopping
   document.querySelector("nav")!.hidden = s.count < 2
   clearInterval(clock)
-  if (s.elapsed !== null) {
-    const start = performance.now() - s.elapsed
+  if (running) {
+    const start = performance.now() - (s.elapsed ?? 0)
     const tick = () => {
       const t = Math.floor((performance.now() - start) / 1000)
+      const elapsed = `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`
+      if (waiting) {
+        $("elapsed").textContent = elapsed
+        return
+      }
       $("time").textContent = s.stopping
         ? "Stopping…"
         : upload.sending ? "Sending…"
-        : `${innerWidth < 450 ? "" : s.question ? "Waiting for you  " : "Working…  "}${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`
+        : `${innerWidth < 450 ? "" : s.question ? "Waiting for you  " : "Working…  "}${elapsed}`
     }
     tick()
     clock = setInterval(tick, 250)
@@ -727,7 +737,7 @@ function save() {
     tap,
     forward: tap ? Number($("forward").value) : 0,
     delay: Number($("delay").value),
-    always_on_top: $("alwaysOnTop").checked,
+    always_on_top: $("alwaysOnTop").value === "ready" ? null : $("alwaysOnTop").value === "always",
   }
   gestures()
   const next = { ...prefs }
