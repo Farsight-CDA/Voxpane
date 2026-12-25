@@ -757,12 +757,16 @@ test("listen resolves the requested attachment, isolates generation and cleans u
     expect(files[0].uri).toBe("data:audio/wav;base64,YQ==")
     return { text: "transcript" }
   })
-  // OpenCode's media_blob flag leaves only a text notice in the plugin's context.
   const notice = [{ name: "question.wav", mime: "text/plain", data: "" }]
-  const get = mock(async ({ messageID }) => history.find(m => m.id === messageID))
-  service.session = { message: { get } }
+  // The message API keeps every recording and returns the newest user message first.
+  listMessages.mockReset()
+  listMessages.mockImplementation(async ({ type, cursor }) => {
+    expect(type).toBe("user")
+    const at = Number(cursor ?? 0)
+    return { data: history.toReversed().slice(at, at + 1), cursor: { next: at + 1 < history.length ? String(at + 1) : null } }
+  })
   const { hooks, tools, dispose } = await location({}, {
-    context: async () => history.map(m => ({ ...m, files: notice })), create, generate, remove },
+    create, generate, remove },
     { list: async () => ({ data: [audio] }) })
   const record = async (data, voxpaneListener) => {
     const prompt = { text: "[Voxpane]", files: [{ name: "question.wav", mime: "audio/wav", data }] }
@@ -771,8 +775,8 @@ test("listen resolves the requested attachment, isolates generation and cleans u
     history.push({ type: "user", id: crypto.randomUUID(), ...prompt, metadata: event.metadata })
     return event.metadata.voxpaneInput
   }
-  const request = async () => {
-    const event = { sessionID, tools: { ...tools }, messages: history.map(m => ({ role: "user", metadata: m.metadata, content: m.files })) }
+  const request = async (messages = history.map(m => ({ role: "user", metadata: m.metadata, content: m.files }))) => {
+    const event = { sessionID, tools: { ...tools }, messages }
     await hooks.context(event)
     return event
   }
@@ -794,8 +798,10 @@ test("listen resolves the requested attachment, isolates generation and cleans u
     expect(create.mock.calls[0][0].model).toEqual({ providerID: "test", id: "fast", variant: "low" })
     await expect(listen(second)).rejects.toThrow("cancelled")
     await expect(listen("missing")).rejects.toThrow("Unknown voice input")
-    get.mockResolvedValueOnce({ type: "user", files: notice })
+    const files = history[1].files
+    history[1].files = notice
     await expect(listen(first)).rejects.toThrow("Recording unavailable")
+    history[1].files = files
     expect(remove).toHaveBeenCalledTimes(2)
     generate.mockResolvedValueOnce({ text: " " })
     await expect(listen(first)).rejects.toThrow("No speech recognized")
@@ -808,7 +814,28 @@ test("listen resolves the requested attachment, isolates generation and cleans u
     expect(native.tools.listen).toBeUndefined()
     expect(native.messages.at(-1).content[0].data).toBe("Yw==")
     await expect(listen(first)).rejects.toThrow("listening model")
+    // Compaction can absorb a request before its first answer.
+    const compacted = () => [{ role: "user", metadata: { keepID: "msg_kept" }, content: [{ type: "text", text: "checkpoint" }] },
+      { role: "assistant", content: [] }, { role: "user", metadata: {}, content: [{ type: "text", text: "background result" }] }]
+    const restored = await request(compacted())
+    expect(restored.tools.listen).toBeUndefined()
+    expect(restored.messages[0].content[0].text).toBe("checkpoint")
+    expect(restored.messages[0].content[1].text).toContain("If it has not been answered yet, it is the current request")
+    expect(restored.messages[0].content.at(-1)).toEqual({ type: "media", filename: "question.wav", media: "data:audio/wav;base64,Yw==" })
+    expect(restored.messages.slice(1)).toEqual(compacted().slice(1))
+    const last = await record("YQ==", "test/fast#low")
+    const absorbed = await request(compacted())
+    expect(absorbed.tools.listen).toBeDefined()
+    expect(absorbed.messages).toEqual(compacted())
+    expect(await listen(last)).toEqual({ content: "transcript" })
+    const typed = { sessionID, prompt: { text: "typed" } }
+    await hooks.prompt(typed)
+    history.push({ type: "user", metadata: typed.metadata })
+    const manual = await request(compacted())
+    expect(manual.tools.listen).toBeUndefined()
+    expect(manual.messages).toEqual(compacted())
   } finally {
+    listMessages.mockReset()
     dispose()
   }
 })
