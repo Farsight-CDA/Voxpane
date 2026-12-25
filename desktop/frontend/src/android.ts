@@ -61,7 +61,6 @@ const asked = questions(el("question"), answerMic, {
     const files = reply.voice.length ? sheet.files : []
     await invoke("answer", { id, ...reply, files })
     if (session !== current) return
-    if (files.length) sheet.removeSent(files)
     schedule()
   },
 })

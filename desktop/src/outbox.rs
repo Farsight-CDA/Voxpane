@@ -35,6 +35,7 @@ impl Recording {
 }
 
 pub enum Event {
+    Attachments(u64),
     // The upload moved, stopped or finished.
     Changed,
     Created,
@@ -386,6 +387,7 @@ mod tests {
         }
         fn event(&self, event: Event) {
             let name = match event {
+                Event::Attachments(_) => "attachments",
                 Event::Changed => {
                     let progress = self.outbox.status().map_or(0., |s| s.progress);
                     return self.progress.lock().unwrap().push(progress);
@@ -526,6 +528,58 @@ mod tests {
         }
         worker.join().unwrap();
         assert!(outbox.is_empty());
+    }
+
+    #[tokio::test]
+    async fn retrying_a_form_does_not_consume_new_files() {
+        use crate::client::{uploads, Question, Takes};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = format!("http://{}", listener.local_addr().unwrap());
+        let worker = std::thread::spawn(move || {
+            let (socket, _) = listener.accept().unwrap();
+            let (_, body) = request(&socket);
+            assert_eq!(body["input"]["files"], json!([{"name":"a","data":"YQ=="}]));
+            respond(socket, 200, "{}");
+            for status in [500, 200] {
+                let (socket, _) = listener.accept().unwrap();
+                assert!(request(&socket).0.contains("/form/frm_a/reply"));
+                respond(socket, status, "{}");
+            }
+        });
+        let (events, seen) = mpsc::channel();
+        let host = Screen {
+            api: Client::authenticated(server, "test", true).unwrap(),
+            outbox: Outbox::default(),
+            events: Mutex::new(events),
+            progress: Default::default(),
+        };
+        let question: Question = serde_json::from_value(json!({
+            "id":"frm_a","fields":[{"key":"a"},{"key":"b"}]
+        }))
+        .unwrap();
+        let mut takes = Takes::default();
+        takes.hold(
+            "frm_a",
+            "a",
+            Recording::new(vec![1], None, Default::default()),
+        );
+        for id in [1, 2] {
+            let files = uploads(json!([{"localId":id,"name":"a","data":"YQ=="}])).unwrap();
+            let reply = json!({"voice":["a"]});
+            let result = takes
+                .submit(
+                    &host,
+                    &host.outbox,
+                    "ses_a",
+                    &question,
+                    &reply,
+                    &Arc::new(files),
+                )
+                .await;
+            assert_eq!(result.is_ok(), id == 2);
+            assert_eq!(seen.try_recv().ok(), (id == 1).then_some("attachments"));
+        }
+        worker.join().unwrap();
     }
 
     #[test]

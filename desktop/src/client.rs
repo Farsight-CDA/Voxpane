@@ -20,8 +20,10 @@ use std::{
 use tauri::Url;
 use zeroize::Zeroizing;
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct Upload {
+    #[serde(default, rename = "localId", skip_serializing)]
+    pub local_id: u64,
     name: String,
     data: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -365,6 +367,10 @@ impl Takes {
                 outbox
                     .answer(host, session, recording, question.text(key))
                     .await?;
+                // Later recordings or the form reply can still fail.
+                if let Some(last) = recording.files.last() {
+                    host.event(crate::outbox::Event::Attachments(last.local_id));
+                }
                 *take = None;
             }
             answer.insert(key.into(), question.spoken(key));

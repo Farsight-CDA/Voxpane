@@ -1,6 +1,6 @@
 import { captureRegion } from "./region"
 
-export interface Upload { name: string; data: string; size: number; region?: boolean }
+export interface Upload { name: string; data: string; size: number; region?: boolean; localId?: number }
 const attachmentMiB = 64
 const maxFiles = 16
 
@@ -125,9 +125,12 @@ export function attachments(trigger: HTMLButtonElement, sources: Sources, change
   const progress = dialog.querySelector("progress")!
   const previews = new WeakMap<Upload, HTMLElement>()
   const list = dialog.querySelector("ul")!
+  // Each submission includes the whole selection. Later additions always have higher IDs.
+  let nextId = Date.now(), sentThrough = 0
   let files: Upload[] = []
+  const pending = (file: Upload) => file.localId! > sentThrough
   function render(next: Upload[]) {
-    files = next
+    files = next.filter(pending)
     badge.textContent = files.length ? String(files.length) : ""
     const total = files.reduce((sum, file) => sum + file.size, 0)
     summary.textContent = files.length
@@ -155,12 +158,10 @@ export function attachments(trigger: HTMLButtonElement, sources: Sources, change
       return row
     }))
   }
-  // An acknowledgement must not invalidate a file selection still being read.
-  let pendingRemoval: Upload[] | undefined
-  function removeSent(sent: Upload[]) {
-    if (done.disabled) pendingRemoval = sent
-    else render(files.filter(file => !sent.includes(file)))
-  }
+  window.addEventListener("attachments-sent", e => {
+    sentThrough = Math.max(sentThrough, (e as CustomEvent<number>).detail)
+    if (!done.disabled) render(files)
+  })
   async function update(next: Upload[], added: File[] = [], read?: () => Promise<Upload | Upload[] | null>) {
     if (done.disabled) return
     buttons.forEach(button => button.disabled = true)
@@ -174,7 +175,8 @@ export function attachments(trigger: HTMLButtonElement, sources: Sources, change
         // A cancelled camera resolves without a name, a cancelled gallery without files.
         const uploads = [await read()].flat().filter(upload => !!upload?.name) as Upload[]
         if (!uploads.length) return
-        next = [...next, ...uploads]
+        // Files acknowledged while the picker was open no longer count toward the limit.
+        next = [...next.filter(pending), ...uploads]
         // Some document pickers ignore the requested limit.
         if (next.length > maxFiles) throw Error(`Select up to ${maxFiles} files.`)
       }
@@ -182,7 +184,8 @@ export function attachments(trigger: HTMLButtonElement, sources: Sources, change
         throw Error(`Select up to ${maxFiles} files totaling at most ${attachmentMiB} MiB.`)
       const result = [...next, ...await Promise.all(added.map(encode))]
       if (current !== files) return
-      await change?.(result)
+      for (const file of result) file.localId ??= ++nextId
+      await change?.(result.filter(pending))
       if (current !== files) return
       render(result)
       return true
@@ -190,8 +193,7 @@ export function attachments(trigger: HTMLButtonElement, sources: Sources, change
     finally {
       buttons.forEach(button => button.disabled = false)
       list.inert = false
-      if (pendingRemoval) removeSent(pendingRemoval)
-      pendingRemoval = undefined
+      if (!files.every(pending)) render(files)
     }
   }
   const camera = dialog.querySelector<HTMLButtonElement>(".camera")
@@ -262,7 +264,6 @@ export function attachments(trigger: HTMLButtonElement, sources: Sources, change
   return {
     dialog,
     open,
-    removeSent,
     close: () => done.click(),
     get files() { return files },
     clear() { render([]) },

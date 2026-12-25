@@ -355,7 +355,9 @@ try {
   assert.equal(await page.locator("footer").textContent(), "")
   await page.mouse.up()
   await page.waitForFunction(() => window.calls.includes("updates"))
-  assert.deepEqual(await page.evaluate(() => window.sent.files), [{ name: "one.txt", data: "b25l", size: 3 }])
+  const fileId = await page.evaluate(() => window.sent.files[0].localId)
+  assert.ok(Number.isSafeInteger(fileId))
+  assert.deepEqual(await page.evaluate(() => window.sent.files), [{ name: "one.txt", data: "b25l", size: 3, localId: fileId }])
   assert.equal(await page.locator("#attach span").textContent(), "")
   await page.locator("#switcher[aria-busy=true]").waitFor()
   const waiting = page.locator("#waiting")
@@ -656,9 +658,14 @@ try {
   await sheet.locator(".clipboard").tap()
   await page.evaluate(() => { window.photo = new Promise(resolve => { window.finishPhoto = resolve }) })
   await sheet.locator(".camera").tap()
-  await page.evaluate(() => { finishAnswer(); window.answering = undefined })
+  await page.evaluate(() => {
+    window.dispatchEvent(new CustomEvent("attachments-sent", { detail: window.answered.files[0].localId }))
+    finishAnswer()
+    window.answering = undefined
+  })
   await question.waitFor({ state: "hidden" })
-  await page.evaluate(() => finishPhoto({ name: "next.jpg", data: "YWJj", size: 3 }))
+  // The new photo fits only once the acknowledged clipboard entry is excluded.
+  await page.evaluate(() => finishPhoto({ name: "next.jpg", data: "YWJj", size: 64 * 1024 * 1024 - 3 }))
   await sheet.getByText("next.jpg").waitFor()
   assert.equal(await sheet.locator("li").count(), 2)
   await sheet.locator(".attachment-heading .dismiss").tap()

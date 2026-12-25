@@ -158,6 +158,14 @@ impl outbox::Host for AppHost {
 
     fn event(&self, event: outbox::Event) {
         let (kind, answered) = match event {
+            outbox::Event::Attachments(id) => {
+                if let Some(window) = self.app.get_webview_window("main") {
+                    let _ = window.eval(format!(
+                        "window.dispatchEvent(new CustomEvent('attachments-sent',{{detail:{id}}}))"
+                    ));
+                }
+                return;
+            }
             outbox::Event::Changed => ("changed", None),
             outbox::Event::Created => ("created", None),
             outbox::Event::Delivered(id) => ("delivered", id),

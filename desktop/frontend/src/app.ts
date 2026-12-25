@@ -323,7 +323,6 @@ attach.onclick = async () => {
   sheet.open(preview && !covering ? async () => preview.src : undefined)
 }
 sheet.dialog.addEventListener("close", uncover)
-window.addEventListener("attachments-sent", () => sheet.clear())
 // Only the dialog microphone targets the question visible at press time.
 const answerMic = document.createElement("button")
 answerMic.title = "Hold to answer this question"

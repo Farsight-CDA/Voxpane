@@ -89,8 +89,10 @@ try {
   await page.getByText("clipboard.txt").waitFor()
   assert.equal(await dialog.locator("progress").evaluate(p => p.value), 3)
   assert.equal(await dialog.locator(".thumbnail svg").count(), 1)
+  const firstId = await page.evaluate(() => calls.at(-1).value[0].localId)
+  assert.ok(Number.isSafeInteger(firstId))
   assert.deepEqual(await page.evaluate(() => calls.at(-1)), {
-    op: "attachments", value: [{ name: "clipboard.txt", data: "YWJj", size: 3 }],
+    op: "attachments", value: [{ name: "clipboard.txt", data: "YWJj", size: 3, localId: firstId }],
   })
   await page.getByRole("button", { name: "Remove clipboard.txt" }).click()
   const chooser = page.waitForEvent("filechooser")
@@ -135,6 +137,9 @@ try {
   const [ordinary, crop] = await page.evaluate(() => calls.at(-1).value)
   assert.equal(ordinary.name, "demo.txt")
   assert.equal(crop.name, "region-1.png")
+  assert.ok(crop.localId > ordinary.localId && ordinary.localId > firstId)
+  await page.evaluate(detail => window.dispatchEvent(new CustomEvent("attachments-sent", { detail })), ordinary.localId)
+  assert.deepEqual(await dialog.locator("li span").allTextContents(), ["region-1.png"])
   assert.equal(crop.region, true)
   assert.equal(crop.size, Buffer.from(crop.data, "base64").length)
   assert.deepEqual(await page.evaluate(async data => {

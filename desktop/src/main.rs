@@ -84,6 +84,7 @@ impl Default for Preferences {
 struct Card {
     content: content::Content,
     files: Arc<Vec<client::Upload>>,
+    sent_through: u64,
     title: String,
     session: Option<String>,
     model: String,
@@ -333,6 +334,16 @@ impl outbox::Host for CardHost {
                 return;
             };
             match event {
+                outbox::Event::Attachments(id) => {
+                    card.sent_through = card.sent_through.max(id);
+                    if card.files.last().is_some_and(|f| f.local_id <= id) {
+                        card.files = Default::default();
+                    } else {
+                        Arc::make_mut(&mut card.files).retain(|f| f.local_id > id);
+                    }
+                    drop(s);
+                    return windows::emit(app, label, "attachments-sent", &json!(id));
+                }
                 outbox::Event::Changed => {
                     let status = json!(card.outbox.status());
                     drop(s);
@@ -562,14 +573,17 @@ fn submit(
         )?
     };
     let host = CardHost::new(app, &label);
-    let (outbox, files) = {
+    let outbox = {
         let mut s = state(app);
         let card = s.cards.get_mut(&label).context("Card closed")?;
         recording.files = std::mem::take(&mut card.files);
         card.status.clear();
         card.closing = false;
-        (card.outbox.clone(), recording.files.clone())
+        card.outbox.clone()
     };
+    if let Some(last) = recording.files.last() {
+        outbox::Host::event(&*host, outbox::Event::Attachments(last.local_id));
+    }
     if let Some(reason) = held {
         outbox.hold(recording, reason);
     } else {
@@ -578,7 +592,6 @@ fn submit(
     if let Some(card) = state(app).cards.get_mut(&label) {
         card.activity(card.voice.busy);
     }
-    windows::attachments_sent(app, &label, &files);
     notify(app, &label);
     Ok(())
 }

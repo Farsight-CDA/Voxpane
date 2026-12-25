@@ -298,16 +298,6 @@ pub fn emit(app: &AppHandle, label: &str, event: &str, detail: &Value) {
     }
 }
 
-pub fn attachments_sent(app: &AppHandle, label: &str, files: &[crate::client::Upload]) {
-    if files.is_empty() {
-        return;
-    }
-    if let Some(card) = state(app).cards.get_mut(label) {
-        card.files = Default::default();
-    }
-    emit(app, label, "attachments-sent", &Value::Null);
-}
-
 fn builder<'a>(app: &'a AppHandle, label: &str) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
     WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
         // WebKitGTK loses Tauri's custom protocol on subsequent private contexts.
@@ -831,7 +821,10 @@ async fn run(window: &Popup, op: &str, value: Value) -> Result<Value> {
         let card = s.cards.get_mut(label).context("Card closed")?;
         ensure!(!card.model.is_empty(), "Expected voice conversation");
         if op == "attachments" {
-            card.files = crate::client::uploads(value)?.into();
+            // A file picker may still have the selection from before an acknowledgement.
+            let mut files = crate::client::uploads(value)?;
+            files.retain(|f| f.local_id > card.sent_through);
+            card.files = files.into();
         } else {
             let input = if op == "press" {
                 Input::Button(label.into(), value)
@@ -1011,9 +1004,6 @@ async fn run(window: &Popup, op: &str, value: Value) -> Result<Value> {
                     c.refresh();
                 }
                 result.map_err(|e| anyhow::anyhow!(crate::outbox::describe(&e)))?;
-                if value["voice"].as_array().is_some_and(|v| !v.is_empty()) {
-                    attachments_sent(app, label, &files);
-                }
             }
             "model" => {
                 let selection = value.as_str().context("Missing model")?;
