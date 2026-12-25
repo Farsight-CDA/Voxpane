@@ -1306,14 +1306,16 @@ async function finish(end: "send" | "keep" | "cancel") {
       return
     }
     await started
+    // Multipart replies send their attachments once, with "Send all".
+    const files = recordingDraft && asked.multipart ? [] : sheet.files
     const result = await invoke<{ upload: Upload | null } | Draft | null>("send", {
-      model: choices.get(current) || defaultModel, files: sheet.files, draft: recordingDraft, keep: end === "keep",
+      model: choices.get(current) || defaultModel, files, draft: recordingDraft, keep: end === "keep",
     })
     if (!document.hidden) void invoke("warmup").catch(() => {})
     if (!result) status("Too short or quiet · Nothing sent")
     else if ("key" in result) asked.take(result)
     else {
-      sheet.clear()
+      if (files.length) sheet.clear()
       upload.render(result.upload)
       status("")
     }

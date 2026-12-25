@@ -249,6 +249,7 @@ export function questions(panel: HTMLElement, mic: HTMLButtonElement, { submit, 
       if (field().key === key && !last()) go(step + 1)
     },
     get draft(): Draft | null { return current && { id: current.id, key: field().key } },
+    get multipart() { return !!current && current.fields.length > 1 },
     // Some parts were answered by voice but not sent yet.
     get recorded() { return !!current && [...replies.values()].includes("voice") },
     // Covers the page, unlike the collapsed bar or a question without a page.

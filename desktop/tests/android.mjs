@@ -639,18 +639,20 @@ try {
   await page.locator("#discard").waitFor({ state: "hidden" })
   assert.equal(await count("cancel"), cancels + 2)
   assert.equal(await count("send"), sends)
+  // Keep the attachment local until Send all, even if a part is recorded again.
+  await page.tap("#attach")
+  await sheet.locator(".clipboard").tap()
+  await sheet.locator(".attachment-heading .dismiss").tap()
   // Replacing a spoken answer with an option discards only this part.
   await choice("Answer by voice").click({ delay: 250 })
   await question.getByText("Answered by voice").waitFor()
+  assert.deepEqual(await page.evaluate(() => window.sent.files), [])
   await page.evaluate(() => { window.hold = false })
   await choice("Local fix only").tap()
   assert.deepEqual(await page.evaluate(() => window.discardedTake), { id: "frm_b", key: "q2" })
   assert.equal(await count("send"), sends + 1)
   await shot("last")
   // Only the files submitted with this reply should disappear on acknowledgement.
-  await page.tap("#attach")
-  await sheet.locator(".clipboard").tap()
-  await sheet.locator(".attachment-heading .dismiss").tap()
   await page.evaluate(() => { window.answering = new Promise(resolve => { window.finishAnswer = resolve }) })
   await choice("Send all").tap()
   assert.deepEqual(await page.evaluate(() => window.answered.files.map(f => f.name)), ["clipboard.png"])
