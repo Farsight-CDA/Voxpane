@@ -6,7 +6,8 @@ publish = false
 
 [lib]
 name = "voxpane_lib"
-crate-type = ["cdylib", "rlib"]
+# Also producing an rlib prevents Cargo from applying full LTO to the Android .so.
+crate-type = ["cdylib"]
 path = "src/android.rs"
 
 [build-dependencies]
@@ -65,8 +66,10 @@ default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
 integration-test = []
 
+# Local binaries and APKs use release behavior with fast rebuilds. The GitHub
+# release workflow enables full LTO and a single codegen unit for distribution.
 [profile.release]
 strip = true
-lto = true
-codegen-units = 1
 opt-level = "s"
+lto = "off"
+incremental = true
