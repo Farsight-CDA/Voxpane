@@ -160,12 +160,31 @@ function saveChoice(id: string, value: string, listening = false) {
 }
 type Update = Snapshot & { pages: Page[]; session: string; resume: string[]; errors: string[]; refresh: boolean; upload?: Upload | null }
 type Failure = { error: string; retry: boolean; delay: number }
+function elapsed(since: number) {
+  const seconds = Math.floor((performance.now() - since) / 1000)
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`
+}
+
+const waiting = el("waiting")
+let waitClock: number
+function waitForFirstAnswer(visible: boolean) {
+  if (visible === !waiting.hidden) return
+  waiting.hidden = !visible
+  clearInterval(waitClock)
+  if (!visible) return
+  const since = performance.now()
+  const tick = () => { el("elapsed").textContent = elapsed(since) }
+  tick()
+  waitClock = setInterval(tick, 1000)
+}
+
 const stopButton = button("stop")
 let working = false
 function workingState(active: boolean) {
   working = active
   const session = sessions.get(current)
   if (session) session.busy = active
+  waitForFirstAnswer(active && !pages.length && !session?.question)
   active ||= upload.sending
   stopButton.hidden = !active
   button("switcher").setAttribute("aria-busy", String(active))
@@ -777,7 +796,7 @@ window.addEventListener("voice-upload", e => {
   pendingSend = true
   sentAt = Date.now()
   workingState(true)
-  status(pages.length ? "" : "Working…")
+  status("")
   schedule()
 })
 
@@ -1046,8 +1065,7 @@ async function updates() {
     upload.render(update.upload)
     workingState(update.busy || pendingSend)
     asked.render(update.question, pages.length > 0)
-    status(update.errors.join(" · ") || blocked?.reason || (working ? pages.length || update.question ? "" : "Working…" :
-      ready ? "" : "Tap to enable the microphone"))
+    status(update.errors.join(" · ") || blocked?.reason || (working || ready ? "" : "Tap to enable the microphone"))
     if (update.refresh) schedule()
     else if (working) schedule(3000)
   } catch (e) {
@@ -1161,10 +1179,7 @@ function setHold(next?: Hold) {
   }
   if (!locked) hint(next === "free" ? "" : `Release to ${next}`)
   else {
-    const tick = () => {
-      const seconds = Math.floor((performance.now() - began) / 1000)
-      hint(`Recording ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`)
-    }
+    const tick = () => hint(`Recording ${elapsed(began)}`)
     lockedAt = performance.now()
     clock = setInterval(tick, 500)
     tick()

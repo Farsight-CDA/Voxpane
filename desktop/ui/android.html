@@ -81,6 +81,14 @@
       <div id="uploadBar"><span id="uploadNote" role="status"></span><div id="upload" hidden></div></div>
       <div id="stage">
       <iframe hidden title="Answer" sandbox="allow-same-origin" referrerpolicy="no-referrer"></iframe>
+      <div id="waiting" hidden>
+        <svg width="62" height="62" viewBox="0 0 100 100" aria-hidden="true">
+          <path fill="#b987ff" d="M12 21H34L59 78H38Z"/>
+          <path fill="#ff805c" d="M38 78L64 21H88L61 78Z"/>
+          <path fill="#ffd597" d="M64 21L88 21L76 46H53Z"/>
+        </svg>
+        <span id="elapsed" role="timer" aria-label="Waiting for the first answer"></span>
+      </div>
       <span id="position" aria-live="polite" hidden></span>
       <div id="start" role="radiogroup" aria-label="Model for this conversation" hidden></div>
       <div id="overlay">
