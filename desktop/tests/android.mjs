@@ -46,9 +46,9 @@ try {
     window.background = {}
     window.profiles = [{ id: "one", server: "https://example.org", name: "Devbox", mode: "device" }]
     window.recording = { progress: 0, waiting: 0, error: null }
-    window.emit = (event, upload = null, session = window.resumed?.id || "ses_a") => {
+    window.emit = (event, upload = null, session = window.resumed?.id || "ses_a", answered = null) => {
       window.outbox = upload
-      window.dispatchEvent(new CustomEvent("voice-upload", { detail: { event, session, upload } }))
+      window.dispatchEvent(new CustomEvent("voice-upload", { detail: { event, session, upload, answered } }))
     }
     window.__TAURI_INTERNALS__ = {
       async invoke(_, { op, input }) {
@@ -108,7 +108,7 @@ try {
           // Delivery continues after the microphone is released.
           if (!window.manual) setTimeout(() => {
             if (!window.resumed) window.emit("created")
-            window.emit("delivered")
+            window.emit("delivered", null, undefined, input.draft?.id)
           }, 20)
           return { upload: window.recording }
         }
@@ -143,6 +143,7 @@ try {
           return { upload: null, elsewhere: window.elsewhere ?? [] }
         }
         if (op === "retryUpload") window.emit("changed", { ...window.recording, progress: .1 })
+        if (op === "discardTake") window.discardedTake = input
         if (op === "discardUpload") {
           window.discarded = input
           if (!input.session) window.emit("changed")
@@ -543,6 +544,13 @@ try {
   // Each recording answers one part. The native app keeps it until everything is sent.
   const parts = [...fields, { ...fields[0], key: "q1", text: "What belongs in the commit?", multiple: true }, { ...fields[0], key: "q2", text: "Push it right away?" }]
   await ask({ id: "frm_b", fields: parts })
+  await shown.getByText("How should I publish the fix?").waitFor()
+  // Neither a normal upload nor a late acknowledgement of a previous reply closes this dialog.
+  await page.evaluate(() => {
+    window.emit("delivered")
+    window.emit("delivered", null, undefined, "frm_a")
+  })
+  assert.ok(await question.isVisible())
   await choice("Local fix only").tap()
   await shown.getByText("What belongs in the commit?").waitFor()
   await shot("multiple")
@@ -589,8 +597,13 @@ try {
   await page.locator("#discard").waitFor({ state: "hidden" })
   assert.equal(await count("cancel"), cancels + 2)
   assert.equal(await count("send"), sends)
+  // Replacing a spoken answer with an option discards only this part.
+  await choice("Answer by voice").click({ delay: 250 })
+  await question.getByText("Answered by voice").waitFor()
   await page.evaluate(() => { window.hold = false })
   await choice("Local fix only").tap()
+  assert.deepEqual(await page.evaluate(() => window.discardedTake), { id: "frm_b", key: "q2" })
+  assert.equal(await count("send"), sends + 1)
   await shot("last")
   await choice("Send all").tap()
   await question.waitFor({ state: "hidden" })
@@ -613,6 +626,7 @@ try {
   assert.deepEqual(await page.evaluate(() => window.sent.draft), { id: "frm_c", key: "q0" })
   // A read that still contains the question must not bring it back.
   const reads = await page.evaluate(() => {
+    window.emit("delivered", null, undefined, "frm_a")
     window.dispatchEvent(new Event("voice-refresh"))
     return calls.filter(c => c === "updates").length
   })
@@ -1001,7 +1015,7 @@ try {
   assert.equal(await page.locator("#sessions button").count(), 0)
   await page.tap("#close")
   assert.deepEqual(await page.evaluate(() => window.calls.filter(c => ["send", "stop"].includes(c))),
-    ["send", "send", "stop", "send", "send", "send", "send", "send", "send", "send", "send", "send"])
+    ["send", "send", "stop", "send", "send", "send", "send", "send", "send", "send", "send", "send", "send"])
   assert.equal(saved.model, "voice/a#high")
   assert.equal(saved.dock.x, 0)
   assert.deepEqual(saved.open, [])
@@ -1049,6 +1063,16 @@ try {
   await opened("ses_b")
   await list(["ses_b", "ses_a"])
   await page.addInitScript(() => { window.unanswered = true })
+  // Even before the first page, minimize the question to send a separate message.
+  await helper()
+  await idle()
+  await ask({ id: "frm_bare", fields: parts })
+  await choice("Minimize question").tap()
+  await page.click("#talk", { delay: 250 })
+  await page.waitForFunction(() => window.sent && !window.outbox && calls.includes("updates"))
+  assert.equal(await page.evaluate(() => window.sent.draft), null)
+  await question.locator(".question-chip").tap()
+  await shown.getByText("How should I publish the fix?").waitFor()
   const live = async (resume, extra) => {
     await helper()
     await idle()

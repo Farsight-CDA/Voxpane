@@ -129,6 +129,8 @@ iframe { display: block; border: none; height: 100%; width: 100%; background: #1
 #conversation #question .question-steps button { height: 40px; padding: 0 2.5px }
 #conversation #question :is(.question-back, .question-forward) { width: 36px; height: 40px; font-size: 26px }
 #conversation #question .question-peek { min-width: 36px; min-height: 40px; justify-content: center }
+/* The regular microphone must also be reachable before the first answer. */
+#conversation #question.bare .question-peek { display: flex }
 #conversation .question-text { font-size: 17px }
 #conversation #question .question-option { padding: 12px 14px; font-size: 16px; touch-action: manipulation }
 #conversation #question .question-discard { padding: 12px 6px; font-size: 14px }

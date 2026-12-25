@@ -262,6 +262,18 @@ pub struct Question {
     fields: Vec<Value>,
 }
 
+pub struct VoiceReply {
+    pub id: String,
+    pub answer: Value,
+}
+
+pub enum VoiceTarget<'a> {
+    Message,
+    Part(&'a str, &'a str),
+    Reply(VoiceReply),
+    Closed,
+}
+
 impl Question {
     fn field(&self, key: &str) -> Option<&Value> {
         self.fields.iter().find(|f| f["key"] == key)
@@ -272,11 +284,24 @@ impl Question {
     fn spoken(&self, key: &str) -> Value {
         spoken(self.field(key).is_some_and(|f| f["multiple"] == true))
     }
-    // The step on screen, if its recording has to wait for the other parts.
-    pub fn part<'a>(&self, draft: &'a Value) -> Option<&'a str> {
-        let key = draft["key"].as_str()?;
-        (self.fields.len() > 1 && draft["id"] == self.id && self.field(key).is_some())
-            .then_some(key)
+    // Only the dialog microphone supplies a draft. Never retarget it on release.
+    pub fn target<'a>(open: Option<&'a Self>, draft: &'a Value) -> VoiceTarget<'a> {
+        if draft.is_null() {
+            return VoiceTarget::Message;
+        }
+        let Some(q) = open.filter(|q| draft["id"] == q.id) else {
+            return VoiceTarget::Closed;
+        };
+        let Some(key) = draft["key"].as_str().filter(|key| q.field(key).is_some()) else {
+            return VoiceTarget::Closed;
+        };
+        if q.fields.len() > 1 {
+            return VoiceTarget::Part(&q.id, key);
+        }
+        VoiceTarget::Reply(VoiceReply {
+            id: q.id.clone(),
+            answer: json!({ (key): q.spoken(key) }),
+        })
     }
 }
 
@@ -288,6 +313,13 @@ impl Takes {
         self.0.retain(|(id, _), _| id == question);
         self.0
             .insert((question.into(), key.into()), Some(Arc::new(recording)));
+    }
+
+    pub fn discard(&mut self, draft: &Value) -> Result<()> {
+        let id = draft["id"].as_str().context("Missing question")?;
+        let key = draft["key"].as_str().context("Missing question part")?;
+        self.0.remove(&(id.into(), key.into()));
+        Ok(())
     }
 
     // A question can close before all of its parts were sent. Let the user decide about these recordings.
@@ -787,32 +819,6 @@ impl Client {
         settle(request).await
     }
 
-    // The recording is already queued and answers whatever is still open.
-    pub async fn answer_by_voice(&self, session: &str) -> Result<()> {
-        let forms = self
-            .http
-            .get(format!("{}/api/session/{session}/form", self.server))
-            .timeout(Duration::from_secs(30))
-            .send()
-            .await?
-            .error_for_status()?
-            .json::<Value>()
-            .await?;
-        for form in forms["data"].as_array().context("Missing forms")? {
-            if form["metadata"]["kind"] == "question" {
-                let mut answer = serde_json::Map::new();
-                for f in form["fields"].as_array().into_iter().flatten() {
-                    if let Some(key) = f["key"].as_str() {
-                        answer.insert(key.into(), spoken(f["type"] == "multiselect"));
-                    }
-                }
-                self.reply(session, field(form, "id")?, &Value::Object(answer))
-                    .await?;
-            }
-        }
-        Ok(())
-    }
-
     pub async fn voice_updates(&self, sessions: &[Value]) -> Result<Vec<Value>> {
         ensure!((1..=64).contains(&sessions.len()), "Invalid batch size");
         let mut output = self
@@ -1079,6 +1085,27 @@ mod tests {
     }
 
     #[test]
+    fn discarded_question_parts_are_not_rescued() {
+        let mut takes = Takes::default();
+        let outbox = Outbox::default();
+        let recording = || Recording::new(vec![1; 512], None, Default::default());
+        takes.hold("frm_a", "q0", recording());
+        takes.hold("frm_a", "q1", recording());
+        takes.discard(&json!({"id":"frm_b","key":"q1"})).unwrap();
+        takes.discard(&json!({"id":"frm_a","key":"q0"})).unwrap();
+        takes.rescue(&outbox, None);
+        let status = outbox.status().unwrap();
+        assert_eq!(status.error.as_deref(), Some("Question closed"));
+        assert_eq!(status.waiting, 0);
+
+        let outbox = Outbox::default();
+        takes.hold("frm_b", "q0", recording());
+        takes.discard(&json!({"id":"frm_b","key":"q0"})).unwrap();
+        takes.rescue(&outbox, None);
+        assert!(outbox.is_empty());
+    }
+
+    #[test]
     fn recordings_wait_only_for_questions_with_several_parts() {
         let question = |keys: &[&str]| Question {
             id: "frm_a".into(),
@@ -1089,14 +1116,38 @@ mod tests {
         };
         let draft = json!({"id":"frm_a","key":"q1"});
         let several = question(&["q0", "q1"]);
-        assert_eq!(several.part(&draft), Some("q1"));
+        assert!(matches!(
+            Question::target(Some(&several), &draft),
+            VoiceTarget::Part("frm_a", "q1")
+        ));
         assert_eq!(several.text("q1"), Some("Ask q1"));
         assert!(several.spoken("q1").is_array() && several.spoken("q0").is_string());
-        // A single question is sent right away. So is a step from an earlier question.
-        assert_eq!(question(&["q1"]).part(&draft), None);
-        assert_eq!(several.part(&json!({"id":"frm_b","key":"q1"})), None);
-        assert_eq!(several.part(&json!({"id":"frm_a","key":"q9"})), None);
-        assert_eq!(several.part(&Value::Null), None);
+        let single = question(&["q1"]);
+        let VoiceTarget::Reply(reply) = Question::target(Some(&single), &draft) else {
+            panic!("Expected an immediate voice reply");
+        };
+        assert_eq!(reply.id, "frm_a");
+        assert_eq!(reply.answer, json!({"q1": spoken(true)}));
+        // A new question cannot claim a normal message or an earlier question's reply.
+        for open in [None, Some(&single), Some(&several)] {
+            assert!(matches!(
+                Question::target(open, &Value::Null),
+                VoiceTarget::Message
+            ));
+            for other in [
+                json!({"id":"frm_b","key":"q1"}),
+                json!({"id":"frm_a","key":"q9"}),
+            ] {
+                assert!(matches!(
+                    Question::target(open, &other),
+                    VoiceTarget::Closed
+                ));
+            }
+        }
+        assert!(matches!(
+            Question::target(None, &draft),
+            VoiceTarget::Closed
+        ));
     }
 
     #[tokio::test]

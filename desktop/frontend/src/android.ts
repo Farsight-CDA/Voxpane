@@ -37,6 +37,7 @@ const answerMic = document.createElement("button")
 answerMic.setAttribute("aria-label", "Answer by voice")
 answerMic.append(...Array.from(talk.children, icon => icon.cloneNode(true)))
 const asked = questions(el("question"), answerMic, {
+  discard: draft => invoke("discardTake", draft),
   submit: async (id, reply) => {
     if (busy) throw Error("Try again in a moment")
     // Other conversations stay usable while the recordings are sent.
@@ -750,7 +751,7 @@ function showUploads(box: Outbox) {
   updateBadge()
 }
 
-type UploadEvent = { event: "changed" | "created" | "delivered" | "failed"; session: string | null; upload: Upload | null }
+type UploadEvent = { event: "changed" | "created" | "delivered" | "failed"; session: string | null; upload: Upload | null; answered: string | null }
 // Rebuild the open list only for a new state. Progress arrives too often for that.
 function followUpload(id: string, item: Upload | null) {
   if (!menu.open || editing) return
@@ -759,7 +760,7 @@ function followUpload(id: string, item: Upload | null) {
   else renderSessions()
 }
 window.addEventListener("voice-upload", e => {
-  const { event, session, upload: item } = (e as CustomEvent<UploadEvent>).detail
+  const { event, session, upload: item, answered } = (e as CustomEvent<UploadEvent>).detail
   if (event === "created" && session && !current) {
     const model = choices.get("") || defaultModel
     current = session
@@ -781,9 +782,11 @@ window.addEventListener("voice-upload", e => {
   upload.render(item)
   followUpload(id, item)
   if (event !== "delivered") return
-  asked.settle()
-  // Its microphone is gone, and with it the way to send.
-  if (mic === answerMic && !asked.asking) void finish("keep")
+  if (answered && asked.draft?.id === answered) {
+    asked.settle(answered)
+    // Its microphone is gone, and with it the way to send.
+    if (mic === answerMic) void finish("keep")
+  }
   pendingSend = true
   sentAt = Date.now()
   workingState(true)
@@ -1098,6 +1101,7 @@ function validDock(value?: Dock): value is Dock {
   return !!value && [value.x, value.y].every(n => Number.isFinite(n) && n >= 0 && n <= 1)
 }
 let mic = talk
+let recordingDraft: Draft | null = null
 let originX = 0, originY = 0
 let dragging = false
 let cancelDrag: Promise<void> | undefined
@@ -1204,6 +1208,7 @@ function microphone(target: HTMLButtonElement) {
       return
     }
     mic = target
+    recordingDraft = target === answerMic ? asked.draft : null
     pointer = e.pointerId
     originX = e.clientX
     originY = e.clientY
@@ -1288,7 +1293,7 @@ async function finish(end: "send" | "keep" | "cancel") {
     }
     await started
     const result = await invoke<{ upload: Upload | null } | Draft | null>("send", {
-      model: choices.get(current) || defaultModel, files: sheet.files, draft: asked.draft, keep: end === "keep",
+      model: choices.get(current) || defaultModel, files: sheet.files, draft: recordingDraft, keep: end === "keep",
     })
     if (!document.hidden) void invoke("warmup").catch(() => {})
     if (!result) status("Too short or quiet · Nothing sent")

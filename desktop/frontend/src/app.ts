@@ -324,25 +324,25 @@ attach.onclick = async () => {
 sheet.dialog.addEventListener("close", uncover)
 window.addEventListener("blur", () => { if (!asked.covers) opening = undefined })
 window.addEventListener("attachments-sent", () => sheet.clear())
-// The question's microphone behaves exactly like the one in the title bar.
+// Only the dialog microphone targets the question visible at press time.
 const answerMic = document.createElement("button")
-answerMic.title = "Hold to talk"
+answerMic.title = "Hold to answer this question"
 answerMic.setAttribute("aria-label", "Answer by voice")
 answerMic.append(talk.querySelector("svg")!.cloneNode(true))
 const mics = [talk, answerMic]
-function live(on: boolean) {
-  for (const mic of mics) mic.classList.toggle("live", on)
+function micDraft(mic: HTMLButtonElement) {
+  return mic === answerMic ? asked.draft : null
 }
-let press: { key: number | string; start: Promise<void> } | undefined
+let press: { mic: HTMLButtonElement; key: number | string; start: Promise<void> } | undefined
 let mouseHeld = false
-function hold(key: number | string) {
-  live(true)
-  const start = action("press")
-  press = { key, start }
+function hold(mic: HTMLButtonElement, key: number | string) {
+  mic.classList.add("live")
+  const start = action("press", micDraft(mic))
+  press = { mic, key, start }
   start.catch(e => {
     if (press?.start === start) {
       press = undefined
-      live(false)
+      mic.classList.remove("live")
     }
     error(e)
   })
@@ -352,21 +352,21 @@ for (const mic of mics) mic.onpointerdown = e => {
   if (isWindows && e.pointerType === "mouse") {
     // Rust owns release even if the overlay causes a blur or lostpointercapture.
     mouseHeld = true
-    live(true)
-    void action("mouseHold").catch(error).finally(() => {
+    mic.classList.add("live")
+    void action("mouseHold", micDraft(mic)).catch(error).finally(() => {
       mouseHeld = false
-      live(false)
+      mic.classList.remove("live")
     })
     return
   }
   mic.setPointerCapture(e.pointerId)
-  hold(e.pointerId)
+  hold(mic, e.pointerId)
 }
 function release(end: "send" | "keep" | "cancel", key?: number | string) {
   if (!press || (key !== undefined && press.key !== key)) return
-  const { start } = press
+  const { start, mic } = press
   press = undefined
-  live(false)
+  mic.classList.remove("live")
   void start.then(() => action("release", end), () => {}).catch(error)
 }
 for (const mic of mics) {
@@ -375,7 +375,7 @@ for (const mic of mics) {
   mic.onkeydown = e => {
     if (e.key !== " " && e.key !== "Enter") return
     e.preventDefault()
-    if (!press && !mouseHeld && !e.repeat) hold(e.key)
+    if (!press && !mouseHeld && !e.repeat) hold(mic, e.key)
   }
   mic.onkeyup = e => release("send", e.key)
   mic.onblur = () => { if (typeof press?.key === "string") release("keep") }
@@ -423,6 +423,7 @@ window.addEventListener("blur", () => togglePicker(false))
 const question = $("question")
 const asked = questions(question, answerMic, {
   submit: (id, reply) => action("answer", { id, ...reply }),
+  discard: draft => action("discardTake", draft),
   step: draft => { action("draft", draft).catch(error) },
   change: () => { cover().catch(error) },
 })

@@ -1,6 +1,6 @@
 //! Recordings on their way to OpenCode. Desktop and Android share this queue.
 //! A recording leaves it only when it was delivered or the user discards it.
-use crate::client::{Client, Upload};
+use crate::client::{Client, Upload, VoiceReply};
 use crate::conversation::reconnect_delay;
 use anyhow::{Context, Result};
 use serde::Serialize;
@@ -17,6 +17,8 @@ pub struct Recording {
     pub files: Arc<Vec<Upload>>,
     // A model to select before delivery.
     pub model: Option<String>,
+    // The single question this recording answers, fixed across retries.
+    pub reply: Option<VoiceReply>,
 }
 
 impl Recording {
@@ -27,6 +29,7 @@ impl Recording {
             listener,
             files,
             model: None,
+            reply: None,
         }
     }
 }
@@ -35,7 +38,7 @@ pub enum Event {
     // The upload moved, stopped or finished.
     Changed,
     Created,
-    Delivered,
+    Delivered(Option<String>),
     Failed,
 }
 
@@ -66,20 +69,31 @@ pub struct Status {
     pub error: Option<String>,
 }
 
+struct Pending {
+    recording: Arc<Recording>,
+    // Only an explicit retry can release this recording, even if it is behind another.
+    error: Option<String>,
+}
+
 #[derive(Default)]
 struct Queue {
     session: Option<String>,
     // For creating the session with its first recording.
     model: String,
-    items: VecDeque<Arc<Recording>>,
+    items: VecDeque<Pending>,
     progress: f64,
-    error: Option<String>,
     // Part of an answer to a question. The question itself keeps the recording.
     answer: Option<Arc<Recording>>,
     task: Option<tauri::async_runtime::JoinHandle<()>>,
     // Changes made by a task that was stopped are ignored.
     run: u64,
     delivered: u64,
+}
+
+impl Queue {
+    fn error(&self) -> Option<&String> {
+        self.items.front()?.error.as_ref()
+    }
 }
 
 #[derive(Clone, Default)]
@@ -112,8 +126,9 @@ impl Outbox {
         q.items.is_empty() && q.answer.is_none()
     }
 
+    #[cfg(any(test, not(target_os = "android")))]
     pub fn failed(&self) -> bool {
-        self.lock().error.is_some()
+        self.lock().error().is_some()
     }
 
     #[cfg(not(target_os = "android"))]
@@ -128,34 +143,37 @@ impl Outbox {
 
     pub fn status(&self) -> Option<Status> {
         let q = self.lock();
-        q.answer.as_ref().or(q.items.front())?;
+        if q.answer.is_none() && q.items.is_empty() {
+            return None;
+        }
         Some(Status {
             progress: q.progress,
             waiting: q.items.len().saturating_sub(1),
-            error: q.error.clone(),
+            error: q.error().cloned(),
         })
     }
 
     pub fn push(&self, recording: Recording, host: Arc<dyn Host>) {
-        self.lock().items.push_back(Arc::new(recording));
-        // Order matters. Wait behind a recording that could not be sent.
-        if !self.failed() {
-            self.start(host.clone());
-        }
+        self.lock().items.push_back(Pending {
+            recording: Arc::new(recording),
+            error: None,
+        });
+        self.start(host.clone());
         host.event(Event::Changed);
     }
 
     // Keep a recording until the user decides whether to send it.
     pub fn hold(&self, recording: impl Into<Arc<Recording>>, reason: &str) {
-        let mut q = self.lock();
-        q.items.push_back(recording.into());
-        if q.task.is_none() {
-            q.error.get_or_insert_with(|| reason.into());
-        }
+        self.lock().items.push_back(Pending {
+            recording: recording.into(),
+            error: Some(reason.into()),
+        });
     }
 
     pub fn retry(&self, host: Arc<dyn Host>) {
-        self.lock().error = None;
+        if let Some(item) = self.lock().items.front_mut() {
+            item.error = None;
+        }
         self.start(host.clone());
         host.event(Event::Changed);
     }
@@ -163,12 +181,14 @@ impl Outbox {
     pub fn discard(&self, host: Arc<dyn Host>) {
         {
             let mut q = self.lock();
-            if q.error.is_none() {
+            if q.error().is_none() {
                 return;
             }
             q.items.pop_front();
+            q.progress = 0.;
         }
-        self.retry(host);
+        self.start(host.clone());
+        host.event(Event::Changed);
     }
 
     pub fn stop(&self) {
@@ -176,22 +196,20 @@ impl Outbox {
         if let Some(task) = q.task.take() {
             task.abort();
             q.run += 1;
-            if !q.items.is_empty() {
-                q.error = Some("Stopped".into());
+            if let Some(item) = q.items.front_mut() {
+                item.error.get_or_insert_with(|| "Stopped".into());
             }
         }
     }
 
     pub fn clear(&self) {
         self.stop();
-        let mut q = self.lock();
-        q.items.clear();
-        q.error = None;
+        self.lock().items.clear();
     }
 
     fn start(&self, host: Arc<dyn Host>) {
         let mut q = self.lock();
-        if q.task.is_some() || q.items.is_empty() {
+        if q.task.is_some() || q.items.is_empty() || q.error().is_some() {
             return;
         }
         q.run += 1;
@@ -208,11 +226,17 @@ impl Outbox {
                     return;
                 }
                 q.progress = 0.;
-                let Some(item) = q.items.front().cloned() else {
+                let Some(item) = q.items.front() else {
                     q.task = None;
                     return;
                 };
-                item
+                if item.error.is_some() {
+                    q.task = None;
+                    drop(q);
+                    host.event(Event::Failed);
+                    return;
+                }
+                item.recording.clone()
             };
             let mut attempt = 0;
             let result = loop {
@@ -233,13 +257,14 @@ impl Outbox {
                     return;
                 }
                 if let Err(e) = result {
-                    q.error = Some(describe(&e));
+                    q.items.front_mut().unwrap().error = Some(describe(&e));
                     q.task = None;
                     Event::Failed
                 } else {
                     q.items.pop_front();
+                    q.progress = 0.;
                     q.delivered += 1;
-                    Event::Delivered
+                    Event::Delivered(item.reply.as_ref().map(|reply| reply.id.clone()))
                 }
             };
             let failed = matches!(event, Event::Failed);
@@ -269,7 +294,10 @@ impl Outbox {
             api.set_model(&session, model).await?;
         }
         api.send(&session, item, None, &self.progress(host)).await?;
-        api.answer_by_voice(&session).await
+        if let Some(reply) = &item.reply {
+            api.reply(&session, &reply.id, &reply.answer).await?;
+        }
+        Ok(())
     }
 
     fn progress<'a>(&'a self, host: &'a dyn Host) -> impl Fn(f64) + Sync + 'a {
@@ -363,7 +391,8 @@ mod tests {
                     return self.progress.lock().unwrap().push(progress);
                 }
                 Event::Created => "created",
-                Event::Delivered => "delivered",
+                Event::Delivered(None) => "delivered",
+                Event::Delivered(Some(_)) => "answered",
                 Event::Failed => "failed",
             };
             self.events.lock().unwrap().send(name).unwrap();
@@ -399,6 +428,108 @@ mod tests {
     }
 
     #[test]
+    fn interrupted_recordings_need_individual_decisions_behind_an_upload() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = format!("http://{}", listener.local_addr().unwrap());
+        let (prompts, received) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            // Normal messages never query or answer a form.
+            for _ in 0..3 {
+                let (socket, _) = listener.accept().unwrap();
+                let (path, body) = request(&socket);
+                assert!(path.starts_with("POST /api/session/ses_a/prompt"));
+                prompts.send((socket, body["id"].clone())).unwrap();
+            }
+        });
+        let (events, seen) = mpsc::channel();
+        let outbox = Outbox::new(Some("ses_a".into()), String::new());
+        let host = Arc::new(Screen {
+            api: Client::authenticated(server, "test", true).unwrap(),
+            outbox: outbox.clone(),
+            events: Mutex::new(events),
+            progress: Default::default(),
+        });
+        let recording = || Recording::new(vec![1; 512], None, Default::default());
+        let next = || seen.recv_timeout(Duration::from_secs(5)).unwrap();
+        let prompt = || received.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        outbox.push(recording(), host.clone());
+        let (first, _) = prompt();
+        // The server is still processing the first recording.
+        outbox.hold(recording(), "Interrupted");
+        let kept = recording();
+        let expected = json!(kept.id);
+        outbox.hold(kept, "Question closed");
+        let last = recording();
+        let tail = json!(last.id);
+        outbox.push(last, host.clone());
+        assert_eq!(outbox.status().unwrap().waiting, 3);
+        assert!(!outbox.failed());
+        respond(first, 200, "{}");
+        assert_eq!((next(), next()), ("delivered", "failed"));
+        let status = outbox.status().unwrap();
+        assert_eq!(status.error.as_deref(), Some("Interrupted"));
+        assert_eq!(status.waiting, 2);
+        assert_eq!(status.progress, 0.);
+        outbox.discard(host.clone());
+        let status = outbox.status().unwrap();
+        assert_eq!(status.error.as_deref(), Some("Question closed"));
+        assert_eq!(status.waiting, 1);
+        assert!(received.try_recv().is_err());
+        outbox.retry(host);
+        for id in [expected, tail] {
+            let (socket, actual) = prompt();
+            assert_eq!(actual, id);
+            respond(socket, 200, "{}");
+            assert_eq!(next(), "delivered");
+        }
+        worker.join().unwrap();
+        assert!(outbox.is_empty());
+    }
+
+    #[test]
+    fn retry_only_answers_the_original_question() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = format!("http://{}", listener.local_addr().unwrap());
+        let mut item = Recording::new(vec![1; 512], None, Default::default());
+        item.reply = Some(VoiceReply {
+            id: "frm_original".into(),
+            answer: json!({"q0":"Spoken"}),
+        });
+        let id = item.id.clone();
+        let worker = std::thread::spawn(move || {
+            for status in [502, 409] {
+                let (socket, _) = listener.accept().unwrap();
+                let (path, body) = request(&socket);
+                assert!(path.starts_with("POST /api/session/ses_a/prompt"));
+                assert_eq!(body["id"], id);
+                respond(socket, 200, "{}");
+                let (socket, _) = listener.accept().unwrap();
+                let (path, body) = request(&socket);
+                assert!(path.starts_with("POST /api/session/ses_a/form/frm_original/reply"));
+                assert_eq!(body, json!({"answer":{"q0":"Spoken"}}));
+                // The first acknowledgement is lost. The original form has since closed.
+                respond(socket, status, "{}");
+            }
+        });
+        let (events, seen) = mpsc::channel();
+        let outbox = Outbox::new(Some("ses_a".into()), String::new());
+        let host = Arc::new(Screen {
+            api: Client::authenticated(server, "test", true).unwrap(),
+            outbox: outbox.clone(),
+            events: Mutex::new(events),
+            progress: Default::default(),
+        });
+        outbox.push(item, host);
+        assert_eq!(
+            seen.recv_timeout(Duration::from_secs(8)).unwrap(),
+            "answered"
+        );
+        worker.join().unwrap();
+        assert!(outbox.is_empty());
+    }
+
+    #[test]
     fn recordings_arrive_once_and_in_order_or_stay_with_the_user() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let server = format!("http://{}", listener.local_addr().unwrap());
@@ -407,16 +538,12 @@ mod tests {
             for (n, socket) in listener.incoming().enumerate() {
                 let socket = socket.unwrap();
                 let (path, body) = request(&socket);
-                if path.starts_with("GET /api/session/ses_a/form") {
-                    respond(socket, 200, r#"{"data":[]}"#);
-                    continue;
-                }
                 assert!(path.starts_with("POST /api/session/ses_a/prompt"), "{path}");
                 prompts.send(body["id"].clone()).unwrap();
                 match n {
                     // The server has the recording, but its response is lost.
                     0 => drop(socket),
-                    3 => respond(socket, 500, "{}"),
+                    2 => respond(socket, 500, "{}"),
                     _ => respond(socket, 200, "{}"),
                 }
             }

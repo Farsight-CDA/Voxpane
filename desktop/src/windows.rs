@@ -773,7 +773,7 @@ async fn run(window: &Popup, op: &str, value: Value) -> Result<Value> {
         );
         let (done, ended) = tokio::sync::oneshot::channel();
         app.state::<std::sync::mpsc::Sender<Input>>()
-            .send(Input::MouseHold(label.into(), done))?;
+            .send(Input::MouseHold(label.into(), value, done))?;
         ended.await.context("Microphone already in use")?;
         return Ok(Value::Null);
     }
@@ -789,7 +789,7 @@ async fn run(window: &Popup, op: &str, value: Value) -> Result<Value> {
             card.files = crate::client::uploads(value)?.into();
         } else {
             let input = if op == "press" {
-                Input::Button(label.into())
+                Input::Button(label.into(), value)
             } else {
                 Input::ButtonEnd(label.into(), serde_json::from_value(value)?)
             };
@@ -818,9 +818,14 @@ async fn run(window: &Popup, op: &str, value: Value) -> Result<Value> {
         notify(app, label);
         return Ok(Value::Null);
     }
-    if op == "draft" {
+    if matches!(op, "draft" | "discardTake") {
         let mut s = state(app);
-        s.cards.get_mut(label).context("Card closed")?.draft = value;
+        let card = s.cards.get_mut(label).context("Card closed")?;
+        if op == "discardTake" {
+            card.takes.discard(&value)?;
+        } else {
+            card.draft = value;
+        }
         return Ok(Value::Null);
     }
     if op == "resize" && label != "settings" {

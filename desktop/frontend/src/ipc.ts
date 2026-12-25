@@ -82,8 +82,8 @@ type View = { index: number; y: number }
 type Asset = { index: number; path: string }
 type Actions = {
   answerPreview: []
-  mouseHold: []
-  press: []
+  mouseHold: [draft: import("./question").Draft | null]
+  press: [draft: import("./question").Draft | null]
   release: [end: "send" | "keep" | "cancel"]
   retryUpload: []
   discardUpload: []
@@ -116,7 +116,8 @@ type Actions = {
   close: []
   escape: []
   stop: []
-  draft: [draft: import("./question").Draft]
+  draft: [draft: import("./question").Draft | null]
+  discardTake: [draft: import("./question").Draft]
   answer: [value: { id: string } & import("./question").Reply]
 }
 

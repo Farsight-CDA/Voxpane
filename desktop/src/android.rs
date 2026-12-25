@@ -11,7 +11,7 @@ mod sessions;
 
 use anyhow::{ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
-use client::{Client, Model};
+use client::{Client, Model, Question, VoiceTarget};
 use futures_util::StreamExt;
 use outbox::{Outbox, Recording};
 use serde_json::{json, Value};
@@ -157,14 +157,14 @@ impl outbox::Host for AppHost {
     }
 
     fn event(&self, event: outbox::Event) {
-        let kind = match event {
-            outbox::Event::Changed => "changed",
-            outbox::Event::Created => "created",
-            outbox::Event::Delivered => "delivered",
-            outbox::Event::Failed => "failed",
+        let (kind, answered) = match event {
+            outbox::Event::Changed => ("changed", None),
+            outbox::Event::Created => ("created", None),
+            outbox::Event::Delivered(id) => ("delivered", id),
+            outbox::Event::Failed => ("failed", None),
         };
         let detail = json!({
-            "event":kind,"session":self.outbox.session(),"upload":self.outbox.status()
+            "event":kind,"session":self.outbox.session(),"upload":self.outbox.status(),"answered":answered
         });
         if let Some(window) = self.app.get_webview_window("main") {
             let _ = window.eval(format!(
@@ -509,12 +509,16 @@ impl Connection {
                 let listener = client::listener_for(&self.models, model, &self.listening_model)
                     .unwrap_or_else(|_| self.models.iter().find(|m| m.audio).map(|m| m.id.clone()));
                 let mut recording = Recording::new(wav, listener, Default::default());
-                let question = self.voice.question.as_ref();
-                if let Some((id, key)) =
-                    question.and_then(|q| Some((&q.id, q.part(&input["draft"])?)))
-                {
-                    self.takes.hold(id, key, recording);
-                    return Ok(input["draft"].take());
+                let mut held =
+                    (input["keep"] == true || finished.is_err()).then_some("Interrupted");
+                match Question::target(self.voice.question.as_ref(), &input["draft"]) {
+                    VoiceTarget::Message => {}
+                    VoiceTarget::Closed => held = Some("Question closed"),
+                    VoiceTarget::Reply(reply) => recording.reply = Some(reply),
+                    VoiceTarget::Part(id, key) => {
+                        self.takes.hold(id, key, recording);
+                        return Ok(input["draft"].take());
+                    }
                 }
                 if self.outbox.session().is_none() {
                     self.outbox.set_model(model);
@@ -523,12 +527,16 @@ impl Connection {
                 }
                 self.selected = model.to_owned();
                 recording.files = client::uploads(input["files"].take())?.into();
-                if input["keep"] == true || finished.is_err() {
-                    self.outbox.hold(recording, "Interrupted");
+                if let Some(reason) = held {
+                    self.outbox.hold(recording, reason);
                 } else {
                     self.outbox.push(recording, self.host(app)?);
                 }
                 Ok(json!({"upload":self.outbox.status()}))
+            }
+            "discardTake" => {
+                self.takes.discard(&input)?;
+                Ok(Value::Null)
             }
             "retryUpload" => {
                 self.outbox.retry(self.host(app)?);

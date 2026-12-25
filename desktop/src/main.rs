@@ -27,11 +27,11 @@ mod win_input;
 mod windows;
 
 use anyhow::{ensure, Context, Result};
-use client::{Client, Model, Page};
+use client::{Client, Model, Page, Question, VoiceTarget};
 use futures_util::StreamExt;
 use outbox::{Outbox, Recording};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{json, Value};
 use std::{
     collections::HashMap,
     sync::{mpsc, Arc, Mutex},
@@ -336,7 +336,12 @@ impl outbox::Host for CardHost {
                         s.connection.sessions.set_open(&id, true);
                     }
                 }
-                outbox::Event::Delivered => card.refresh(),
+                outbox::Event::Delivered(answered) => {
+                    if let Some(id) = answered {
+                        card.voice.question.take_if(|q| q.id == id);
+                    }
+                    card.refresh();
+                }
                 outbox::Event::Failed => {
                     card.activity(card.voice.busy);
                     reveal = std::mem::take(&mut card.hidden);
@@ -513,8 +518,10 @@ fn submit(
     listener: Option<String>,
     wav: Vec<u8>,
     interrupted: bool,
+    draft: Value,
 ) -> Result<()> {
     let mut recording = Recording::new(wav, listener, Default::default());
+    let mut held = interrupted.then_some("Interrupted");
     let label = if let Some(label) = target {
         let mut s = state(app);
         let listener = s.cards.get(&label).map(|c| s.listener_for(&c.model));
@@ -522,16 +529,16 @@ fn submit(
             recording.listener = listener;
         }
         let card = s.cards.get_mut(&label).context("Card closed")?;
-        let part = card.voice.question.as_ref().and_then(|question| {
-            let key = question.part(&card.draft)?;
-            Some((question.id.clone(), key.to_owned()))
-        });
-        if let Some((question, key)) = part {
-            card.takes.hold(&question, &key, recording);
-            let draft = card.draft.clone();
-            drop(s);
-            windows::emit(app, &label, "question-take", &draft);
-            return Ok(());
+        match Question::target(card.voice.question.as_ref(), &draft) {
+            VoiceTarget::Message => {}
+            VoiceTarget::Closed => held = Some("Question closed"),
+            VoiceTarget::Reply(reply) => recording.reply = Some(reply),
+            VoiceTarget::Part(id, key) => {
+                card.takes.hold(id, key, recording);
+                drop(s);
+                windows::emit(app, &label, "question-take", &draft);
+                return Ok(());
+            }
         }
         label
     } else {
@@ -555,8 +562,8 @@ fn submit(
         card.closing = false;
         (card.outbox.clone(), recording.files.clone())
     };
-    if interrupted {
-        outbox.hold(recording, "Interrupted");
+    if let Some(reason) = held {
+        outbox.hold(recording, reason);
     } else {
         outbox.push(recording, host);
     }
@@ -569,9 +576,9 @@ fn submit(
 }
 
 enum Input {
-    Button(String),
+    Button(String, Value),
     #[cfg(windows)]
-    MouseHold(String, tokio::sync::oneshot::Sender<()>),
+    MouseHold(String, Value, tokio::sync::oneshot::Sender<()>),
     ButtonEnd(String, End),
     #[cfg(not(windows))]
     Press,
@@ -592,9 +599,9 @@ enum End {
 
 enum Trigger {
     Hotkey,
-    Button,
+    Button(Value),
     #[cfg(windows)]
-    Mouse,
+    Mouse(Value),
 }
 
 fn record(
@@ -604,7 +611,7 @@ fn record(
     trigger: Trigger,
 ) -> Result<()> {
     let button = !matches!(trigger, Trigger::Hotkey);
-    let (target, prefs, model, listener) = {
+    let (target, prefs, model, listener, draft) = {
         let s = state(app);
         ensure!(s.client.is_some(), "Not connected to OpenCode");
         let target = target.filter(|id| {
@@ -626,7 +633,22 @@ fn record(
             s.prefs.model.clone()
         };
         let listener = s.listener_for(card.map_or(&model, |c| &c.model))?;
-        (target, s.prefs.clone(), model, listener)
+        // The global shortcut follows the expanded dialog on the focused card.
+        let draft = match &trigger {
+            Trigger::Hotkey => card
+                .filter(|c| {
+                    c.voice
+                        .question
+                        .as_ref()
+                        .is_some_and(|q| c.draft["id"] == q.id)
+                })
+                .map(|c| c.draft.clone())
+                .unwrap_or_default(),
+            Trigger::Button(draft) => draft.clone(),
+            #[cfg(windows)]
+            Trigger::Mouse(draft) => draft.clone(),
+        };
+        (target, s.prefs.clone(), model, listener, draft)
     };
     let indicator = feedback::Indicator::new(app);
     let capture = audio::Capture::start(&prefs.mic)?;
@@ -656,17 +678,14 @@ fn record(
     let cancelable = true;
     #[cfg(not(windows))]
     let cancelable = !escapes.is_empty();
-    let answering = target.as_ref().is_some_and(|id| {
-        let s = state(app);
-        s.cards.get(id).is_some_and(|c| c.voice.question.is_some())
-    });
+    let answering = !draft.is_null();
     let label = match &target {
         Some(_) if answering => "Recording answer",
         Some(_) => "Recording follow-up",
         None => "Recording",
     };
     indicator.started(label, cancelable);
-    if let Some(id) = &target {
+    if let Some(id) = target.as_ref().filter(|_| answering) {
         windows::emit(app, id, "voice-recording", &true.into());
     }
     feedback::sound(true);
@@ -677,7 +696,7 @@ fn record(
     let mut interrupted = false;
     let end = loop {
         #[cfg(windows)]
-        let input = if matches!(trigger, Trigger::Mouse) {
+        let input = if matches!(trigger, Trigger::Mouse(_)) {
             if let Some(end) = win_input::microphone_end() {
                 break Ok(end);
             }
@@ -693,7 +712,7 @@ fn record(
         match input {
             #[cfg(windows)]
             Ok(Input::MouseHold(..)) => continue,
-            Ok(Input::Button(_)) => continue,
+            Ok(Input::Button(..)) => continue,
             Ok(Input::ButtonEnd(label, end)) => {
                 if button && target.as_ref() == Some(&label) {
                     interrupted = matches!(end, End::Keep);
@@ -711,7 +730,7 @@ fn record(
             event => break event,
         }
     };
-    if let Some(id) = &target {
+    if let Some(id) = target.as_ref().filter(|_| answering) {
         windows::emit(app, id, "voice-recording", &false.into());
     }
     let take = if matches!(end, Ok(Input::Release)) {
@@ -738,7 +757,7 @@ fn record(
     if let Some(take) = take? {
         drop(indicator);
         feedback::sound(false);
-        submit(app, target, model, listener, take, interrupted)?
+        submit(app, target, model, listener, take, interrupted, draft)?
     } else {
         indicator.quiet();
     }
@@ -891,11 +910,11 @@ fn main() {
                     #[cfg(windows)]
                     let mut mouse_done = None;
                     let (target, trigger) = match pressed {
-                        Input::Button(id) => (Some(id), Trigger::Button),
+                        Input::Button(id, draft) => (Some(id), Trigger::Button(draft)),
                         #[cfg(windows)]
-                        Input::MouseHold(id, done) => {
+                        Input::MouseHold(id, draft, done) => {
                             mouse_done = Some(done);
-                            (Some(id), Trigger::Mouse)
+                            (Some(id), Trigger::Mouse(draft))
                         }
                         #[cfg(not(windows))]
                         Input::Press => (windows::focused(&handle), Trigger::Hotkey),

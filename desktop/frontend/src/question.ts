@@ -6,8 +6,9 @@ export type Draft = { id: string; key: string }
 
 type Hooks = {
   submit: (id: string, reply: Reply) => Promise<void>
+  discard: (draft: Draft) => Promise<void>
   // The step a new recording would answer.
-  step?: (draft: Draft) => void
+  step?: (draft: Draft | null) => void
   // Opened, collapsed, replaced or settled.
   change?: () => void
 }
@@ -22,7 +23,7 @@ function element<K extends keyof HTMLElementTagNameMap>(tag: K, className: strin
 }
 
 // Questions from the agent, one at a time, in a dialog over the current answer.
-export function questions(panel: HTMLElement, mic: HTMLButtonElement, { submit, step: moved, change }: Hooks) {
+export function questions(panel: HTMLElement, mic: HTMLButtonElement, { submit, discard, step: moved, change }: Hooks) {
   panel.innerHTML = `<div class="question-dialog" role="dialog" aria-label="Question from the agent">
     <div class="question-head">
       <b>Question</b>
@@ -85,14 +86,13 @@ export function questions(panel: HTMLElement, mic: HTMLButtonElement, { submit, 
   }
 
   // A read that started before the reply can still contain this question.
-  function settle(id = current?.id) {
-    if (!id) return
+  function settle(id: string) {
     settled = id
     if (current?.id === id) render(null)
   }
 
   function go(next: number) {
-    if (!current || sending() || live || next < 0 || next >= current.fields.length) return
+    if (!current || dialog.inert || live || next < 0 || next >= current.fields.length) return
     step = next
     update()
     moved?.({ id: current.id, key: field().key })
@@ -100,12 +100,30 @@ export function questions(panel: HTMLElement, mic: HTMLButtonElement, { submit, 
 
   function peek(collapsed: boolean) {
     panel.classList.toggle("collapsed", collapsed)
+    moved?.(collapsed || !current ? null : { id: current.id, key: field().key })
     change?.()
   }
 
-  function choose({ key, multiple }: Field, value: string) {
-    if (!current || sending() || live) return
+  async function choose({ key, multiple }: Field, value?: string) {
+    if (!current || dialog.inert || live) return
     const previous = replies.get(key)
+    // Both Discard and choosing an option replace the recording kept by the native app.
+    if (previous === "voice") {
+      const question = current
+      error.textContent = ""
+      dialog.inert = true
+      try {
+        await discard({ id: question.id, key })
+      } catch (e) {
+        if (current === question) error.textContent = String(e)
+        return
+      } finally {
+        if (current === question) dialog.inert = false
+      }
+      if (current !== question) return
+      replies.delete(key)
+    }
+    if (value === undefined) return update()
     const values = new Set(multiple && previous !== "voice" ? previous : [])
     if (!values.delete(value)) values.add(value)
     if (values.size) replies.set(key, values)
@@ -185,6 +203,10 @@ export function questions(panel: HTMLElement, mic: HTMLButtonElement, { submit, 
     const bare = !!next && !page
     if (current?.id === next?.id && panel.classList.contains("bare") === bare) return
     panel.classList.toggle("bare", bare)
+    const label = bare ? "Minimize question" : "Show page"
+    $("peek").title = label
+    $("peek").setAttribute("aria-label", label)
+    $("peek").querySelector("span")!.textContent = label
     if (current?.id !== next?.id) {
       current = next ?? null
       step = 0
@@ -200,7 +222,7 @@ export function questions(panel: HTMLElement, mic: HTMLButtonElement, { submit, 
         return mark
       }) ?? [])
       update()
-      if (current) moved?.({ id: current.id, key: field().key })
+      moved?.(current && { id: current.id, key: field().key })
     }
     panel.hidden = !current
     change?.()
@@ -209,7 +231,7 @@ export function questions(panel: HTMLElement, mic: HTMLButtonElement, { submit, 
   back.onclick = () => go(step - 1)
   forward.onclick = () => go(step + 1)
   confirm.onclick = () => last() ? void send() : go(step + 1)
-  $("discard").onclick = () => { if (current && replies.delete(field().key)) update() }
+  $("discard").onclick = () => { if (current) void choose(field()) }
   $("peek").onclick = () => peek(true)
   chip.onclick = () => peek(false)
 
@@ -230,7 +252,6 @@ export function questions(panel: HTMLElement, mic: HTMLButtonElement, { submit, 
       if (field().key === key && !last()) go(step + 1)
     },
     get draft(): Draft | null { return current && { id: current.id, key: field().key } },
-    get asking() { return !!current },
     // Some parts were answered by voice but not sent yet.
     get recorded() { return !!current && [...replies.values()].includes("voice") },
     // Covers the page, unlike the collapsed bar or a question without a page.
