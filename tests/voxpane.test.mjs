@@ -71,6 +71,20 @@ test("voice_update mixes status, history and isolated errors in request order", 
   }
 })
 
+test("voice updates omit the default variant from model choices", async () => {
+  const model = { providerID: "test", id: "audio", variant: "default" }
+  const client = {
+    session: { get: async () => ({ ...voiceInfo("ses_test"), model, time: {} }), inbox: { list: async () => [] } },
+    message: { list: async () => ({ data: [
+      { type: "assistant", id: "msg_answer", model, finish: "stop", content: [{ type: "text", text: "Hello" }], time: { created: 1000, completed: 1900 } },
+      { type: "user", metadata: { voxpane: true }, time: { created: 0 } },
+    ], cursor: {} }) },
+    experimental: { job: { list: async () => [] } },
+  }
+  expect(await readUpdate(client, "ses_test", "", context.signal)).toMatchObject({
+    model: "test/audio", answers: [{ model: "test/audio" }] })
+})
+
 test("voice updates pair completed pages with job activity across idle boundaries", async () => {
   const sessionID = "ses_test"
   const model = { providerID: "test", id: "audio", variant: "high" }

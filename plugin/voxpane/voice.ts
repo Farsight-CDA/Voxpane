@@ -310,8 +310,7 @@ export async function readUpdate(client: OpenCodeClient, sessionID: string, afte
     if (info.time.idle === current.time.idle && info.time.busy === current.time.busy) {
       const busy = (current.time.busy ?? 0) > (current.time.idle ?? 0) || owners.length > 0
         || inbox.some(item => item.type === "user")
-      const m = current.model
-      const model = m ? `${m.providerID}/${m.id}${m.variant ? "#" + m.variant : ""}` : ""
+      const model = current.model ? modelChoice(current.model) : ""
       const question = busy ? await pendingQuestion(client, sessionID, signal) : null
       return { ...result, title: current.title ?? "", model, busy, owners, question }
     }
@@ -373,8 +372,7 @@ async function completed(client: OpenCodeClient, sessionID: string, after: strin
       start = undefined
       if (!voice) continue
       const text = m.content.filter(p => p.type === "text").map(p => p.text).join("\n").trim()
-      const { providerID, id, variant } = m.model
-      if (text) answers.push({ id: m.id, text, seconds, model: `${providerID}/${id}${variant ? "#" + variant : ""}` })
+      if (text) answers.push({ id: m.id, text, seconds, model: modelChoice(m.model) })
     } else if (m.type === "idle") {
       after = m.id
       if (voice && m.outcome === "failed") answers.push({ id: m.id, text: "", model: "", seconds: 0 })
@@ -386,6 +384,11 @@ async function completed(client: OpenCodeClient, sessionID: string, after: strin
 }
 
 const modelPattern = /^([^/#\s]+)\/([^#\s]+)(?:#([^#\s]+))?$/
+
+// OpenCode reports "default" when no reasoning level is selected. It is not one of the model's variants.
+function modelChoice({ providerID, id, variant }: { providerID: string, id: string, variant?: string }) {
+  return `${providerID}/${id}${variant && variant !== "default" ? "#" + variant : ""}`
+}
 
 function voiceNotice(id: string) {
   return `${marker} Listen to ${id}.`
