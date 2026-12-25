@@ -54,16 +54,15 @@ export function questions(panel: HTMLElement, mic: HTMLButtonElement, { submit, 
   let step = 0
   let live = false
   let note = ""
-  // The question whose answer is on its way. Another one can be on screen meanwhile.
-  let submitted = ""
+  // The next question can appear before the previous submission finishes.
+  let submitting = false
   let replies = new Map<string, Set<string> | "voice">()
 
   const field = () => current!.fields[step]
-  const sending = () => !!current && submitted === current.id
   const last = () => step === current!.fields.length - 1
 
   async function send() {
-    if (!current || submitted) return
+    if (!current || submitting) return
     const { id, fields } = current
     const reply: Reply = { answer: {}, voice: [] }
     for (const { key, multiple } of fields) {
@@ -72,16 +71,14 @@ export function questions(panel: HTMLElement, mic: HTMLButtonElement, { submit, 
       else if (value) reply.answer[key] = multiple ? [...value] : [...value][0]
     }
     error.textContent = ""
-    submitted = id
-    dialog.inert = true
+    submitting = dialog.inert = true
     try {
       await submit(id, reply)
       settle(id)
     } catch (e) {
       if (current?.id === id) error.textContent = String(e)
     } finally {
-      submitted = ""
-      dialog.inert = false
+      submitting = dialog.inert = false
     }
   }
 
@@ -213,7 +210,7 @@ export function questions(panel: HTMLElement, mic: HTMLButtonElement, { submit, 
       replies = new Map()
       error.textContent = ""
       panel.classList.remove("collapsed")
-      dialog.inert = sending()
+      dialog.inert = submitting
       sizes.disconnect()
       list.replaceChildren(...current?.fields.map(build) ?? [])
       steps.replaceChildren(...current?.fields.map((_, i) => {

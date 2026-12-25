@@ -58,9 +58,10 @@ const asked = questions(el("question"), answerMic, {
     if (busy) throw Error("Try again in a moment")
     // Other conversations stay usable while the recordings are sent.
     const session = current
-    await invoke("answer", { id, ...reply, files: reply.voice.length ? sheet.files : [] })
+    const files = reply.voice.length ? sheet.files : []
+    await invoke("answer", { id, ...reply, files })
     if (session !== current) return
-    if (reply.voice.length) sheet.clear()
+    if (files.length) sheet.removeSent(files)
     schedule()
   },
 })
@@ -1066,6 +1067,8 @@ async function updates() {
       deferred = update
       return
     }
+    // Keep deferred pages, but the recording may have changed the outbox since this read.
+    const delayed = !!deferred
     deferred = undefined
     if (update.busy || update.pages.length) blocked = undefined
     offerBlocked()
@@ -1079,11 +1082,11 @@ async function updates() {
       return
     }
     if (update.busy || update.pages.length || update.errors.length || Date.now() - sentAt > 5000) pendingSend = false
-    upload.render(update.upload)
+    if (!delayed) upload.render(update.upload)
     workingState(update.busy || pendingSend)
     asked.render(update.question, pages.length > 0)
     status(update.errors.join(" · ") || blocked?.reason || (working || ready ? "" : "Tap to enable the microphone"))
-    if (update.refresh) schedule()
+    if (delayed || update.refresh) schedule()
     else if (working) schedule(3000)
   } catch (e) {
     if (epoch === version && !busy) offerRefresh(e)

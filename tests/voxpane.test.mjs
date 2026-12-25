@@ -887,7 +887,9 @@ test("listen resolves the requested attachment, isolates generation and cleans u
     const absorbed = await request(compacted())
     expect(absorbed.tools.listen).toBeDefined()
     expect(absorbed.messages).toEqual(compacted())
+    const reads = listMessages.mock.calls.length
     expect(await listen(last)).toEqual({ content: "transcript" })
+    expect(listMessages.mock.calls.length).toBe(reads + 1)
     const typed = { sessionID, prompt: { text: "typed" } }
     await hooks.prompt(typed)
     history.push({ type: "user", metadata: typed.metadata })

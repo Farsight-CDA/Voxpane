@@ -123,7 +123,8 @@ export async function registerVoice(ctx: Plugin.Context) {
         if (current?.metadata?.voxpane !== true || !current.metadata.voxpaneListener) {
           throw new Error("Listening requires a voice request with a listening model.")
         }
-        const request = id ? await latestUser(client, sessionID, m => m.metadata?.voxpaneInput === id, signal) : undefined
+        const request = !id ? undefined : current.metadata.voxpaneInput === id ? current
+          : await latestUser(client, sessionID, m => m.metadata?.voxpaneInput === id, signal)
         if (request?.metadata?.voxpane !== true) throw new Error("Unknown voice input.")
         const file = recording(request)
         if (!file) throw new Error("Recording unavailable.")

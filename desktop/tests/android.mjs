@@ -645,8 +645,23 @@ try {
   assert.deepEqual(await page.evaluate(() => window.discardedTake), { id: "frm_b", key: "q2" })
   assert.equal(await count("send"), sends + 1)
   await shot("last")
+  // Only the files submitted with this reply should disappear on acknowledgement.
+  await page.tap("#attach")
+  await sheet.locator(".clipboard").tap()
+  await sheet.locator(".attachment-heading .dismiss").tap()
+  await page.evaluate(() => { window.answering = new Promise(resolve => { window.finishAnswer = resolve }) })
   await choice("Send all").tap()
+  assert.deepEqual(await page.evaluate(() => window.answered.files.map(f => f.name)), ["clipboard.png"])
+  await page.tap("#attach")
+  await sheet.locator(".clipboard").tap()
+  await page.evaluate(() => { window.photo = new Promise(resolve => { window.finishPhoto = resolve }) })
+  await sheet.locator(".camera").tap()
+  await page.evaluate(() => { finishAnswer(); window.answering = undefined })
   await question.waitFor({ state: "hidden" })
+  await page.evaluate(() => finishPhoto({ name: "next.jpg", data: "YWJj", size: 3 }))
+  await sheet.getByText("next.jpg").waitFor()
+  assert.equal(await sheet.locator("li").count(), 2)
+  await sheet.locator(".attachment-heading .dismiss").tap()
   assert.deepEqual(await answered(), { id: "frm_b", answer: { q0: "Local fix only", q2: "Local fix only" }, voice: ["q1"] })
   // Sending the parts of an answer does not block other conversations.
   await ask({ id: "frm_slow", fields })
@@ -657,8 +672,16 @@ try {
   assert.ok(await question.locator(".question-dialog").evaluate(d => d.inert))
   await page.evaluate(() => { failAnswer(); window.answering = undefined })
   await question.getByText("No connection").waitFor()
+  // A new question must not accept a tap that cannot be sent yet.
+  await page.evaluate(() => { window.answering = new Promise(resolve => { window.finishAnswer = resolve }) })
+  await choice("Local fix only").tap()
+  await ask({ id: "frm_next", fields: [{ ...fields[0], text: "Next question?" }] })
+  await shown.getByText("Next question?").waitFor()
+  assert.ok(await question.locator(".question-dialog").evaluate(d => d.inert))
+  await page.evaluate(() => { finishAnswer(); window.answering = undefined })
   await choice("Local fix only").tap()
   await question.waitFor({ state: "hidden" })
+  assert.equal((await answered()).id, "frm_next")
   // A single question is settled by the recording itself.
   await ask({ id: "frm_c", fields })
   await choice("Answer by voice").click({ delay: 250 })
@@ -775,11 +798,21 @@ try {
   assert.equal(await moving(".progress", "::after"), "none")
   assert.equal(await waiting.isVisible(), false)
   await shot("working")
-  await later(() => { window.dispatchEvent(new Event("voice-refresh")) })
+  // A status read started before recording completes while the microphone is live.
+  await later(() => {
+    window.responses.push(new Promise(resolve => {
+      window.finishRead = () => resolve({ session: "ses_a", busy: false, owners: [], lastAnswerId: "msg_old",
+        pages: [], resume: [], errors: [], upload: null })
+    }))
+    window.dispatchEvent(new Event("voice-refresh"))
+  })
+  await page.waitForFunction(() => !window.responses.length)
+  const beforeInterruption = await count("updates")
   // Leaving the app keeps the recording and asks before sending it.
   await page.hover("#talk")
   await page.mouse.down()
   await page.locator("#talk.live").waitFor()
+  await later(() => finishRead())
   await later(() => {
     Object.defineProperty(document, "hidden", { configurable: true, get: () => true })
     document.dispatchEvent(new Event("visibilitychange"))
@@ -791,6 +824,8 @@ try {
     delete document.hidden
     document.dispatchEvent(new Event("visibilitychange"))
   })
+  await page.waitForFunction(n => calls.filter(c => c === "updates").length > n, beforeInterruption)
+  assert.equal(await note.textContent(), "Not sent · Interrupted")
   await upload.getByRole("button", { name: "Discard" }).tap()
   await note.getByText("Press again to discard").waitFor()
   await shot("upload-discard")

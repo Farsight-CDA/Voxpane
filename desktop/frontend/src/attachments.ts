@@ -155,6 +155,12 @@ export function attachments(trigger: HTMLButtonElement, sources: Sources, change
       return row
     }))
   }
+  // An acknowledgement must not invalidate a file selection still being read.
+  let pendingRemoval: Upload[] | undefined
+  function removeSent(sent: Upload[]) {
+    if (done.disabled) pendingRemoval = sent
+    else render(files.filter(file => !sent.includes(file)))
+  }
   async function update(next: Upload[], added: File[] = [], read?: () => Promise<Upload | Upload[] | null>) {
     if (done.disabled) return
     buttons.forEach(button => button.disabled = true)
@@ -184,6 +190,8 @@ export function attachments(trigger: HTMLButtonElement, sources: Sources, change
     finally {
       buttons.forEach(button => button.disabled = false)
       list.inert = false
+      if (pendingRemoval) removeSent(pendingRemoval)
+      pendingRemoval = undefined
     }
   }
   const camera = dialog.querySelector<HTMLButtonElement>(".camera")
@@ -254,6 +262,7 @@ export function attachments(trigger: HTMLButtonElement, sources: Sources, change
   return {
     dialog,
     open,
+    removeSent,
     close: () => done.click(),
     get files() { return files },
     clear() { render([]) },
