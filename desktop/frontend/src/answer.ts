@@ -11,7 +11,7 @@ const common = `
   a,h3,code,li::marker{color:var(--accent)}a{text-underline-offset:.15em}mark,code{background:var(--tint);padding:.08em .3em;border-radius:4px}body>:first-child{margin-top:0}body>:last-child{margin-bottom:0}
 `
 const mobile = `
-  :root{color-scheme:only dark;background:var(--paper)}
+  :root{color-scheme:only dark;background:var(--paper);touch-action:pan-x pan-y}
   body{padding:16px 18px max(36px,env(safe-area-inset-bottom))}
   pre{overflow:auto}a{cursor:pointer;text-decoration:underline}
 `

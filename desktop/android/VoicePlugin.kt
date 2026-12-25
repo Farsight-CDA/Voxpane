@@ -55,6 +55,8 @@ class VoicePlugin(private val host: Activity) : Plugin(host) {
     private lateinit var settingsBack: OnBackPressedCallback
 
     override fun load(webView: WebView) {
+        // Pinching enlarges the answer in zoom.ts, never the whole app.
+        webView.settings.setSupportZoom(false)
         settingsBack = object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 webView.evaluateJavascript("window.dispatchEvent(new Event('settings-back'))", null)

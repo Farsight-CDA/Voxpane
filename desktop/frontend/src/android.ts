@@ -5,6 +5,7 @@ import { uploads, type Upload } from "./upload"
 import { settingsTabs } from "./tabs"
 import { modelPicker, modelSummary } from "./modelPicker"
 import { startModels } from "./start"
+import { zoomable } from "./zoom"
 import type { Model, Page } from "./ipc"
 
 const el = (id: string) => document.getElementById(id)!
@@ -832,7 +833,7 @@ async function follow(href: string, source: string | null, i: number, download: 
   if (url.origin !== "https://snapshot.invalid") throw Error("Invalid file path")
   const path = url.pathname.slice(1)
   if (!download && path.endsWith(".html")) {
-    const previous = { path: trail.length ? source : null, y: frame.contentWindow?.scrollY ?? 0 }
+    const previous = { path: trail.length ? source : null, y: (frame.contentWindow?.scrollY ?? 0) / zoom.scale }
     return navigate(i, [...trail, previous], { path, y: 0 }, url.hash)
   }
   status("Downloading…")
@@ -840,11 +841,14 @@ async function follow(href: string, source: string | null, i: number, download: 
   status(result.saved ? "File saved" : "Download cancelled")
 }
 
+let zoom = { scale: 1 }
 function swipe(doc: Document, version: number) {
   let start: Touch | undefined
+  let scrolled = 0
   doc.addEventListener("touchstart", e => {
     start = undefined
-    if (e.touches.length !== 1) return
+    // As in a photo gallery, swiping never changes an enlarged answer.
+    if (e.touches.length !== 1 || zoom.scale > 1) return
     let node = e.target as HTMLElement | null
     if (node?.closest("input,textarea,select,button,[contenteditable],[role=slider]")) return
     while (node && node !== doc.body) {
@@ -852,6 +856,7 @@ function swipe(doc: Document, version: number) {
       node = node.parentElement
     }
     start = e.touches[0]
+    scrolled = doc.defaultView!.scrollX
   }, { passive: true })
   doc.addEventListener("touchcancel", () => { start = undefined })
   doc.addEventListener("touchmove", e => {
@@ -862,6 +867,8 @@ function swipe(doc: Document, version: number) {
     const dx = e.changedTouches[0].clientX - start.clientX
     const dy = e.changedTouches[0].clientY - start.clientY
     start = undefined
+    // The gesture moved an answer wider than the screen. At its edge, the same swipe changes the answer.
+    if (Math.abs(doc.defaultView!.scrollX - scrolled) > 8) return
     if (Math.abs(dx) < 56 || Math.abs(dx) < Math.abs(dy) * 1.8 || doc.getSelection()?.toString()) return
     if (e.cancelable) e.preventDefault()
     void show(index + (dx < 0 ? 1 : -1))
@@ -888,6 +895,7 @@ async function show(i: number, page = pages[i], history: Visit[] = [], y = 0, ha
   frame.onload = () => {
     const doc = frame.contentDocument
     if (!doc || version !== generation) return
+    zoom = zoomable(doc)
     swipe(doc, version)
     const scrollToHash = (fragment: string) => {
       let id = fragment.slice(1)

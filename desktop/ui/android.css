@@ -1,4 +1,6 @@
-:root { color-scheme: dark; font: 16px system-ui; background: #101218; color: #f4f6ff }
+:root { color-scheme: dark; font: 16px system-ui; background: #101218; color: #f4f6ff;
+  /* Only the answer can be enlarged, see zoom.ts. */
+  touch-action: pan-x pan-y }
 * { box-sizing: border-box }
 [hidden] { display: none !important }
 body { margin: 0; height: 100dvh; display: flex; flex-direction: column;

@@ -447,6 +447,49 @@ try {
   await answer.getByText("First answer").waitFor()
   await page.waitForFunction(() => !window.settingsBackEnabled)
   await page.getByText("1/2").waitFor()
+  // Two fingers enlarge the answer around the point between them, but not the app.
+  const spread = async (from, to) => {
+    for (const [type, d] of [["touchStart", from], ["touchMove", to], ["touchEnd", null]]) {
+      await cdp.send("Input.dispatchTouchEvent", { type,
+        touchPoints: d ? [{ x: 200 - d, y: 300, id: 0 }, { x: 200 + d, y: 300, id: 1 }] : [] })
+    }
+  }
+  const zoomed = () => page.evaluate(() => {
+    const { document: doc, scrollX } = document.querySelector("iframe").contentWindow
+    return { scale: new DOMMatrix(doc.body.style.transform).a, x: scrollX, app: visualViewport.scale }
+  })
+  const button = await page.locator("#talk").boundingBox()
+  await spread(40, 80)
+  const enlarged = await zoomed()
+  assert.ok(enlarged.scale > 1.5 && enlarged.x > 0, JSON.stringify(enlarged))
+  assert.equal(enlarged.app, 1)
+  assert.deepEqual(await page.locator("#talk").boundingBox(), button)
+  // A swipe only moves the enlarged answer, even at its edge.
+  const drag = async (from, to) => {
+    const touch = (type, x) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: x ? [{ x, y: 300 }] : [] })
+    await touch("touchStart", from)
+    for (let i = 1; i <= 8; i++) {
+      await touch("touchMove", from + (to - from) * i / 8)
+      await page.waitForTimeout(16)
+    }
+    await touch("touchEnd")
+    await page.waitForTimeout(400)
+  }
+  for (let i = 0; i < 3; i++) {
+    await drag(305, 110)
+    assert.equal(await page.textContent("#position"), "1/2")
+    const moved = await zoomed()
+    assert.ok(moved.x > enlarged.x && moved.scale === enlarged.scale, JSON.stringify(moved))
+  }
+  await spread(80, 20)
+  assert.deepEqual(await zoomed(), { scale: 1, x: 0, app: 1 })
+  for (const large of [true, false]) {
+    for (let i = 0; i < 2; i++) {
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: 200, y: 500 }] })
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] })
+    }
+    await page.waitForFunction(large => !!document.querySelector("iframe").contentDocument.body.style.transform === large, large)
+  }
   await swipe(305, 110)
   await page.frameLocator("iframe").getByText("Background result").waitFor()
   const mic = await page.locator("#talk").boundingBox()
