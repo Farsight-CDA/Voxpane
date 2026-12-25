@@ -287,7 +287,7 @@ impl Card {
 }
 
 impl State {
-    fn listening_choice(&self) -> &str {
+    fn listening_choice(&self) -> String {
         client::listening_choice(&self.models, &self.listening_model)
     }
 

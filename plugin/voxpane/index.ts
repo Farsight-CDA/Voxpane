@@ -3,7 +3,7 @@ import { Rpc } from "@opencode/plugin/rpc"
 import { download, resource, type Artifact } from "./artifacts.ts"
 import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
-import { cardDesign, createSession, listModels, maxCardBytes, recentModels, registerVoice, sendVoice, voiceUpdate, type UpdateRequest, type VoiceSend } from "./voice.ts"
+import { cardDesign, createSession, maxCardBytes, modelCatalog, recentModels, registerVoice, sendVoice, voiceUpdate, type UpdateRequest, type VoiceSend } from "./voice.ts"
 
 const path = fileURLToPath(new URL("./SKILL.md", import.meta.url))
 const helper = fileURLToPath(new URL("./show-card.mjs", import.meta.url))
@@ -58,6 +58,7 @@ const rpc = Rpc.define({
     list_models: { input: object({}), output: object({
       models: { type: "array", items: modelInfo },
       externalModels: { type: "array", items: modelInfo },
+      lastAudioModel: string,
     }) },
     recent_models: { input: object({}), output: object({ models: { type: "array", items: text } }) },
     create_session: {
@@ -121,7 +122,7 @@ export default Plugin.define({
         return download(input as Artifact)
       },
       async list_models(_, { signal }) {
-        return listModels(ctx, signal)
+        return modelCatalog(ctx, signal)
       },
       async recent_models(_, { signal }) {
         return recentModels(ctx, signal)

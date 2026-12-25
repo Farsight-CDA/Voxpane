@@ -159,13 +159,23 @@ pub struct Model {
     pub variants: Vec<String>,
     #[serde(skip_deserializing)]
     pub audio: bool,
+    #[serde(skip)]
+    pub last_used: bool,
 }
-pub fn listening_choice<'a>(models: &[Model], saved: &'a str) -> &'a str {
-    const FAST: &str = "openai/gpt-6.3-astra-fast#low";
-    if saved.is_empty() && models.iter().any(|m| m.audio && m.supports(FAST)) {
-        FAST
-    } else {
-        saved
+// Without a choice, the audio model used last listens. Low reasoning keeps the transcription fast.
+pub fn listening_choice(models: &[Model], saved: &str) -> String {
+    let mut audio = models.iter().filter(|m| m.audio);
+    let last = audio.clone().find(|m| m.last_used).or_else(|| audio.next());
+    match last {
+        Some(model) if saved.is_empty() => {
+            let low = format!("{}#low", model.id);
+            if model.supports(&low) {
+                low
+            } else {
+                model.id.clone()
+            }
+        }
+        _ => saved.to_owned(),
     }
 }
 
@@ -179,10 +189,10 @@ pub fn listener_for(models: &[Model], choice: &str, saved: &str) -> Result<Optio
     }
     let listener = listening_choice(models, saved);
     ensure!(
-        models.iter().any(|m| m.audio && m.supports(listener)),
+        models.iter().any(|m| m.audio && m.supports(&listener)),
         "Choose an available listening model in the model picker"
     );
-    Ok(Some(listener.to_owned()))
+    Ok(Some(listener))
 }
 
 #[test]
@@ -192,24 +202,27 @@ fn listener_selection() {
         name: id.into(),
         audio,
         variants: vec!["low".into()],
+        last_used: false,
     };
-    let models = [
+    let mut models = [
         model("text", false),
         model("voice", true),
-        model("openai/gpt-6.3-astra-fast", true),
+        model("last", true),
     ];
     assert_eq!(listener_for(&models, "voice", "missing").unwrap(), None);
-    assert_eq!(
-        listener_for(&models, "text", "").unwrap().as_deref(),
-        Some("openai/gpt-6.3-astra-fast#low")
-    );
+    let automatic = |models: &[Model]| listener_for(models, "text", "").unwrap().unwrap();
+    assert_eq!(automatic(&models), "voice#low");
+    models[2].last_used = true;
+    assert_eq!(automatic(&models), "last#low");
+    models[2].variants.clear();
+    assert_eq!(automatic(&models), "last");
     assert_eq!(
         listener_for(&models, "text", "voice#low")
             .unwrap()
             .as_deref(),
         Some("voice#low")
     );
-    assert!(listener_for(&models[..2], "text", "").is_err());
+    assert!(listener_for(&models[..1], "text", "").is_err());
     for bad in ["missing", "voice#bad", "text"] {
         assert!(listener_for(&models, "text", bad).is_err());
     }
@@ -559,6 +572,7 @@ impl Client {
         ensure!(!models.is_empty(), "No audio models available");
         for model in &mut models {
             model.audio = true;
+            model.last_used = result["lastAudioModel"] == model.id.as_str();
         }
         if let Some(external) = result.get_mut("externalModels") {
             models.extend(serde_json::from_value::<Vec<Model>>(external.take())?);

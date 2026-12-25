@@ -93,11 +93,7 @@ function selectModel(choice: string) {
 }
 
 let recentModels: string[] | undefined
-const showStart = startModels(el("start"), selectModel, () => {
-  openMenu()
-  editModels(fresh, "New conversation")
-  sessionPicker.open(true)
-})
+const showStart = startModels(el("start"), selectModel)
 function renderStart() {
   const visible = !current && recentModels && !upload.current
   showStart(visible ? { models, recent: recentModels!, standard: defaultModel, selected: choices.get("") || defaultModel, listener } : null)
@@ -113,8 +109,6 @@ async function loadRecentModels() {
 }
 
 let editing = ""
-// Stands for the new conversation, where only the listening model is edited.
-const fresh = "new"
 let pendingChanges = 0
 let writes = Promise.resolve()
 const defaults = modelPicker(el("defaultPicker"), null, value => saveChoice("", value), value => saveChoice("", value, true))
@@ -124,7 +118,7 @@ const sessionPicker = modelPicker(el("sessionPicker"), null, value => saveChoice
 
 function renderModels() {
   defaults.render(models, defaultModel, listener, profile)
-  if (editing) sessionPicker.render(models, choices.get(editing === fresh ? "" : editing) || "", listener, editing)
+  if (editing) sessionPicker.render(models, choices.get(editing) || "", listener, editing)
   renderStart()
 }
 
@@ -575,20 +569,17 @@ function sessionOptions(item: HTMLElement, id: string, title: string) {
     edit.disabled = true
   }
   edit.onclick = () => {
-    if (!busy) editModels(id, title)
+    if (busy) return
+    editing = id
+    menu.setAttribute("aria-labelledby", "editorTitle")
+    el("editingTitle").textContent = title
+    el("menuHeader").hidden = el("new").hidden = el("sessions").hidden = true
+    el("editor").hidden = false
+    el("sessionError").textContent = ""
+    el("sessionPicker").inert = false
+    renderModels()
+    button("backModels").focus()
   }
-}
-
-function editModels(id: string, title: string) {
-  editing = id
-  menu.setAttribute("aria-labelledby", "editorTitle")
-  el("editingTitle").textContent = title
-  el("menuHeader").hidden = el("new").hidden = el("sessions").hidden = true
-  el("editor").hidden = false
-  el("sessionError").textContent = ""
-  el("sessionPicker").inert = false
-  renderModels()
-  button("backModels").focus()
 }
 
 function leavePicker() {
@@ -601,8 +592,7 @@ function leavePicker() {
   if (menu.open) renderSessions()
 }
 function backModels() {
-  if (editing === fresh) menu.close()
-  else if (!sessionPicker.back()) leavePicker()
+  if (!sessionPicker.back()) leavePicker()
 }
 button("backModels").onclick = backModels
 button("doneModels").onclick = () => {

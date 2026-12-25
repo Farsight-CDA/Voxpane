@@ -277,5 +277,5 @@ export function modelPicker(root: HTMLElement, summary: HTMLElement | null, chan
       group.scrollTop = row ? row.offsetTop - (group.clientHeight - row.offsetHeight) / 2 : 0
     }
   }
-  return { render, reveal, back, open: navigate }
+  return { render, reveal, back }
 }

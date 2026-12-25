@@ -111,13 +111,9 @@ body:has(> footer:not(:empty)) .startTitle { visibility: hidden }
 .startModel :checked + .startText .modelName { color: #a4eff0 }
 .audioKind, .textKind { display: flex; align-items: center; gap: 5px; margin-top: 2px; color: #a4eff0; font-size: 12px; font-weight: 400 }
 .textKind { color: #b7c5d1 }
-:is(.audioKind, .textKind, .startListener)::before { content: ""; flex: none; width: 14px; height: 14px; background: url("microphone.svg") center / contain no-repeat }
+:is(.audioKind, .textKind)::before { content: ""; flex: none; width: 14px; height: 14px; background: url("microphone.svg") center / contain no-repeat }
 .textKind::before { background-image: url("message.svg") }
 .startModel label:not(:has(:checked)) .effort { color: #abb4c6 }
-.startListener { display: flex; align-items: center; gap: 12px; width: calc(100% - 24px); margin: 0 12px; padding: 8px 0; min-height: 52px; border-radius: 0; border-top: 1px solid #ffffff26; background: transparent; text-align: left }
-.startListener::before { width: 22px; height: 22px }
-.startListener .cardRole { color: #b9d8da }
-.startListener.missing .cardText .modelName { color: #ffc870 }
 iframe { display: block; border: none; height: 100%; width: 100%; background: #191c23 }
 /* The question rises from the bottom like the other sheets. The title bar stays usable. */
 #conversation #question { flex: none; --mic: 62px }

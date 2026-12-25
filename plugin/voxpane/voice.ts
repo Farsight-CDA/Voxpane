@@ -417,11 +417,11 @@ export async function listModels(ctx: Plugin.Context, signal?: AbortSignal, loca
   return { models, externalModels }
 }
 
-// The models of the latest voice conversations, each with the reasoning level it was last used with.
-export async function recentModels(ctx: Plugin.Context, signal: AbortSignal) {
-  const { models, externalModels } = await listModels(ctx, signal)
-  const available = new Map(models.concat(externalModels).map(m => [m.id, m.variants]))
-  const recent = new Map<string, string>()
+type ModelInfo = Awaited<ReturnType<typeof listModels>>["models"][number]
+
+// The given models in the order voice conversations last used them, each with its latest reasoning level.
+async function* lastUsed(ctx: Plugin.Context, signal: AbortSignal, models: ModelInfo[]) {
+  const unseen = new Map(models.map(m => [m.id, m.variants]))
   let cursor: string | undefined
   // Do not read an endless history for someone who uses fewer models.
   for (let page = 0; page < 5; page++) {
@@ -430,15 +430,30 @@ export async function recentModels(ctx: Plugin.Context, signal: AbortSignal) {
       if (!session.model || !isVoice(session)) continue
       const { providerID, id, variant } = session.model
       const model = `${providerID}/${id}`
-      const variants = available.get(model)
-      if (!variants || recent.has(model)) continue
-      recent.set(model, variant && variants.includes(variant) ? `${model}#${variant}` : model)
-      if (recent.size === 4) return { models: [...recent.values()] }
+      const variants = unseen.get(model)
+      if (!variants) continue
+      unseen.delete(model)
+      yield { model, choice: variant && variants.includes(variant) ? `${model}#${variant}` : model }
     }
     cursor = result.cursor.next ?? undefined
-    if (!cursor) break
+    if (!cursor) return
   }
-  return { models: [...recent.values()] }
+}
+
+export async function recentModels(ctx: Plugin.Context, signal: AbortSignal) {
+  const { models, externalModels } = await listModels(ctx, signal)
+  const recent: string[] = []
+  for await (const { choice } of lastUsed(ctx, signal, models.concat(externalModels))) {
+    if (recent.push(choice) === 4) break
+  }
+  return { models: recent }
+}
+
+// The last native audio model listens for text models until the user chooses another one.
+export async function modelCatalog(ctx: Plugin.Context, signal: AbortSignal) {
+  const catalog = await listModels(ctx, signal)
+  const last = await lastUsed(ctx, signal, catalog.models).next()
+  return { ...catalog, lastAudioModel: last.value?.model ?? "" }
 }
 
 function isScratch(directory: string) {

@@ -17,7 +17,8 @@ Voxpane supports all models with native audio input. For Codex, use the
 legacy login. The standard login doesn't support audio input.
 
 You can also use a text-only chat model. Under **Listening**, choose a
-model with native audio input to transcribe your recordings.
+model with native audio input to transcribe your recordings. Until you choose
+one, Voxpane uses the audio model you used last.
 
 ### Quick start (Windows or Linux)
 

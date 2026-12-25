@@ -11,10 +11,10 @@ type Choices = {
 }
 
 // A new conversation has nothing to show yet. Offer the models to start it with.
-export function startModels(root: HTMLElement, choose: (choice: string) => void, listen: () => void) {
+export function startModels(root: HTMLElement, choose: (choice: string) => void) {
   let last = ""
 
-  function row({ models, selected, listener }: Choices, choice: string) {
+  function row({ models, selected }: Choices, choice: string) {
     const [id, variant = ""] = choice.split("#")
     const model = models.find(m => m.id === id)!
     const card = document.createElement("div")
@@ -33,16 +33,6 @@ export function startModels(root: HTMLElement, choose: (choice: string) => void,
     label.append(radio, text)
     if (model.variants.length) label.append(effort(variant))
     card.append(label)
-    if (model.audio || !radio.checked) return card
-    const [listenerId, level] = listener.split("#")
-    const known = models.find(m => m.audio && m.id === listenerId && (!level || m.variants.includes(level)))
-    const button = document.createElement("button")
-    button.className = "startListener"
-    button.classList.toggle("missing", !known)
-    button.append(span("cardText"), span("cardArrow", "›"))
-    button.firstElementChild!.append(span("cardRole", "Listening model"), span("modelName", known?.name ?? "Choose listening model"))
-    button.onclick = listen
-    card.append(button)
     return card
   }
 
@@ -52,14 +42,18 @@ export function startModels(root: HTMLElement, choose: (choice: string) => void,
     const key = JSON.stringify(choices)
     if (key === last) return
     last = key
-    const { models, recent, standard, selected } = choices
+    const { models, recent, standard, listener } = choices
     const model = (choice: string) => choice.split("#")[0]
+    const [listenerId, level] = listener.split("#")
+    const listens = models.some(m => m.audio && m.id === listenerId && (!level || m.variants.includes(level)))
+    // Without a listening model, text models cannot start a conversation.
+    const usable = (choice: string) => models.some(m => m.id === model(choice) && (m.audio || listens || choice === standard))
     // The preselected model is always in the list, with the level it will use.
     const list = recent.map(choice => model(choice) === model(standard) ? standard : choice)
     if (!list.includes(standard)) list.unshift(standard)
     const focused = root.contains(document.activeElement)
     root.replaceChildren(span("startTitle", "Model for this conversation"),
-      ...list.filter(choice => models.some(m => m.id === model(choice))).map(choice => row(choices, choice)))
+      ...list.filter(usable).map(choice => row(choices, choice)))
     if (focused) root.querySelector<HTMLInputElement>("input:checked")?.focus({ preventScroll: true })
   }
 }

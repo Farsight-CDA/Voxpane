@@ -317,8 +317,7 @@ impl Connection {
                 let listening_model = client::listening_choice(
                     &models,
                     settings["listeningModel"].as_str().unwrap_or_default(),
-                )
-                .to_owned();
+                );
                 settings["listeningModel"] = json!(listening_model);
                 let saved = catalog["profiles"]
                     .as_array()

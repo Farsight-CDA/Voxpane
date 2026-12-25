@@ -669,6 +669,7 @@ test("native and external models are separate for older desktops and validated a
   const session = {
     create: mock(async ({ id }) => ({ id })),
     instructions: { entry: { put: mock(async () => {}) } },
+    list: async () => ({ data: [], cursor: {} }),
   }
   const list = mock(async () => ({ data: [
     audio, { ...audio, id: "disabled", enabled: false }, { ...audio, id: "image", type: "image" },
@@ -682,7 +683,7 @@ test("native and external models are separate for older desktops and validated a
   try {
     expect(await handlers.list_models({}, context)).toEqual({ models: [
       { id: "test/fast", name: "Fast", variants: ["low"] }, { id: "test/new", name: "Fast", variants: [] },
-    ], externalModels: [{ id: "test/default", name: "Fast", variants: ["low"] }] })
+    ], externalModels: [{ id: "test/default", name: "Fast", variants: ["low"] }], lastAudioModel: "" })
     expect(list).toHaveBeenCalledWith({ location: expect.objectContaining({ directory: "/workspace" }), types: ["chat"] }, context)
     for (const model of [undefined, "", "bad", "test/fast#max", "test/default#max", "test/disabled", "test/image", "test/old", "test/no-tools", "test/no-text", "other/unknown"]) {
       await expect(handlers.create_session({ location: workspace, model }, context)).rejects.toThrow()
@@ -720,6 +721,23 @@ test("recent_models finds the latest four models of voice conversations across p
     list.mockClear()
     expect((await handlers.recent_models({}, context)).models).toEqual(["test/a#low", "test/b"])
     expect(list).toHaveBeenCalledTimes(5)
+  } finally {
+    dispose()
+  }
+})
+
+test("list_models names the native audio model used last", async () => {
+  const voice = (id, model) => ({ ...voiceInfo(id), model: { providerID: "test", id: model, variant: "low" } })
+  const text = { ...audio, id: "text", capabilities: { ...capabilities, input: ["text"] } }
+  const pages = {
+    first: { data: [voice("ses_1", "text"), voice("ses_2", "gone")], cursor: { next: "second" } },
+    second: { data: [voice("ses_3", "b"), voice("ses_4", "a")], cursor: { next: "third" } },
+  }
+  const list = mock(async ({ cursor = "first" }) => pages[cursor])
+  const { handlers, dispose } = await location({}, { list }, { list: async () => ({ data: [text, { ...audio, id: "a" }, { ...audio, id: "b" }] }) })
+  try {
+    expect((await handlers.list_models({}, context)).lastAudioModel).toBe("test/b")
+    expect(list).toHaveBeenCalledTimes(2)
   } finally {
     dispose()
   }
