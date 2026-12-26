@@ -43,7 +43,7 @@ struct Connection {
     failures: u32,
     selected: String,
     messages: Vec<String>,
-    document: Option<(uuid::Uuid, usize)>,
+    document: Option<(uuid::Uuid, usize, Option<String>)>,
 }
 
 async fn resource(
@@ -52,17 +52,21 @@ async fn resource(
     path: String,
 ) -> Result<tauri::http::Response<Vec<u8>>> {
     ensure!(label == "main", "Unknown view");
-    let (api, session, message, id) = {
+    let (api, session, message, id, pdf) = {
         let state = app.state::<Mutex<Connection>>();
         let c = state.lock().await;
-        let (id, index) = c.document.context("No document")?;
+        let (id, index, pdf) = c.document.clone().context("No document")?;
         (
             c.api.clone().context("Disconnected")?,
             c.outbox.session().context("No session")?,
             c.messages.get(index).context("Unknown page")?.clone(),
             id,
+            pdf,
         )
     };
+    if let Some(file) = pdf {
+        return resources::serve_pdf(&app, &api, &session, &message, id, &file, &path).await;
+    }
     resources::serve(&api, &session, &message, id, &path).await
 }
 
@@ -420,7 +424,7 @@ impl Connection {
                 let file = input["source"].as_str().unwrap_or("inline.html");
                 let id = uuid::Uuid::new_v4();
                 let url = resources::document_url(id, file)?;
-                self.document = Some((id, index));
+                self.document = Some((id, index, resources::pdf(file).then(|| file.to_owned())));
                 Ok(json!(url.as_str()))
             }
             "page" => {

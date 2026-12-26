@@ -1,13 +1,19 @@
 use crate::{client::Client, response};
 use anyhow::{ensure, Context, Result};
-use tauri::{http::Response, Url, Wry};
+use tauri::{http::Response, AppHandle, Url, Wry};
 use uuid::Uuid;
+
+pub fn pdf(file: &str) -> bool {
+    file.rsplit_once('.')
+        .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("pdf"))
+}
 
 pub fn document_url(id: Uuid, file: &str) -> Result<Url> {
     ensure!(
-        response::path(file) && file.ends_with(".html"),
+        response::path(file) && (file.ends_with(".html") || pdf(file)),
         "Invalid page path"
     );
+    let file = if pdf(file) { "viewer.html" } else { file };
     let origin = if cfg!(target_os = "android") {
         "https://answer.localhost"
     } else if cfg!(windows) {
@@ -16,6 +22,82 @@ pub fn document_url(id: Uuid, file: &str) -> Result<Url> {
         "answer://localhost"
     };
     Ok(Url::parse(&format!("{origin}/{id}/{file}"))?)
+}
+
+// A PDF gets an exclusive namespace. Never answer requests for scripts, styles
+// or fonts from the artifact snapshot, even if a filename matches a viewer asset.
+fn pdf_asset(id: Uuid, path: &str) -> Result<&str> {
+    let name = path.strip_prefix(&format!("/{id}/")).context("Wrong PDF")?;
+    ensure!(response::path(name), "Invalid PDF resource");
+    ensure!(
+        matches!(
+            name,
+            "viewer.html"
+                | "document.pdf"
+                | "viewer.js"
+                | "viewer.css"
+                | "worker.js"
+                | "renderer.js"
+        ) || matches!(
+            name.split_once('/'),
+            Some(("cmaps" | "standard_fonts" | "wasm" | "iccs", _))
+        ),
+        "Unknown PDF resource"
+    );
+    Ok(name)
+}
+
+pub async fn serve_pdf(
+    app: &AppHandle,
+    api: &Client,
+    session: &str,
+    message: &str,
+    id: Uuid,
+    file: &str,
+    path: &str,
+) -> Result<Response<Vec<u8>>> {
+    let name = pdf_asset(id, path)?;
+    let (kind, bytes) = match name {
+        "viewer.html" => (
+            "text/html; charset=utf-8",
+            include_bytes!("../frontend/pdf.html").to_vec(),
+        ),
+        "document.pdf" => ("application/pdf", api.file(session, message, file).await?),
+        _ => {
+            let asset = app
+                .asset_resolver()
+                .get(format!("dist/pdf/{name}"))
+                // Tauri falls back to the shell's index.html for missing files.
+                .filter(|asset| asset.csp_header.is_none())
+                .context("Missing PDF asset")?;
+            let kind = match name {
+                "viewer.js" => "application/javascript",
+                "viewer.css" => "text/css",
+                _ => "application/octet-stream",
+            };
+            (kind, asset.bytes)
+        }
+    };
+    let origin = if cfg!(target_os = "android") {
+        "https://answer.localhost"
+    } else {
+        "'self'"
+    };
+    let policy = format!(
+        "default-src 'none'; script-src {origin} 'wasm-unsafe-eval'; worker-src blob:; \
+         connect-src {origin}; style-src {origin} 'unsafe-inline'; img-src data: blob:; \
+          font-src {origin} data: blob:; base-uri 'none'; form-action 'none'"
+    );
+    let builder = Response::builder()
+        .header("Content-Type", kind)
+        .header("Content-Security-Policy", policy)
+        .header("Cache-Control", "no-store")
+        .header("Referrer-Policy", "no-referrer")
+        .header("X-Content-Type-Options", "nosniff");
+    // The sandboxed Android frame has an opaque origin.
+    #[cfg(target_os = "android")]
+    let builder = builder.header("Access-Control-Allow-Origin", "null");
+    Ok(builder.body(bytes)?)
 }
 
 fn resolve(id: Uuid, path: &str) -> Result<(&str, &'static str)> {
@@ -86,6 +168,29 @@ pub fn register(builder: tauri::Builder<Wry>) -> tauri::Builder<Wry> {
             );
         });
     })
+}
+
+#[test]
+fn pdf_namespace_is_separate_from_answer_files() {
+    let id = Uuid::new_v4();
+    let url = document_url(id, "reports/file.PDF").unwrap();
+    assert_eq!(pdf_asset(id, url.path()).unwrap(), "viewer.html");
+    for name in ["viewer.js", "document.pdf", "standard_fonts/FoxitSerif.pfb"] {
+        let url = url.join(name).unwrap();
+        assert_eq!(pdf_asset(id, url.path()).unwrap(), name);
+        assert!(pdf_asset(Uuid::new_v4(), url.path()).is_err());
+        assert!(resolve(id, url.path()).is_err());
+    }
+    for name in [
+        "../viewer.js",
+        "answer.html",
+        "file.pdf",
+        "foo.js",
+        "wasm/%2ffile",
+    ] {
+        assert!(pdf_asset(id, url.join(name).unwrap().path()).is_err());
+    }
+    assert!(document_url(id, "../file.pdf").is_err());
 }
 
 #[test]

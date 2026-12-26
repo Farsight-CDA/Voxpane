@@ -1,6 +1,7 @@
 import { action, asset, snapshot, type Page, type Preferences, type Settings } from "./ipc"
 import { modelPicker } from "./modelPicker"
 import { answerDocument } from "./answer"
+import { directPdf, documentTitle, isPdf } from "./document"
 import { settingsTabs } from "./tabs"
 import { attachments } from "./attachments"
 import { questions, type Draft } from "./question"
@@ -248,7 +249,8 @@ function configure(s: Settings, opened = false) {
 
 const scroll = new Map<string, number>()
 let clock: number, resize: number
-let displayed: { index: number; request: number; source: string | null; height: number; y: number; ready: boolean } | null = null
+let displayed: { index: number; request: number; page: Page; height: number; y: number; ready: boolean } | null = null
+let beforePdf: { page: Page; y: number; title: string } | null = null
 // Tauri's automatic undecorated resize handler only covers single-view windows.
 // The answer view leaves four logical pixels of shell exposed on either side.
 function installResizeEdges() {
@@ -466,11 +468,21 @@ function insets() {
     modal: modal(),
   }
 }
-async function display(page: Page, index: number, request: number, hash: string | null = null) {
-  const html = await answerDocument(page.html)
+async function display(page: Page, index: number, request: number, hash: string | null = null, restore?: number) {
+  const direct = page.source ? undefined : directPdf(page.html)
+  if (direct) page = { source: direct.path, html: "" }
+  const pdf = isPdf(page.source)
+  const html = pdf ? "" : await answerDocument(page.html)
   if (request !== revision) return
-  const y = hash === null ? scroll.get(String(index)) || 0 : 0
-  displayed = { index, request, source: page.source ?? null, height: 64, y, ready: false }
+  const y = restore ?? (hash === null ? scroll.get(String(index)) || 0 : 0)
+  // Only a link followed inside HTML has a page to return to within this answer.
+  beforePdf = pdf && !direct && displayed ? { page: displayed.page, y: displayed.y, title: document.title } : null
+  displayed = { index, request, page, height: 64, y, ready: false }
+  if (pdf) {
+    documentTitle($("title"), page.source!, "")
+    document.title = $("title").textContent!
+  }
+  updateNavigation()
   // A still of the previous page must not stay behind the question.
   if (covering && !sheet.dialog.open) {
     covering = false
@@ -478,7 +490,7 @@ async function display(page: Page, index: number, request: number, hash: string 
     coverTimer = setTimeout(() => { cover(true).catch(error) }, 1500)
   }
   return action("display", {
-    index, revision: request, source: page.source, html, y, hash, ...insets(),
+    index, revision: request, source: page.source, html, y, hash: direct?.hash ?? hash, ...insets(),
   })
 }
 window.contentEvent = async (request, event) => {
@@ -491,12 +503,13 @@ window.contentEvent = async (request, event) => {
       if (event.type === "size") return scheduleLayout()
       await layout(true)
       if (displayed?.request !== request) break
-      await action("view", { index, y: displayed.y })
+      if (!beforePdf) await action("view", { index, y: displayed.y })
       displayed.ready = true
       if (asked.covers) await cover()
       break
     case "scroll":
       displayed.y = event.y
+      if (beforePdf) break
       scroll.set(String(index), event.y)
       await action("view", { index, y: event.y })
       break
@@ -508,10 +521,12 @@ window.contentEvent = async (request, event) => {
       break
     case "follow": {
       if (/^https?:\/\//i.test(event.href)) return action("link", event.href)
+      if (isPdf(displayed.page.source)) return
       if (event.href === "resume:") return action("resume", index)
-      const url = new URL(event.href, "https://snapshot.invalid/" + (displayed.source ?? ""))
+      const url = new URL(event.href, "https://snapshot.invalid/" + (displayed.page.source ?? ""))
       if (url.origin !== "https://snapshot.invalid") return
       const path = url.pathname.slice(1)
+      if (!event.download && isPdf(path)) return display({ html: "", source: path }, index, ++revision, url.hash)
       if (!event.download && path.endsWith(".html")) return openPage({ index, path, hash: url.hash })
       return action("download", { index, path })
     }
@@ -530,7 +545,18 @@ function scheduleLayout() {
   clearTimeout(resize)
   resize = setTimeout(() => layout(), 180)
 }
+function updateNavigation() {
+  document.querySelector("nav")!.hidden = count < 2 && !beforePdf
+  $("prev").disabled = current === 0 && !beforePdf
+  $("next").disabled = current + 1 >= count
+}
 function browse(delta: number) {
+  if (delta < 0 && beforePdf) {
+    const { page, y, title } = beforePdf
+    documentTitle($("title"), null, title)
+    document.title = title
+    return display(page, current, ++revision, null, y)
+  }
   if (current + delta >= 0 && current + delta < count) refresh(current + delta)
 }
 function mouse(e: MouseEvent) {
@@ -598,13 +624,15 @@ async function refresh(index: number | null = null, opened = false): Promise<voi
   isWindows = s.windows
   if (!document.querySelector(".resize-edge")) installResizeEdges()
   if (!count) for (const [i, y] of Object.entries(s.scroll)) scroll.set(i, y)
-  $("title").textContent = s.page?.title ?? s.title
+  if (!isPdf(displayed?.page.source) || s.page?.html != null) {
+    document.title = s.page?.title ?? s.title
+    documentTitle($("title"), null, document.title)
+  }
   $("pickerTitle").textContent = s.title
   attach.hidden = talk.hidden = !s.session
   attach.disabled = talk.disabled = answerMic.disabled = !s.connected || s.stopping
   $("pin").hidden = false
   $("pin").setAttribute("aria-pressed", String(s.pinned))
-  document.title = s.page?.title ?? s.title
   upload.render(s.upload)
   const running = s.elapsed !== null || s.busy
   // Upload completion can arrive without another snapshot. Keep the first
@@ -616,7 +644,6 @@ async function refresh(index: number | null = null, opened = false): Promise<voi
   document.querySelector("footer")!.hidden = !s.session && !running && !upload.failed
   $("stop").hidden = !running
   $("stop").disabled = s.stopping
-  document.querySelector("nav")!.hidden = s.count < 2
   clearInterval(clock)
   if (running) {
     const start = performance.now() - (s.elapsed ?? 0)
@@ -645,8 +672,7 @@ async function refresh(index: number | null = null, opened = false): Promise<voi
   current = s.index
   count = s.count
   $("position").textContent = count ? `${current + 1} / ${count}` : ""
-  $("prev").disabled = current === 0
-  $("next").disabled = current + 1 >= count
+  updateNavigation()
   if (s.page?.html != null) {
     await display({ html: s.page.html }, current, request)
     if (request === revision) asked.render(s.question, count > 0)
@@ -688,8 +714,8 @@ $("launch").onchange = async () => {
 document.querySelector("header")!.onmousedown = (e) => {
   if (e.button === 0 && e.target instanceof Element && !e.target.closest("button")) action("drag")
 }
-$("prev").onclick = () => refresh(current - 1)
-$("next").onclick = () => refresh(current + 1)
+$("prev").onclick = () => browse(-1)
+$("next").onclick = () => browse(1)
 $("stop").onclick = () => action("stop")
 $("modifierDelay").onchange = () => {
   const field = $("modifierDelay")

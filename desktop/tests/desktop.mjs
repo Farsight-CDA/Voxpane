@@ -1,6 +1,8 @@
 // Simulate the Windows bridge while the recording overlay takes focus.
 import assert from "node:assert/strict"
+import { readFile } from "node:fs/promises"
 import { chromium } from "@playwright/test"
+import { servePdf } from "./pdf.mjs"
 
 const browser = await chromium.launch()
 try {
@@ -18,7 +20,7 @@ try {
           windows: true, session: "ses_demo", model: "test/fast", title: "Test", connected: true,
           models: [{ id: "test/fast", audio: true, variants: [], name: "Fast" }],
           question: window.pendingQuestion, upload: window.pendingUpload, elapsed: window.working || window.pendingQuestion || window.pendingUpload ? 42000 : null, count: window.noPage ? 0 : 1, scroll: { 0: 260 }, index: 0, listeningModel: "", status: "",
-          page: window.noPage ? null : { html: shown === 0 ? null : "<p>Example</p>", title: "Current answer", model: "test/fast", seconds: 1 },
+          page: window.noPage ? null : { html: window.answer ?? (shown === 0 ? null : "<p>Example</p>"), title: "Current answer", model: "test/fast", seconds: 1 },
         }
         if (op === "display") { window.displayed = value; return }
         if (op === "answerPreview") {
@@ -388,7 +390,64 @@ try {
   assert.ok(await child.evaluate(() => window.scrollY) > target)
   await child.getByText("Jump").click()
   assert.equal(await child.evaluate(() => window.scrollY), target)
-  console.log("Passed: Windows mouse hold, focus changes, file selection, outside dismissal, questions, uploads and anchors")
+  await checkPdf(page, child)
+  console.log("Passed: Windows mouse hold, focus changes, file selection, outside dismissal, questions, uploads, anchors and PDFs")
 } finally {
   await browser.close()
+}
+
+async function checkPdf(page, child) {
+  const file = "sub/long-multi-page-report-for-the-current-answer.pdf"
+  const follow = download => page.evaluate(({ file, download }) =>
+    contentEvent(displayed.revision, { type: "follow", href: file + "#page=3", download }), { file, download })
+  await follow(true)
+  assert.deepEqual(await page.evaluate(() => calls.at(-1)), { op: "download", value: { index: 0, path: file } })
+  await follow(false)
+  assert.equal(await page.locator("#title").textContent(), file.slice(4))
+  assert.equal(await page.evaluate(() => displayed.hash), "#page=3")
+  await page.evaluate(() => refresh())
+  assert.equal(await page.locator("#title").textContent(), file.slice(4))
+  await page.click("#prev")
+  await page.waitForFunction(() => !displayed.source)
+  assert.equal(await page.locator("#title").textContent(), "Current answer")
+  const show = html => page.evaluate(async html => {
+    window.answer = html
+    await refresh()
+    delete window.answer
+    return displayed.source
+  }, html)
+  const link = `<a href="${file}#page=3"><strong>Report</strong></a>`
+  assert.equal(await show(`\n${link} `), file)
+  assert.equal(await page.evaluate(() => displayed.hash), "#page=3")
+  assert.ok(await page.isHidden("nav"))
+  await page.evaluate(() => refresh())
+  assert.equal(await page.textContent("#title"), file.slice(4))
+  for (const html of [
+    `${link} Details`, link + link, `<a download href="${file}">Save</a>`,
+    `<a href="${file}"><img src="preview.png"></a>`,
+    '<a href="https://example.org/report.pdf">External</a>',
+    '<a href="//example.org/report.pdf">External</a>',
+  ]) {
+    assert.equal(await show(html), undefined)
+    assert.equal(await page.textContent("#title"), "Current answer")
+  }
+  await child.route("https://answer.localhost/**", servePdf)
+  await child.goto("https://answer.localhost/pdf/viewer.html")
+  await child.evaluate(() => {
+    window.__TAURI_INTERNALS__ = {
+      invoke: async (_, { value }) => value.type === "ready" ? { y: 0, hash: "#page=3" } : null,
+    }
+  })
+  await child.evaluate(await readFile(new URL("../ui/dist/content.js", import.meta.url), "utf8"))
+  const line = child.getByText("Sample text on page 3", { exact: true })
+  await line.waitFor()
+  const box = await line.boundingBox()
+  await child.mouse.move(box.x + 1, box.y + box.height / 2)
+  await child.mouse.down()
+  await child.mouse.move(box.x + box.width - 1, box.y + box.height / 2, { steps: 10 })
+  await child.mouse.up()
+  assert.equal(await child.evaluate(() => getSelection().toString()), "Sample text on page 3")
+  await child.evaluate(() => window.scrollTo(0, document.body.scrollHeight))
+  await child.getByText("Sample text on page 20", { exact: true }).waitFor()
+  assert.equal(await child.evaluate(() => getSelection().toString()), "Sample text on page 3")
 }

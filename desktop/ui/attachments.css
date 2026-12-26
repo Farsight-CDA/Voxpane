@@ -1,3 +1,5 @@
+#title.pdf-title { display: flex; align-items: baseline }
+#title.pdf-title span { min-width: 0; overflow: hidden; text-overflow: ellipsis }
 header #attach { position: relative; padding: 4px }
 header #attach svg { display: block }
 header #talk { border-radius: 50%; width: 34px; height: 34px; padding: 6px;

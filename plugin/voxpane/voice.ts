@@ -25,7 +25,8 @@ title: Required, concise, in the user's language. Max 100 characters.
 size: small (default), large (tables, diagrams), full (entire work area).
 Theme: Dark.
 Files: Working directory published per answer. Use relative paths and ASCII filenames. Link additional HTML pages as needed.
-HTML: ${htmlSupport}`
+HTML: ${htmlSupport}
+PDF links open in the built-in viewer. A view containing only a PDF link displays the PDF directly.`
 
 const scratch = join(process.env.XDG_DATA_HOME || join(homedir(), ".local/share"), "opencode/scratch")
 

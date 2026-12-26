@@ -5,6 +5,7 @@ cargo build --locked --features integration-test "$@"
 out=$(mktemp -d)
 echo "Screenshots: $out"
 cp target/debug/voxpane tests/headless.py "$out"
+node --input-type=module -e 'import {samplePdf} from "./tests/pdf.mjs"; process.stdout.write(samplePdf())' > "$out/sample.pdf"
 cd "$out"
 user=()
 if [[ $(id -u) == 0 ]]; then

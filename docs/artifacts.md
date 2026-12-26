@@ -16,6 +16,16 @@ Display is limited to 16 MiB per file, including on cache hits. Use
 in 512 MiB and 512 entries (including directories), even when files are shared
 with older answers.
 
+Relative PDF links open in the built-in reader. A view containing just a
+single link, such as `<view title="Report"><a href="report.pdf">Report</a></view>`,
+shows the PDF directly as one answer in history. If the view also contains
+text or other elements, it stays HTML until the link is activated. For example,
+`<a href="report.pdf#page=3">Chart</a>` opens page 3 (one-based), and
+`<a download href="report.pdf">Save PDF</a>` saves the original. The reader
+supports up to 5,000 pages, selectable embedded text, internal destinations
+and HTTP(S) links. It doesn't run PDF scripts or perform OCR. After following
+a link, use Android Back or the previous button on desktop to return to the linking page.
+
 Each voice message accepts up to 16 attachments totaling 64 MiB, plus
 a separate recording. Recordings have no time limit in the clients. One
 minute takes about 2.6 MB on the wire. All recordings go to `voice_send`,

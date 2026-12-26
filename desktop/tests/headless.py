@@ -197,11 +197,17 @@ class API(BaseHTTPRequestHandler):
             artifacts.append((data["input"]["messageId"], path))
             if path == "missing.json":
                 return self.send_error(404)
+            if path == "sample.pdf":
+                content = Path("sample.pdf").read_bytes()
+                digest = hashlib.sha256(content).hexdigest()
+                objects[digest] = content
+                return self.reply(output={"size": len(content), "hash": digest, "directory": "/objects"})
             html = (b'<link rel="stylesheet" href="demo.css"><h1>Follow-up</h1>'
                     b'<a href="sub/detail.html"><div>Artifact loaded</div></a>'
                     b'<script>document.body.replaceChildren()</script>')
             detail = (b'<link rel="stylesheet" href="../demo.css"><a href="../index.html">'
-                      b'<section class="detail dark:bg-[#ff7134]">Back</section></a>')
+                      b'<section class="detail dark:bg-[#ff7134]">Back</section></a>'
+                      b'<a href="../sample.pdf#page=3"><div style="background:#22cc66">PDF</div></a>')
             content = {"index.html": html, "sub/detail.html": detail, "demo.css": b"div { background:#2185ef; height:70px } .detail{height:70px}"}[path]
             hash = hashlib.sha256(content).hexdigest()
             objects[hash] = content
@@ -502,6 +508,11 @@ try:
     assert pinned(window), "Restoration should pin a finished answer by default"
     time.sleep(.6)
     x,y=color_region(screenshot("detail"), (255,113,52))
+    activate(*color_region(screenshot("pdf-link"), (34,204,102)))
+    time.sleep(1)
+    color_region(screenshot("pdf"), (255,0,0))
+    navigate(window,False)
+    x,y=color_region(screenshot("pdf-back"), (255,113,52))
     activate(x,y)
     time.sleep(.6)
     color_region(screenshot("return"), (33,133,239))

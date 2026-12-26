@@ -3,7 +3,7 @@
   "app": {
     "windows": [{ "label": "main", "url": "android.html", "useHttpsScheme": true }],
     "security": {
-      "csp": "default-src 'none'; script-src 'self'; connect-src ipc: http://ipc.localhost https://ipc.localhost; style-src 'self' 'unsafe-inline' https://answer.localhost; frame-src 'self' about:; img-src 'self' data: https://answer.localhost; font-src data: https://answer.localhost; base-uri https://answer.localhost; form-action 'none'"
+      "csp": "default-src 'none'; script-src 'self'; connect-src ipc: http://ipc.localhost https://ipc.localhost; style-src 'self' 'unsafe-inline' https://answer.localhost; frame-src 'self' about: https://answer.localhost; img-src 'self' data: https://answer.localhost; font-src data: https://answer.localhost; base-uri https://answer.localhost; form-action 'none'"
     }
   }
 }

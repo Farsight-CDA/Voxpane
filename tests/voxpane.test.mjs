@@ -633,6 +633,7 @@ test("create_session inherits OpenCode permissions and scopes popup instructions
     expect(put).toHaveBeenCalledWith({ sessionID: sessionId, key: "voxpane", value: expect.stringContaining("[Voxpane]") }, context)
     expect(put.mock.calls[0][0].value).toContain("Prefer Tailwind CSS v4 utilities for styling.")
     expect(put.mock.calls[0][0].value).toContain("Link additional HTML pages")
+    expect(put.mock.calls[0][0].value).toContain("PDF links open in the built-in viewer. A view containing only a PDF link displays the PDF directly.")
     expect(put.mock.calls[0][0].value).not.toContain("<view src=")
     expect(put.mock.calls[0][0].value).toContain('<view title="..." size="large">HTML</view>')
     expect(put.mock.calls[0][0].value).not.toContain("<rename")

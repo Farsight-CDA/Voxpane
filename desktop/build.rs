@@ -53,6 +53,7 @@ fn main() {
         "Cargo.lock",
         "frontend/src",
         "frontend/build.mjs",
+        "frontend/pdf.html",
         "frontend/package.json",
         "frontend/package-lock.json",
         "frontend/tsconfig.json",

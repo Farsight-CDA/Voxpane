@@ -4,7 +4,7 @@ const controls = "a,area,button,input,label,select,summary,textarea,[contentedit
 
 // The browser's own pinch magnifies the whole app. This one enlarges only the answer,
 // so that the title bar and the microphone keep their place.
-export function zoomable(doc: Document) {
+export function zoomable(doc: Document, changed?: () => void) {
   const view = doc.defaultView!
   const body = doc.body
   let scale = 1
@@ -25,6 +25,7 @@ export function zoomable(doc: Document) {
     body.style.transform = scale === 1 ? "" : `scale(${scale})`
     const box = body.getBoundingClientRect()
     view.scrollBy({ left: box.left + anchor.x * scale - x, top: box.top + anchor.y * scale - y, behavior: "instant" })
+    changed?.()
   }
   function animate(target: number, x: number, y: number) {
     const anchor = at(x, y), from = scale, began = performance.now()

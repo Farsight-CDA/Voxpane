@@ -1,5 +1,7 @@
 import { scrollToHash } from "./anchor"
 import { answerDocument } from "./answer"
+import { directPdf, documentTitle, isPdf } from "./document"
+import { swipe } from "./swipe"
 import { attachments, type Upload as Attachment } from "./attachments"
 import { questions, type Draft, type Question } from "./question"
 import { uploads, type Upload } from "./upload"
@@ -17,7 +19,29 @@ let sessions = new Map<string, Session>()
 let recent: string[] = []
 const menu = el("menu") as HTMLDialogElement
 let current = ""
-const frame = document.querySelector("iframe")!
+let frame = document.querySelector("iframe")!
+let pdfPath: string | null = null
+
+// Never relax sandbox flags on a live answer. A PDF runs in a fresh opaque
+// frame, and the next HTML answer gets its own scriptless frame again.
+function replaceFrame(pdf: string | null) {
+  const next = document.createElement("iframe")
+  next.title = "Answer"
+  next.referrerPolicy = "no-referrer"
+  next.sandbox.add(pdf ? "allow-scripts" : "allow-same-origin")
+  frame.replaceWith(next)
+  frame = next
+  pdfPath = pdf
+}
+
+window.addEventListener("message", e => {
+  if (!pdfPath || e.source !== frame.contentWindow || e.origin !== "null") return
+  const { delta, href } = e.data ?? {}
+  if (delta === -1 || delta === 1) void show(index + delta)
+  else if (typeof href === "string" && /^https?:\/\//i.test(href)) {
+    void withNavigationLock(() => invoke("link", { url: href }))
+  }
+})
 const talk = button("talk")
 const attach = button("attach")
 const sheet = attachments(attach, {
@@ -756,9 +780,10 @@ function clearPages() {
   workingState(false)
   generation++
   pages.length = 0
+  if (pdfPath) replaceFrame(null)
   frame.srcdoc = ""
   frame.hidden = el("position").hidden = true
-  el("title").textContent = "New conversation"
+  documentTitle(el("title"), null, "New conversation")
 }
 
 type Outbox = { upload: Upload | null; elsewhere: [string, Upload][] }
@@ -840,7 +865,7 @@ async function withNavigationLock(action: () => Promise<void>) {
 async function navigate(i: number, history: Visit[], visit: Visit, hash = "") {
   const version = generation
   const page = visit.path
-    ? { source: visit.path, html: await invoke<string>("page", { index: i, path: visit.path }) }
+    ? { source: visit.path, html: isPdf(visit.path) ? "" : await invoke<string>("page", { index: i, path: visit.path }) }
     : pages[i]
   if (version === generation) await show(i, page, history, visit.y, hash)
 }
@@ -852,7 +877,7 @@ async function follow(href: string, source: string | null, i: number, download: 
   const url = new URL(href, "https://snapshot.invalid/" + (source ?? ""))
   if (url.origin !== "https://snapshot.invalid") throw Error("Invalid file path")
   const path = url.pathname.slice(1)
-  if (!download && path.endsWith(".html")) {
+  if (!download && (path.endsWith(".html") || isPdf(path))) {
     const previous = { path: trail.length ? source : null, y: (frame.contentWindow?.scrollY ?? 0) / zoom.scale }
     return navigate(i, [...trail, previous], { path, y: 0 }, url.hash)
   }
@@ -862,47 +887,17 @@ async function follow(href: string, source: string | null, i: number, download: 
 }
 
 let zoom = { scale: 1 }
-function swipe(doc: Document, version: number) {
-  let start: Touch | undefined
-  let scrolled = 0
-  doc.addEventListener("touchstart", e => {
-    start = undefined
-    // As in a photo gallery, swiping never changes an enlarged answer.
-    if (e.touches.length !== 1 || zoom.scale > 1) return
-    let node = e.target as HTMLElement | null
-    if (node?.closest("input,textarea,select,button,[contenteditable],[role=slider]")) return
-    while (node && node !== doc.body) {
-      if (node.scrollWidth > node.clientWidth + 2 && /auto|scroll/.test(getComputedStyle(node).overflowX)) return
-      node = node.parentElement
-    }
-    start = e.touches[0]
-    scrolled = doc.defaultView!.scrollX
-  }, { passive: true })
-  doc.addEventListener("touchcancel", () => { start = undefined })
-  doc.addEventListener("touchmove", e => {
-    if (start && Math.abs(e.touches[0].clientY - start.clientY) > 48) start = undefined
-  }, { passive: true })
-  doc.addEventListener("touchend", e => {
-    if (!start || version !== generation || e.touches.length) return
-    const dx = e.changedTouches[0].clientX - start.clientX
-    const dy = e.changedTouches[0].clientY - start.clientY
-    start = undefined
-    // The gesture moved an answer wider than the screen. At its edge, the same swipe changes the answer.
-    if (Math.abs(doc.defaultView!.scrollX - scrolled) > 8) return
-    if (Math.abs(dx) < 56 || Math.abs(dx) < Math.abs(dy) * 1.8 || doc.getSelection()?.toString()) return
-    if (e.cancelable) e.preventDefault()
-    void show(index + (dx < 0 ? 1 : -1))
-  }, { passive: false })
-}
 
 async function show(i: number, page = pages[i], history: Visit[] = [], y = 0, hash = "") {
   if (!pages[i]) return
   index = i
   const version = ++generation
-  let html: string
+  const direct = page.source ? undefined : directPdf(page.html)
+  const pdf = direct?.path ?? (isPdf(page.source) ? page.source : null)
+  let content: string
   try {
-    const base = await invoke<string>("document", { index: i, source: page.source })
-    html = await answerDocument(page.html, base)
+    const base = await invoke<string>("document", { index: i, source: direct?.path ?? page.source })
+    content = pdf ? base + (direct?.hash ?? hash) : await answerDocument(page.html, base)
   } catch (e) {
     if (version === generation) status(String(e))
     return
@@ -911,12 +906,21 @@ async function show(i: number, page = pages[i], history: Visit[] = [], y = 0, ha
   const wasLinked = trail.length > 0
   trail = history
   if (wasLinked !== (trail.length > 0)) registerBack()
+  if (pdf || pdfPath) replaceFrame(pdf)
+  documentTitle(el("title"), pdf, pages[i].title ?? sessions.get(current)?.title ?? "")
+  frame.hidden = false
+  el("position").hidden = pages.length < 2
+  el("position").textContent = `${i + 1}/${pages.length}`
+  if (pdf) {
+    frame.src = content
+    return
+  }
   // Only the parent handles trusted taps. Never allow scripts in this sandbox.
   frame.onload = () => {
     const doc = frame.contentDocument
     if (!doc || version !== generation) return
     zoom = zoomable(doc)
-    swipe(doc, version)
+    swipe(doc, zoom, delta => { if (version === generation) void show(index + delta) })
     if (hash) scrollToHash(doc, hash)
     else if (y) frame.contentWindow?.scrollTo(0, y)
     for (const link of doc.querySelectorAll("a,area")) {
@@ -936,11 +940,7 @@ async function show(i: number, page = pages[i], history: Visit[] = [], y = 0, ha
       link.addEventListener("keydown", e => { if ((e as KeyboardEvent).key === "Enter") activate(e) })
     }
   }
-  frame.srcdoc = html
-  el("title").textContent = pages[i].title ?? sessions.get(current)?.title ?? ""
-  frame.hidden = false
-  el("position").hidden = pages.length < 2
-  el("position").textContent = `${i + 1}/${pages.length}`
+  frame.srcdoc = content
 }
 
 function remember(id: string, info?: Snapshot) {
@@ -951,7 +951,7 @@ function remember(id: string, info?: Snapshot) {
   }
   if (info && applySnapshot(id, info)) changed = true
   if (id === current) {
-    el("title").textContent = pages[index]?.title ?? sessions.get(id)!.title
+    if (!pdfPath) el("title").textContent = pages[index]?.title ?? sessions.get(id)!.title
     if (recent[0] !== id) recent = [id, ...recent.filter(s => s !== id)]
   }
   if (persist) saveSessions()

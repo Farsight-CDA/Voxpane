@@ -28,6 +28,7 @@ struct Document {
     id: Uuid,
     index: usize,
     url: Url,
+    pdf: Option<String>,
     html: String,
     revision: u64,
     y: u32,
@@ -35,14 +36,14 @@ struct Document {
 }
 
 pub async fn resource(app: AppHandle, label: String, path: String) -> Result<Response<Vec<u8>>> {
-    let (session, message, id) = {
+    let (session, message, id, pdf) = {
         let s = state(&app);
         let card = s
             .cards
             .get(label.strip_prefix("answer-").context("Unknown view")?)
             .context("Closed")?;
         let doc = card.content.document.as_ref().context("No document")?;
-        if path == doc.url.path() {
+        if doc.pdf.is_none() && path == doc.url.path() {
             return Ok(Response::builder()
                 .header("Content-Type", "text/html; charset=utf-8")
                 .header("Cache-Control", "no-store")
@@ -55,9 +56,14 @@ pub async fn resource(app: AppHandle, label: String, path: String) -> Result<Res
             card.session.clone().context("No session")?,
             page.message.clone(),
             doc.id,
+            doc.pdf.clone(),
         )
     };
-    resources::serve(&connected(&app)?, &session, &message, id, &path).await
+    let api = connected(&app)?;
+    if let Some(file) = pdf {
+        return resources::serve_pdf(&app, &api, &session, &message, id, &file, &path).await;
+    }
+    resources::serve(&api, &session, &message, id, &path).await
 }
 
 pub fn resize(window: &Window) -> Result<()> {
@@ -207,6 +213,7 @@ pub fn display(window: &Window, value: &Value) -> Result<()> {
             id,
             index,
             url: url.clone(),
+            pdf: resources::pdf(file).then(|| file.to_owned()),
             html: value["html"].as_str().context("Missing HTML")?.to_owned(),
             revision,
             y: value["y"].as_u64().unwrap_or_default() as u32,

@@ -62,6 +62,10 @@ window.addEventListener("scroll", () => {
 })
 send({ type: "ready", height: measure() }).then(position => {
   if (!position) return
+  if (document.body.hasAttribute("data-pdf-viewer")) {
+    window.dispatchEvent(new CustomEvent("pdf-open", { detail: position }))
+    return
+  }
   requestAnimationFrame(() => {
     window.scrollTo(0, position.y)
     if (position.hash) scrollToHash(document, position.hash)

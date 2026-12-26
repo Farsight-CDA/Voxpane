@@ -3,6 +3,7 @@
 import assert from "node:assert/strict"
 import { readFile } from "node:fs/promises"
 import { chromium } from "@playwright/test"
+import { servePdf } from "./pdf.mjs"
 
 const browser = await chromium.launch()
 try {
@@ -34,6 +35,7 @@ try {
   await page.route("https://answer.localhost/**", route => {
     const path = new URL(route.request().url()).pathname
     assets.push(path)
+    if (path.startsWith("/pdf/")) return servePdf(route)
     if (path.endsWith(".css")) return route.fulfill({
       contentType: "text/css", body: `b { background-image:url(../../tile.svg); color:rgb(1,2,3) }`,
     })
@@ -122,12 +124,15 @@ try {
           }, 20)
           return { upload: window.recording }
         }
+        if (op === "document" && input.source === "report.PDF") return "https://answer.localhost/pdf/viewer.html"
         if (op === "document") return `https://answer.localhost/doc${input.index}/${input.source ?? "inline.html"}`
+        if (op === "link") window.visited = input.url
         if (op === "page") {
           if (input.index !== 0) throw Error("Wrong snapshot")
           if (input.path === "sub/details.html") return `<div style="height:1200px"></div>
             <a id="Größe" href="../stats.html">Statistics</a><img src="detail.svg">`
-          if (input.path === "stats.html") return `<a href="stats.html" download>Save HTML</a>`
+          if (input.path === "stats.html") return `<a href="stats.html" download>Save HTML</a>
+            <p><a download href="report.PDF">Save PDF</a></p><p><a href="report.PDF#page=3">Read PDF</a></p>`
           throw Error("Missing page")
         }
         if (op === "download") {
@@ -454,6 +459,12 @@ try {
       await cdp.send("Input.dispatchTouchEvent", { type, touchPoints: x ? [{ x, y }] : [] })
     }
   }
+  async function spread(from, to) {
+    for (const [type, d] of [["touchStart", from], ["touchMove", to], ["touchEnd", null]]) {
+      await cdp.send("Input.dispatchTouchEvent", { type,
+        touchPoints: d ? [{ x: 200 - d, y: 300, id: 0 }, { x: 200 + d, y: 300, id: 1 }] : [] })
+    }
+  }
   const slider = await page.frameLocator("iframe").locator("input").boundingBox()
   await swipe(110, 305, slider.y + slider.height / 2)
   await page.getByText("2/2").waitFor()
@@ -471,6 +482,39 @@ try {
   await answer.getByText("Statistics").tap()
   await answer.getByText("Save HTML").tap()
   assert.deepEqual(await page.evaluate(() => window.download), { index: 0, path: "stats.html" })
+  await answer.getByText("Save PDF").tap()
+  assert.deepEqual(await page.evaluate(() => window.download), { index: 0, path: "report.PDF" })
+  assert.ok(!assets.includes("/pdf/viewer.js"))
+  await answer.getByText("Read PDF").tap()
+  const pdfPage = answer.locator('section[data-index="2"]')
+  await pdfPage.locator(".textLayer span").first().waitFor()
+  assert.equal(await page.locator("#title").textContent(), "report.PDF")
+  assert.equal(await page.evaluate(() => document.querySelector("iframe").contentDocument), null)
+  await pdfPage.locator("a").first().waitFor()
+  assert.equal(await pdfPage.locator("a").count(), 2)
+  assert.ok(Math.abs((await pdfPage.boundingBox()).y - (await page.locator("iframe").boundingBox()).y - 8) < 2)
+  assert.ok(await answer.locator("canvas").count() < 7)
+  await pdfPage.locator('a[title^="https"]').tap()
+  await page.waitForFunction(() => window.visited === "https://example.org/pdf")
+  await pdfPage.locator('a[title="Go to destination"]').tap()
+  await answer.getByText("Sample text on page 16", { exact: true }).waitFor()
+  await pdfPage.locator("canvas").waitFor({ state: "detached" })
+  const viewer = page.frames().find(f => f.url().includes("/pdf/viewer.html"))
+  const pdfMic = await page.locator("#talk").boundingBox()
+  await spread(40, 80)
+  await viewer.waitForFunction(() => document.querySelector('[data-index="15"] canvas')?.width >= 790)
+  assert.deepEqual(await page.locator("#talk").boundingBox(), pdfMic)
+  assert.equal(await page.evaluate(() => visualViewport.scale), 1)
+  await page.tap("#attach")
+  await region.tap()
+  await sheet.locator(".region-tools").waitFor()
+  await page.evaluate(() => window.dispatchEvent(new Event("settings-back")))
+  await sheet.waitFor({ state: "hidden" })
+  assert.ok(await viewer.evaluate(() => new DOMMatrix(document.body.style.transform).a > 1.5))
+  await page.evaluate(() => window.dispatchEvent(new Event("settings-back")))
+  await answer.getByText("Save HTML").waitFor()
+  assert.equal(await page.locator("#title").textContent(), "First view")
+  assert.equal(await page.locator("iframe").getAttribute("sandbox"), "allow-same-origin")
   assert.equal(await page.evaluate(() => window.settingsBackEnabled), true)
   await page.evaluate(() => window.dispatchEvent(new Event("settings-back")))
   await answer.getByText("Statistics").waitFor()
@@ -479,12 +523,6 @@ try {
   await page.waitForFunction(() => !window.settingsBackEnabled)
   await page.getByText("1/2").waitFor()
   // Two fingers enlarge the answer around the point between them, but not the app.
-  const spread = async (from, to) => {
-    for (const [type, d] of [["touchStart", from], ["touchMove", to], ["touchEnd", null]]) {
-      await cdp.send("Input.dispatchTouchEvent", { type,
-        touchPoints: d ? [{ x: 200 - d, y: 300, id: 0 }, { x: 200 + d, y: 300, id: 1 }] : [] })
-    }
-  }
   const zoomed = () => page.evaluate(() => {
     const { document: doc, scrollX } = document.querySelector("iframe").contentWindow
     return { scale: new DOMMatrix(doc.body.style.transform).a, x: scrollX, app: visualViewport.scale }
@@ -1162,6 +1200,19 @@ try {
     await idle()
     await command(resume, extra)
   }
+  // A single PDF link is the answer itself. Swipe back to the previous
+  // answer without an intermediate HTML page or an Android Back entry.
+  await live([], { pages: [
+    { html: "Before PDF" },
+    { title: "Report", html: ' <a href="./report.PDF#page=3"><strong>Open</strong></a> ' },
+  ] })
+  await pdfPage.locator(".textLayer span").first().waitFor()
+  assert.equal(await page.textContent("#title"), "report.PDF")
+  assert.equal(await page.textContent("#position"), "2/2")
+  assert.ok(await page.evaluate(() => !window.settingsBackEnabled))
+  await swipe(110, 305)
+  await answer.getByText("Before PDF").waitFor()
+  assert.equal(await page.textContent("#position"), "1/2")
   await live(["ses_b"])
   await opened("ses_b")
   await list(["ses_b", "ses_a"])
