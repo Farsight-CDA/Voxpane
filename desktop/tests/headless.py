@@ -1,5 +1,6 @@
 """Xvfb smoke test. Run through headless.sh on an isolated Linux test desktop."""
 import base64
+import gzip
 import hashlib
 import io
 import json
@@ -45,6 +46,10 @@ class API(BaseHTTPRequestHandler):
         body = json.dumps(data).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
+        if self.path.startswith("/api/rpc/"):
+            assert "gzip" in self.headers.get("Accept-Encoding", "")
+            body = gzip.compress(body)
+            self.send_header("Content-Encoding", "gzip")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -56,6 +61,7 @@ class API(BaseHTTPRequestHandler):
             calls.append("info")
             self.reply(pid=os.getpid(), version="2.6.4")
         elif path == "/api/event":
+            assert self.headers.get("Accept-Encoding") == "identity"
             stream = events = queue.Queue()
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
@@ -71,6 +77,7 @@ class API(BaseHTTPRequestHandler):
                 self.wfile.write(("data: " + json.dumps(item) + "\n\n").encode())
                 self.wfile.flush()
         elif path.startswith("/api/fs/read/"):
+            assert self.headers.get("Accept-Encoding") == "identity"
             body = objects[path.rsplit("/", 1)[1]]
             self.send_response(200)
             self.send_header("Content-Length", str(len(body)))
