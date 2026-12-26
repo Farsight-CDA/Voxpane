@@ -1,12 +1,15 @@
 # Answer files
 
-Update the plugin before the clients. `artifact_download` resolves a snapshot
-path to the object directory, SHA-256 and length. Both display and download
+Use matching desktop, Android and plugin versions for the Zstd archive.
+`artifact_download` resolves a snapshot path to the object directory, original
+SHA-256 and length. Both display and download
 requests resolve the path before using local bytes. On a cache miss the
 native client streams the object from the same authenticated
 OpenCode server via `GET /api/fs/read/{prefix}/{hash}` with the object
 directory as `location[directory]`. Proxies must allow this route and query.
-The client checks length and SHA-256 as it writes. Explicit downloads wait
+The RPC requires `encoding: "zstd"`. The client decompresses the stream,
+checks the original length and SHA-256, and caches verified bytes.
+File requests use `Accept-Encoding: identity`. Explicit downloads wait
 until the user chooses a destination. Desktop clients rename
 the finished file within the selected directory. Android writes through the
 document provider and requests deletion if the transfer fails.
@@ -75,12 +78,14 @@ active use, and the OS can evict files at any time.
 
 ## Server storage
 
-The server stores uncompressed files under `voxpane/artifacts/` in
+The server stores files under `voxpane/artifacts-v2/` in
 `XDG_DATA_HOME`, defaulting to `~/.local/share` on Linux, `LOCALAPPDATA`
 on Windows and `~/Library/Application Support` on macOS. Use a private
 local filesystem supporting hard links. Back up `objects/` and `snapshots/`
 together. Never edit stored files in place. Only answers with a published
-manifest can serve files.
+manifest can serve files. All objects use Zstd level 3. Each version 2 manifest
+entry records the compressed length in `zstdSize`. The archive starts empty.
+Files from earlier archives remain on disk and cannot be opened through old answers.
 
 Each message manifest lists relative paths, SHA-256 hashes, lengths and
 metadata for change detection. `latest.json` is a disposable cache link.

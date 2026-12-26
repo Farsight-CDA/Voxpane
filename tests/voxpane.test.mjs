@@ -26,7 +26,7 @@ const original = process.env.XDG_DATA_HOME
 process.env.XDG_DATA_HOME = data
 const plugin = (await import("../plugin/voxpane/index.ts")).default
 const { viewTitle } = await import("../plugin/voxpane/response.ts")
-const { createSnapshot, download, resource } = await import("../plugin/voxpane/artifacts.ts")
+const { createSnapshot, download } = await import("../plugin/voxpane/artifacts.ts")
 const { collect } = await import("../plugin/voxpane/collect.ts")
 const { readUpdate } = await import("../plugin/voxpane/voice.ts")
 if (original === undefined) delete process.env.XDG_DATA_HOME
@@ -208,9 +208,19 @@ test("only complete inline views supply a title", async () => {
   }
 })
 
-const store = join(data, "voxpane/artifacts")
+const store = join(data, "voxpane/artifacts-v2")
 const manifest = ({ sessionId, messageId }) =>
   Bun.file(join(store, "snapshots", sessionId, messageId + ".json")).json()
+
+async function readObject(input, resolve = download) {
+  const { directory, hash, size, encoding } = await resolve(input)
+  expect(encoding).toBe("zstd")
+  expect(directory).toBe(join(store, "objects"))
+  const bytes = Buffer.from(await Bun.zstdDecompress(await Bun.file(join(directory, hash.slice(0, 2), hash)).bytes()))
+  expect(bytes.length).toBe(size)
+  expect(new Bun.CryptoHasher("sha256").update(bytes).digest("hex")).toBe(hash)
+  return bytes
+}
 
 test("CAS manifests survive edits, deletion, duplicate delivery and cache loss", async () => {
   const { directory } = await scratch()
@@ -223,21 +233,44 @@ test("CAS manifests survive edits, deletion, duplicate delivery and cache loss",
   await writeFile(join(directory, "empty"), "")
   await Promise.all([createSnapshot(a, directory), createSnapshot(a, directory)])
   const original = await manifest(a)
-  expect(original.version).toBe(1)
+  expect(original.version).toBe(2)
   const hash = new Bun.CryptoHasher("sha256").update("first").digest("hex")
   expect(original.files[path].hash).toBe(hash)
   expect(original.files.__proto__.hash).toBe(hash)
-  expect((await stat(join(store, "objects", hash.slice(0, 2), hash))).size).toBe(5)
-  expect(await resource({ ...a, path: "empty" })).toEqual({ data: "" })
+  expect((await stat(join(store, "objects", hash.slice(0, 2), hash))).size).toBe(original.files[path].zstdSize)
+  expect(original.files[path].zstdSize).toBeGreaterThan(5)
+  expect(await readObject({ ...a, path: "empty" })).toEqual(Buffer.alloc(0))
   await writeFile(file, "other")
   await createSnapshot(b, directory)
   expect((await manifest(b)).files[path].hash).not.toBe(hash)
   await rm(join(store, "snapshots", a.sessionId, "latest.json"))
   await createSnapshot({ ...b, messageId: "msg_c" }, directory)
   await rm(directory, { recursive: true })
-  expect((await resource({ ...a, path })).data).toBe(Buffer.from("first").toString("base64"))
-  expect((await resource({ ...b, path })).data).toBe(Buffer.from("other").toString("base64"))
-  await expect(resource({ ...b, path: "constructor" })).rejects.toThrow()
+  expect((await readObject({ ...a, path })).toString()).toBe("first")
+  expect((await readObject({ ...b, path })).toString()).toBe("other")
+  await expect(download({ ...b, path: "constructor" })).rejects.toThrow()
+})
+
+test("every file gets one storage layer and incomplete manifests are rejected", async () => {
+  const { directory } = await scratch()
+  const id = { sessionId: "ses_zstd", messageId: "msg_a", path: "file.zst" }
+  const bytes = Buffer.from(await Bun.zstdCompress(Buffer.from("already compressed")))
+  await writeFile(join(directory, id.path), bytes)
+  await createSnapshot(id, directory)
+  expect(await readObject(id)).toEqual(bytes)
+  const { directory: objects, hash } = await download(id)
+  const invalid = { ...id, messageId: "msg_invalid" }
+  const path = join(store, "snapshots", id.sessionId, "msg_invalid.json")
+  const snapshot = await manifest(id)
+  try {
+    await writeFile(path, JSON.stringify({ ...snapshot, version: 1 }))
+    await expect(download(invalid)).rejects.toThrow("Unsupported artifact manifest")
+    delete snapshot.files[id.path].zstdSize
+    await writeFile(path, JSON.stringify(snapshot))
+    await expect(download(invalid)).rejects.toThrow("Invalid artifact size")
+  } finally { await rm(path, { force: true }) }
+  await truncate(join(objects, hash.slice(0, 2), hash), 1)
+  await expect(download(id)).rejects.toThrow("Damaged artifact")
 })
 
 test("large downloads resolve to immutable objects within the snapshot budget", async () => {
@@ -255,9 +288,10 @@ test("large downloads resolve to immutable objects within the snapshot budget", 
     expect(meta.size).toBe(bytes.length)
     expect(meta.hash).toBe(new Bun.CryptoHasher("sha256").update(bytes).digest("hex"))
     expect(meta.directory).toBe(join(store, "objects"))
+    expect(meta.encoding).toBe("zstd")
     const object = Bun.file(join(meta.directory, meta.hash.slice(0, 2), meta.hash))
-    expect(Buffer.from(await object.arrayBuffer()).equals(bytes)).toBe(true)
-    await expect(handlers.artifact_file({ ...id, path })).rejects.toThrow("download link")
+    expect(object.size).toBeLessThan(MiB)
+    expect(Buffer.from(await Bun.zstdDecompress(await object.bytes())).equals(bytes)).toBe(true)
     for (const path of ["../outside", "missing", "constructor"]) await expect(download({ ...id, path })).rejects.toThrow()
     await truncate(join(directory, path), 512 * MiB + 1)
     const next = { ...id, messageId: "msg_b" }
@@ -285,12 +319,11 @@ test("collection protects published files and refuses to race with writers", asy
   expect((await collect()).orphaned).toBeGreaterThan(0)
   expect((await collect(true)).removed).toBeGreaterThan(0)
   expect((await collect()).orphaned).toBe(0)
-  expect((await resource({ ...id, path: "keep" })).data).toBe("a2VlcA==")
+  expect((await readObject({ ...id, path: "keep" })).toString()).toBe("keep")
 })
 
-test("reads and downloads require a published manifest", async () => {
+test("downloads require a published manifest", async () => {
   const input = { sessionId: "ses_missing", messageId: "msg_missing", path: "answer.txt" }
-  await expect(resource(input)).rejects.toThrow("Snapshot not found")
   await expect(download(input)).rejects.toThrow("Snapshot not found")
 })
 
@@ -368,7 +401,7 @@ test("input originals precede delivery, survive edits and never replace the work
       expect(files).toEqual([{ name: "question.wav", uri: "data:audio/wav;base64,YQ==" }])
       expect((await readdir(workspace.directory)).sort()).toEqual(["answer", "attachments"])
       if (prompts && prompts--) return { id }
-      expect((await resource({ sessionId, messageId: id, path: "attachments/a_b.txt" })).data).toBe("Yg==")
+      expect((await readObject({ sessionId, messageId: id, path: "attachments/a_b.txt" })).toString()).toBe("b")
       prompt = { sessionID, messageID: id, prompt: { files, text }, metadata }
       await hooks.prompt(prompt)
       return { id }
@@ -407,7 +440,7 @@ test("input originals precede delivery, survive edits and never replace the work
     await createSnapshot(after, workspace.directory)
     const { files } = await manifest(after)
     expect(files["attachments/a_b-2.txt"].hash).toBe(original.files["attachments/a_b-2.txt"].hash)
-    expect((await resource({ ...input, path: "attachments/a_b.txt" })).data).toBe("Yg==")
+    expect((await readObject({ ...input, path: "attachments/a_b.txt" })).toString()).toBe("b")
     await hooks.prompt({ sessionID: sessionId, messageID: "msg_wav",
       prompt: { text: "[Voxpane]", files: prompt.prompt.files } })
     await expect(manifest({ sessionId, messageId: "msg_wav" })).rejects.toThrow()
@@ -491,8 +524,8 @@ test("idle publishes immutable voice artifacts and confines reads to the request
   const info = { ...voiceInfo(sessionId), title: "Voxpane voice question" }
   const { hooks, handlers, dispose } = await location({}, { context: async () => messages, get: async () => info }, {}, workspace)
   const idle = () => hooks["experimental.idle"]({ sessionID: sessionId })
-  const read = async (path, messageId = snapshot.messageId) =>
-    Buffer.from((await handlers.artifact_file({ sessionId, messageId, path })).data, "base64")
+  const read = (path, messageId = snapshot.messageId) =>
+    readObject({ sessionId, messageId, path }, handlers.artifact_download)
   try {
     await mkdir(join(workspace, "assets"), { recursive: true })
     await writeFile(join(data, "private.txt"), "private")
@@ -548,7 +581,7 @@ test("compacted inline answers follow delivered voice prompts across background 
   const messages = [{ type: "compaction" }, assistant]
   const { hooks, handlers, dispose } = await location({}, { context: async () => messages }, {}, directory)
   const idle = () => hooks["experimental.idle"]({ sessionID: sessionId })
-  const file = (path = "logo.svg") => handlers.artifact_file({ sessionId, messageId: assistant.id, path })
+  const file = (path = "logo.svg") => readObject({ sessionId, messageId: assistant.id, path }, handlers.artifact_download)
   listMessages.mockReset()
   let users = [{ type: "user", metadata: { voxpane: true } }]
   listMessages.mockImplementation(async ({ type }) => ({ data: type === "user" ? users : [messages.at(-1)] }))
@@ -556,11 +589,11 @@ test("compacted inline answers follow delivered voice prompts across background 
     await hooks.prompt({ sessionID: sessionId, prompt: { text: "queued manual input" } })
     await idle()
     expect(listMessages).toHaveBeenCalledWith({ sessionID: sessionId, type: "user", order: "desc", limit: 1 })
-    expect((await file()).data).toBe(Buffer.from("<svg/>").toString("base64"))
+    expect((await file()).toString()).toBe("<svg/>")
     messages.splice(1, 0, { type: "idle" }, { type: "synthetic" })
     assistant.id = "msg_background"
     await idle()
-    expect((await file()).data).toBeDefined()
+    expect((await file()).toString()).toBe("<svg/>")
     users = [{ type: "user", metadata: { voxpane: false } }]
     assistant.id = "msg_manual_inline"
     await idle()

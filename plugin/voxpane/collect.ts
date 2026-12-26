@@ -1,6 +1,6 @@
 import { mkdir, readdir, rmdir, unlink } from "node:fs/promises"
 import { join } from "node:path"
-import { manifest, root } from "./artifacts.ts"
+import { manifest, objects, root } from "./artifacts.ts"
 
 // Run during maintenance. Retain every published answer, including sessions
 // no longer listed by OpenCode. Only orphaned objects and temporary files go.
@@ -8,7 +8,8 @@ export async function collect(remove = false) {
   const lock = join(root, "collecting")
   await mkdir(lock)
   try {
-    if ((await readdir(root)).some(name => name.startsWith("writer-"))) throw Error("Artifact writer present")
+    const folders = await readdir(root)
+    if (folders.some(name => name.startsWith("writer-"))) throw Error("Artifact writer present")
     const live = new Set<string>()
     const unused: string[] = []
     const temporary = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/
@@ -29,7 +30,6 @@ export async function collect(remove = false) {
         }
       }
     }
-    const objects = join(root, "objects")
     for (const shard of await readdir(objects, { withFileTypes: true })) {
       const dir = join(objects, shard.name)
       if (shard.isFile() && temporary.test(shard.name)) unused.push(dir)

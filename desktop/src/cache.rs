@@ -485,7 +485,8 @@ mod tests {
         let server = std::thread::spawn(move || -> anyhow::Result<()> {
             let hash = hash(b"abc");
             let metadata =
-                json!({"output":{"size":3,"hash":hash,"directory":"/objects"}}).to_string();
+                json!({"output":{"size":3,"hash":hash,"directory":"/objects","encoding":"zstd"}})
+                    .to_string();
             let upload = json!({"output":{"messageId":"msg_u","attachments":[
                 {"path":"attachments/a","size":3,"hash":hash}
             ]}})
@@ -502,7 +503,7 @@ mod tests {
                 (&get, "abc"), // corrupt file
                 (
                     rpc,
-                    r#"{"output":{"size":16777217,"hash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","directory":"/objects"}}"#,
+                    r#"{"output":{"size":16777217,"hash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","directory":"/objects","encoding":"zstd"}}"#,
                 ),
             ] {
                 let (mut socket, _) = listener.accept()?;
@@ -524,11 +525,17 @@ mod tests {
                     }
                 }
                 reader.read_exact(&mut vec![0; length])?;
+                let body = if method == get {
+                    zstd::bulk::compress(body.as_bytes(), 3)?
+                } else {
+                    body.as_bytes().to_vec()
+                };
                 write!(
                     socket,
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                     body.len()
                 )?;
+                socket.write_all(&body)?;
             }
             Ok(())
         });

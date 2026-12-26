@@ -3,23 +3,24 @@ import { constants, type BigIntStats } from "node:fs"
 import { link, lstat, mkdir, mkdtemp, open, readdir, readFile, rename, rm, rmdir, unlink, writeFile, type FileHandle } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
+import { pipeline } from "node:stream/promises"
+import { constants as zstd, createZstdCompress } from "node:zlib"
 
 export interface Snapshot { sessionId: string; messageId: string }
 export interface Artifact extends Snapshot { path: string }
-interface Entry { hash: string; size: number; stamp: string }
-interface Manifest { version: 1; files: Record<string, Entry> }
+interface Entry { hash: string; size: number; zstdSize: number; stamp: string }
+interface Manifest { version: 2; files: Record<string, Entry> }
 
 const xdg = process.env.XDG_DATA_HOME || join(homedir(), ".local/share")
 const base = process.env.XDG_DATA_HOME || (process.platform === "win32" ? process.env.LOCALAPPDATA || xdg :
   process.platform === "darwin" ? join(homedir(), "Library/Application Support") : xdg)
-export const root = join(base, "voxpane", "artifacts")
-const objects = join(root, "objects")
+export const root = join(base, "voxpane", "artifacts-v2")
+export const objects = join(root, "objects")
 const host = globalThis as typeof globalThis & { voxpaneSessions?: Map<string, Promise<void>> }
 const sessions = host.voxpaneSessions ??= new Map()
 const MiB = 1024 * 1024
 const budget = 512 * MiB
 const attachmentLimit = 64 * MiB
-const inlineLimit = 16 * MiB
 export const recordingName = "question.wav"
 const segment = /^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$/
 const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)
@@ -55,9 +56,14 @@ export async function manifest(path: string): Promise<Manifest | undefined> {
   let text
   try { text = await readFile(path, "utf8") }
   catch (e) { if (missing(e)) return; throw e }
-  const parsed = JSON.parse(text)
-  if (parsed.version !== 1 || !parsed.files || typeof parsed.files !== "object" || Array.isArray(parsed.files))
+  const parsed: Manifest = JSON.parse(text)
+  if (parsed.version !== 2 || !parsed.files || typeof parsed.files !== "object" || Array.isArray(parsed.files))
     throw Error("Unsupported artifact manifest")
+  for (const { size, zstdSize } of Object.values(parsed.files)) {
+    if (!Number.isSafeInteger(size) || size < 0 || size > budget ||
+        !Number.isSafeInteger(zstdSize) || zstdSize <= 0 || zstdSize > size + Math.floor(size / 64) + MiB)
+      throw Error("Invalid artifact size")
+  }
   return parsed
 }
 
@@ -82,7 +88,17 @@ function stamp(s: BigIntStats) {
   return [s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs].join(":")
 }
 
-async function archive(file: FileHandle, info: BigIntStats, previous: Entry | undefined, buffer: Buffer): Promise<Entry> {
+async function* chunks(file: FileHandle, remaining: number) {
+  while (remaining) {
+    const buffer = Buffer.allocUnsafe(Math.min(remaining, MiB))
+    const { bytesRead } = await file.read(buffer, 0, buffer.length, null)
+    if (!bytesRead) throw Error("Artifact truncated during publication")
+    remaining -= bytesRead
+    yield buffer.subarray(0, bytesRead)
+  }
+}
+
+async function archive(file: FileHandle, info: BigIntStats, previous: Entry | undefined): Promise<Entry> {
   const size = Number(info.size)
   const key = stamp(info)
   // Windows timestamps may not reflect an open writer. On coarse filesystems
@@ -90,32 +106,34 @@ async function archive(file: FileHandle, info: BigIntStats, previous: Entry | un
   if (process.platform !== "win32" && info.ino && info.ctimeNs % 1_000_000n !== 0n &&
       previous?.stamp === key && previous.size === size) {
     const stored = await lstat(objectPath(previous.hash)).catch(e => { if (!missing(e)) throw e })
-    if (stored?.isFile() && stored.size === size) return previous
+    if (stored?.isFile() && stored.size === previous.zstdSize) return previous
   }
 
-  return store(size, key, async output => {
-    const hash = new Bun.CryptoHasher("sha256")
-    let remaining = size
-    while (remaining) {
-      const { bytesRead } = await file.read(buffer, 0, Math.min(remaining, buffer.length), null)
-      if (!bytesRead) throw Error("Artifact truncated during publication")
-      hash.update(buffer.subarray(0, bytesRead))
-      for (let offset = 0; offset < bytesRead;) {
-        const { bytesWritten } = await output.write(buffer, offset, bytesRead - offset, null)
-        if (!bytesWritten) throw Error("Could not write artifact")
-        offset += bytesWritten
-      }
-      remaining -= bytesRead
-    }
-    return hash.digest("hex")
-  })
+  return store(size, key, chunks(file, size))
 }
 
-async function store(size: number, key: string, write: (file: FileHandle) => Promise<string>): Promise<Entry> {
+async function store(size: number, key: string, source: AsyncIterable<Buffer> | Buffer[]): Promise<Entry> {
   const temp = join(objects, randomUUID())
   const output = await open(temp, "wx", 0o600)
   try {
-    const id = await write(output)
+    const hash = new Bun.CryptoHasher("sha256")
+    async function* original() {
+      for await (const chunk of source) {
+        hash.update(chunk)
+        yield chunk
+      }
+    }
+    const encoder = createZstdCompress({ params: { [zstd.ZSTD_c_compressionLevel]: 3 } })
+    await pipeline(original(), encoder, async encoded => {
+      for await (const chunk of encoded) {
+        for (let offset = 0; offset < chunk.length;) {
+          const { bytesWritten } = await output.write(chunk, offset, chunk.length - offset, null)
+          if (!bytesWritten) throw Error("Could not write artifact")
+          offset += bytesWritten
+        }
+      }
+    })
+    const id = hash.digest("hex")
     const dest = objectPath(id)
     if (!await exists(dest)) {
       await output.sync()
@@ -125,8 +143,8 @@ async function store(size: number, key: string, write: (file: FileHandle) => Pro
       await syncDirectory(shard)
     }
     const stored = await lstat(dest)
-    if (!stored.isFile() || stored.size !== size) throw Error("Damaged artifact")
-    return { hash: id, size, stamp: key }
+    if (!stored.isFile() || !stored.size) throw Error("Damaged artifact")
+    return { hash: id, size, stamp: key, zstdSize: stored.size }
   } finally {
     await output.close()
     await unlink(temp)
@@ -148,7 +166,6 @@ async function publish(snapshot: Snapshot, workspace: string) {
   const latest = join(dir, "latest.json")
   const previous = await manifest(latest)
   const files: Record<string, Entry> = Object.create(null)
-  const buffer = Buffer.allocUnsafe(MiB)
   let count = 0
   let bytes = 0
   async function tree(prefix: string) {
@@ -170,7 +187,7 @@ async function publish(snapshot: Snapshot, workspace: string) {
         if ((bytes += Number(info.size)) > budget) throw Error(`Snapshot exceeds ${budget / MiB} MiB`)
         const old = previous && Object.hasOwn(previous.files, path) ? previous.files[path] : undefined
         // Best effort: the model can still edit the workspace during traversal.
-        files[path] = await archive(file, info, old, buffer)
+        files[path] = await archive(file, info, old)
       } finally { await file.close() }
     }
   }
@@ -183,7 +200,7 @@ async function publishManifest(dir: string, dest: string, files: Manifest["files
   const output = await open(temp, "wx", 0o600)
   try {
     try {
-      await output.writeFile(JSON.stringify({ version: 1, files }))
+      await output.writeFile(JSON.stringify({ version: 2, files }))
       await output.sync()
     } finally { await output.close() }
     if (await publishTemp(temp, dest)) {
@@ -273,9 +290,7 @@ export async function receive<T>(snapshot: Snapshot, workspace: string, uploads:
       const dest = join(dir, snapshot.messageId + ".json")
       const previous = await manifest(dest)
       if (previous) {
-        // Older plugin versions also archived the recording.
-        return accept(Object.entries(previous.files).filter(([path]) => path !== recordingName)
-          .map(([path, { hash, size }]) => ({ path, hash, size })))
+        return accept(Object.entries(previous.files).map(([path, { hash, size }]) => ({ path, hash, size })))
       }
       const folder = join(workspace, "attachments")
       if (!(await lstat(workspace)).isDirectory()) throw Error("Expected workspace directory")
@@ -284,10 +299,7 @@ export async function receive<T>(snapshot: Snapshot, workspace: string, uploads:
       const files: Manifest["files"] = Object.create(null)
       const attachments = []
       for (const { name, temp, bytes } of pending) {
-        const entry = await store(bytes.length, "", async output => {
-          await output.writeFile(bytes)
-          return new Bun.CryptoHasher("sha256").update(bytes).digest("hex")
-        })
+        const entry = await store(bytes.length, "", [bytes])
         const path = await install(temp, folder, name)
         files[path] = entry
         attachments.push({ path, hash: entry.hash, size: entry.size })
@@ -298,42 +310,15 @@ export async function receive<T>(snapshot: Snapshot, workspace: string, uploads:
   } finally { await rm(stage, { recursive: true, force: true }) }
 }
 
-async function lookup(input: Artifact) {
+export async function download(input: Artifact) {
   const { messageId, path } = input
   validate(path)
   const dir = directory(input)
   const snapshot = await manifest(join(dir, messageId + ".json"))
   if (!snapshot) throw Error("Snapshot not found")
   if (!Object.hasOwn(snapshot.files, path)) throw Error("File not in snapshot")
-  const { size, hash } = snapshot.files[path]
-  if (!Number.isSafeInteger(size) || size < 0 || size > budget) throw Error("Invalid artifact size")
-  return { size, hash }
-}
-
-export async function download(input: Artifact) {
-  const entry = await lookup(input)
-  const info = await lstat(objectPath(entry.hash))
-  if (!info.isFile() || info.size !== entry.size) throw Error("Damaged artifact")
-  return { directory: objects, ...entry }
-}
-
-export async function resource(input: Artifact) {
-  const { size, hash } = await lookup(input)
-  if (size > inlineLimit) throw Error("Resource exceeds 16 MiB. Use a download link.")
-  return { data: (await read(hash, size)).toString("base64") }
-}
-
-async function read(hash: string, size: number) {
-  const file = await open(objectPath(hash), flags)
-  try {
-    const info = await file.stat()
-    if (!info.isFile() || info.size !== size) throw Error("Damaged artifact")
-    const data = Buffer.allocUnsafe(size)
-    for (let n = 0; n < data.length;) {
-      const { bytesRead } = await file.read(data, n, data.length - n, n)
-      if (!bytesRead) throw Error("Truncated artifact")
-      n += bytesRead
-    }
-    return data
-  } finally { await file.close() }
+  const { hash, size, zstdSize } = snapshot.files[path]
+  const info = await lstat(objectPath(hash))
+  if (!info.isFile() || info.size !== zstdSize) throw Error("Damaged artifact")
+  return { directory: objects, hash, size, encoding: "zstd" }
 }

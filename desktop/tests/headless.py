@@ -43,6 +43,14 @@ model = "test/audio"
 
 
 class API(BaseHTTPRequestHandler):
+    def artifact(self, content):
+        digest = hashlib.sha256(content).hexdigest()
+        objects[digest] = subprocess.check_output(
+            ["node", "-e", "process.stdout.write(require('node:zlib').zstdCompressSync(require('node:fs').readFileSync(0)))"],
+            input=content,
+        )
+        self.reply(output={"size": len(content), "hash": digest, "directory": "/objects", "encoding": "zstd"})
+
     def reply(self, **data):
         body = json.dumps(data).encode()
         self.send_response(200)
@@ -208,10 +216,7 @@ class API(BaseHTTPRequestHandler):
             if path == "missing.json":
                 return self.send_error(404)
             if path == "sample.pdf":
-                content = Path("sample.pdf").read_bytes()
-                digest = hashlib.sha256(content).hexdigest()
-                objects[digest] = content
-                return self.reply(output={"size": len(content), "hash": digest, "directory": "/objects"})
+                return self.artifact(Path("sample.pdf").read_bytes())
             html = (b'<link rel="stylesheet" href="demo.css"><h1>Follow-up</h1>'
                     b'<a href="sub/detail.html"><div>Artifact loaded</div></a>'
                     b'<script>document.body.replaceChildren()</script>')
@@ -219,9 +224,7 @@ class API(BaseHTTPRequestHandler):
                       b'<section class="detail dark:bg-[#ff7134]">Back</section></a>'
                       b'<a href="../sample.pdf#page=3"><div style="background:#22cc66">PDF</div></a>')
             content = {"index.html": html, "sub/detail.html": detail, "demo.css": b"div { background:#2185ef; height:70px } .detail{height:70px}"}[path]
-            hash = hashlib.sha256(content).hexdigest()
-            objects[hash] = content
-            self.reply(output={"size": len(content), "hash": hash, "directory": "/objects"})
+            self.artifact(content)
         else:
             self.send_error(404)
 

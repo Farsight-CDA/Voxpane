@@ -963,6 +963,7 @@ impl Client {
             .await
             .with_context(|| format!("Could not download {path}"))?;
         let size = meta["size"].as_u64().context("Missing download size")?;
+        ensure!(meta["encoding"] == "zstd", "Expected Zstd artifact");
         let directory = meta["directory"]
             .as_str()
             .context("Missing object directory")?;
@@ -999,6 +1000,7 @@ pub struct Download {
 impl Download {
     pub async fn save(self, file: &mut (impl Write + Send)) -> Result<()> {
         use ring::digest::{Context as Digest, SHA256};
+        use zstd::stream::raw::{DParameter, Decoder, Operation};
         let Self {
             request,
             hash,
@@ -1031,16 +1033,34 @@ impl Download {
         );
         let mut remaining = size;
         let mut digest = Digest::new(&SHA256);
+        let mut decoder = Decoder::new()?;
+        decoder.set_parameter(DParameter::WindowLogMax(23))?; // 8 MiB
+        let mut buffer = vec![0; 128 * 1024];
+        let mut complete = false;
+        // Bound input even for empty or skippable frames.
+        let mut budget = size + size / 64 + 1024 * 1024;
         while let Some(bytes) = tokio::time::timeout(idle, response.chunk()).await?? {
-            remaining = remaining
+            budget = budget
                 .checked_sub(bytes.len() as u64)
-                .context("Oversized download")?;
-            digest.update(&bytes);
-            file.write_all(&bytes)?;
-            if pending.as_mut().is_some_and(|p| p.write(&bytes).is_err()) {
-                pending = None;
+                .context("Oversized compressed download")?;
+            let mut input = &bytes[..];
+            while !input.is_empty() {
+                let step = decoder.run_on_buffers(input, &mut buffer)?;
+                ensure!(step.bytes_read + step.bytes_written > 0, "Stalled decoder");
+                input = &input[step.bytes_read..];
+                complete = step.remaining == 0;
+                let output = &buffer[..step.bytes_written];
+                remaining = remaining
+                    .checked_sub(output.len() as u64)
+                    .context("Oversized download")?;
+                digest.update(output);
+                file.write_all(output)?;
+                if pending.as_mut().is_some_and(|p| p.write(output).is_err()) {
+                    pending = None;
+                }
             }
         }
+        ensure!(complete, "Incomplete Zstd frame");
         ensure!(remaining == 0, "Incomplete download");
         let actual = cache::hex(digest.finish());
         ensure!(actual == hash, "Download checksum mismatch");
@@ -1237,7 +1257,33 @@ mod tests {
             .map(|b| format!("{b:02x}"))
             .collect::<String>();
         let server = std::thread::spawn(move || -> Result<()> {
-            for i in 0..8 {
+            enum Reply {
+                Metadata(usize),
+                MissingEncoding,
+                Original,
+                Short,
+                Corrupt,
+                TruncatedFrame,
+            }
+            use Reply::*;
+            let limit = 512 * 1024 * 1024;
+            let size = data.len();
+            let replies = [
+                Metadata(limit), // picker cancelled
+                Metadata(size),
+                Original,
+                Metadata(size),
+                Short,
+                Metadata(size),
+                Corrupt,
+                Metadata(limit + 1),
+                Metadata(size),
+                TruncatedFrame,
+                Metadata(size - 1),
+                Original,
+                MissingEncoding,
+            ];
+            for reply in replies {
                 let (mut socket, _) = listener.accept()?;
                 let mut reader = BufReader::new(&socket);
                 let mut lines = reader.by_ref().lines();
@@ -1255,7 +1301,7 @@ mod tests {
                     authenticated |= header.starts_with("authorization: basic ");
                 }
                 assert!(authenticated);
-                if matches!(i, 2 | 4 | 6) {
+                if !matches!(reply, Metadata(_) | MissingEncoding) {
                     assert_eq!(
                         request,
                         format!(
@@ -1264,18 +1310,24 @@ mod tests {
                         )
                     );
                     let mut payload = data.clone();
-                    if i == 4 {
+                    if matches!(reply, Short) {
                         payload.pop();
                     }
-                    if i == 6 {
+                    if matches!(reply, Corrupt) {
                         payload[0] = 0;
+                    }
+                    let mut frames = zstd::bulk::compress(&payload[..1_000_000], 3)?;
+                    frames.extend(zstd::bulk::compress(&payload[1_000_000..], 3)?);
+                    if matches!(reply, TruncatedFrame) {
+                        // An unfinished frame after all expected bytes is still invalid.
+                        frames.extend_from_slice(&[0x28, 0xb5]);
                     }
                     write!(
                         socket,
                         "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
-                        payload.len()
+                        frames.len()
                     )?;
-                    socket.write_all(&payload)?;
+                    socket.write_all(&frames)?;
                     continue;
                 }
                 assert_eq!(request, "POST /api/rpc/voxpane/artifact_download HTTP/1.1");
@@ -1283,13 +1335,12 @@ mod tests {
                 reader.read_exact(&mut body)?;
                 let request: Value = serde_json::from_slice(&body)?;
                 assert_eq!(request["input"]["path"], "large.bin");
-                let size = match i {
-                    0 => 512 * 1024 * 1024,
-                    7 => 512 * 1024 * 1024 + 1,
-                    _ => data.len(),
-                };
-                let body = json!({"output":{"size":size,"hash":hash,"directory":"/objects dir"}})
-                    .to_string();
+                let mut meta = json!({"size":size,"hash":hash,"directory":"/objects dir"});
+                if let Metadata(n) = reply {
+                    meta["size"] = json!(n);
+                    meta["encoding"] = json!("zstd");
+                }
+                let body = json!({"output":meta}).to_string();
                 write!(
                     socket,
                     "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
@@ -1314,6 +1365,15 @@ mod tests {
                     .to_string(),
                 error
             );
+        }
+        assert!(download().await.is_err());
+        for error in ["Incomplete Zstd frame", "Oversized download"] {
+            let mut out = Vec::new();
+            let err = download().await?.save(&mut out).await.unwrap_err();
+            assert_eq!(err.to_string(), error);
+            if error == "Oversized download" {
+                assert!(out.len() < expected.len());
+            }
         }
         assert!(download().await.is_err());
         server.join().unwrap()

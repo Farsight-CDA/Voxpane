@@ -1,6 +1,6 @@
 import { Plugin, Skill } from "@opencode/plugin"
 import { Rpc } from "@opencode/plugin/rpc"
-import { download, resource, type Artifact } from "./artifacts.ts"
+import { download, type Artifact } from "./artifacts.ts"
 import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { cardDesign, createSession, maxCardBytes, modelCatalog, recentModels, registerVoice, sendVoice, voiceUpdate, type UpdateRequest, type VoiceSend } from "./voice.ts"
@@ -52,10 +52,10 @@ const rpc = Rpc.define({
       output: object({ sessions: { type: "array",
         items: { anyOf: [update, object(status), object({ id: text, error: text })] } } }),
     },
-    artifact_file: { input: object({ ...snapshot, path: text }), output: object({ data: string }) },
     artifact_download: {
       input: object({ ...snapshot, path: text }),
-      output: object({ directory: text, hash: text, size: { type: "number", minimum: 0 } }),
+      output: object({ directory: text, hash: text, size: { type: "number", minimum: 0 },
+        encoding: { type: "string", enum: ["zstd"] } }),
     },
     list_models: { input: object({}), output: object({
       models: { type: "array", items: modelInfo },
@@ -116,9 +116,6 @@ export default Plugin.define({
       },
       async voice_update(input, { signal }) {
         return voiceUpdate((input as { sessions: UpdateRequest[] }).sessions, signal)
-      },
-      async artifact_file(input) {
-        return resource(input as Artifact)
       },
       async artifact_download(input) {
         return download(input as Artifact)
