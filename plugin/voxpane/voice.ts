@@ -296,7 +296,8 @@ async function serviceClient() {
   const { OpenCode } = await import("@opencode/client")
   const endpoint = await Service.discover()
   if (!endpoint) throw new Error("OpenCode service unavailable.")
-  return OpenCode.make({ baseUrl: endpoint.url, headers: Service.headers(endpoint) })
+  // The service runs on this machine, where compressing takes far longer than sending.
+  return OpenCode.make({ baseUrl: endpoint.url, headers: { ...Service.headers(endpoint), "accept-encoding": "identity" } })
 }
 
 type UserMessage = Extract<SessionMessageInfo, { type: "user" }>
@@ -378,10 +379,12 @@ async function completed(client: OpenCodeClient, sessionID: string, after: strin
   let voice: boolean | undefined
   let candidate = ""
   let lastAnswerId = ""
+  // Only text is needed. Ask for references instead of every recording and image.
+  const options = { signal, headers: { "x-opencode-capabilities": "experimental-media-uri" } }
   // Scan newest first. Even a status-only read needs the user marker behind
   // the latest successful answer, which may follow several synthetic turns.
   scan: do {
-    const page = await client.message.list({ sessionID, limit: 12, ...(cursor ? { cursor } : { order: "desc" }) }, { signal })
+    const page = await client.message.list({ sessionID, limit: 12, ...(cursor ? { cursor } : { order: "desc" }) }, options)
     for (const message of page.data) {
       if (message.id === after) collecting = false
       if (collecting) messages.push(message)
