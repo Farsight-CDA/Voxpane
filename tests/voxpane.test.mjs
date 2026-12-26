@@ -803,6 +803,38 @@ test("list_models names the native audio model used last", async () => {
   }
 })
 
+test("follow-up recordings leave the previous listening prompt and transcript unchanged", async () => {
+  const { hooks, tools, dispose } = await location({}, {}, { list: async () => ({ data: [audio] }) })
+  const sessionID = "voice"
+  const record = async metadata => {
+    const prompt = { text: "[Voxpane]", files: [{ name: "question.wav" }] }
+    const event = { sessionID, prompt, metadata: { voxpaneListener: "test/fast", ...metadata } }
+    await hooks.prompt(event)
+    return { role: "user", metadata: event.metadata, content: [{ type: "text", text: prompt.text }] }
+  }
+  const request = async history => {
+    const event = { sessionID, tools: { ...tools }, messages: structuredClone(history) }
+    await hooks.context(event)
+    return event.messages
+  }
+  try {
+    const first = await record({ voxpaneQuestion: "Continue?", voxpanePaths: ["attachments/photo.png"] })
+    const history = [
+      first,
+      { role: "assistant", content: [{ type: "tool-call", toolName: "listen", input: { id: first.metadata.voxpaneInput } }] },
+      { role: "tool", content: [{ type: "tool-result", toolName: "listen", output: { type: "text", value: "Yes." } }] },
+    ]
+    const before = await request(history)
+    expect(before).toEqual(history)
+    const next = await record()
+    const after = await request([...history, next])
+    expect(after).toEqual([...before, next])
+    // A second recording can arrive before the first one has been transcribed.
+    const queued = await record()
+    expect(await request([...history, next, queued])).toEqual([...after, queued])
+  } finally { dispose() }
+})
+
 test("listen resolves the requested attachment, isolates generation and cleans up on failure", async () => {
   const sessionID = "voice"
   const history = []
@@ -851,7 +883,7 @@ test("listen resolves the requested attachment, isolates generation and cleans u
     const event = await request()
     expect(event.tools.listen).toBeDefined()
     expect(event.messages[0].content[0].text).toContain("unavailable")
-    expect(event.messages[1].content[0].text).toContain(first)
+    expect(event.messages[1].content[0].text).toBe(`[Voxpane] Earlier voice input ${first}.`)
     expect(event.messages[2].content[0].text).toBe(`[Voxpane] Listen to ${second}.`)
     expect(JSON.stringify(event.messages)).not.toContain("YQ==")
     expect(await listen(first)).toEqual({ content: "transcript" })

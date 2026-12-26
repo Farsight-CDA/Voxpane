@@ -178,9 +178,10 @@ export async function registerVoice(ctx: Plugin.Context) {
       if (message.metadata?.voxpane !== true) continue
       // Only a text model needs a reference in place of earlier native audio.
       if (!active && !message.metadata.voxpaneListener) continue
-      // Recordings from older plugin versions have no ID and cannot be retrieved.
+      // Keep each listen request stable across turns so Claude can continue the same history.
+      // Only recordings originally sent as native audio need a different label.
       const text = typeof input !== "string" ? `${marker} Earlier recording unavailable.`
-        : message === current ? voiceNotice(input) : `${marker} Earlier voice input ${input}.`
+        : message.metadata.voxpaneListener ? voiceNotice(input) : `${marker} Earlier voice input ${input}.`
       const { voxpaneQuestion, voxpanePaths, voxpaneRegions } = message.metadata
       event.messages[index] = { ...message, content: [{ type: "text", text: text + answered(voxpaneQuestion) + attachments(voxpanePaths, voxpaneRegions) }] }
     }
