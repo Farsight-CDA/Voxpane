@@ -22,6 +22,7 @@ from PIL import Image
 events = queue.Queue()
 calls = []
 artifacts = []
+updates = []
 objects = {}
 model_choices = queue.Queue()
 turns = []
@@ -167,6 +168,8 @@ class API(BaseHTTPRequestHandler):
             self.reply()
         elif op == "voice_update":
             request, = data["input"]["sessions"]
+            if request.get("after"):
+                updates.append(request["id"])
             # Loading a conversation starts without a checkpoint.
             if request["id"] == session and not request["after"] and first_read.is_set():
                 calls.append("restore_session")
@@ -505,8 +508,13 @@ try:
     assert update.wait(timeout=20)==0 and version()=="2"
     time.sleep(2)
     assert (33,133,239) not in set(screenshot("waiting").get_flattened_data())
+    # Its window cannot follow this event yet. Loading must remember it.
+    reads = len(updates)
+    events.put({"type":"session.idle","data":{"sessionID":session}})
+    time.sleep(.5)
     history_ready.set()
     time.sleep(2)
+    assert updates[reads:] == [session], updates
     assert calls.count("list_models")>=2, calls
     assert calls.count("restore_session")==1,calls
     image = screenshot("followup")
@@ -579,10 +587,13 @@ try:
     fail_restore.clear()
     os.killpg(upgrade.pid, signal.SIGTERM)
     time.sleep(.8)
+    reads = len(updates)
     cold = subprocess.Popen([install / "current/voxpane"], start_new_session=True)
     launchers.append(cold)
     time.sleep(3)
     assert calls.count("restore_session") == restores + 2
+    # A finished conversation is not read again after loading it.
+    assert len(updates) == reads, updates
     assert calls.count("voice_send") == 5
     color_region(screenshot("cold-start"), (33,133,239))
     # A command missed by a closed app becomes a button. Its conversation closes once the other one is open.

@@ -28,6 +28,7 @@ mod windows;
 
 use anyhow::{ensure, Context, Result};
 use client::{Client, Model, Page, Question, VoiceTarget};
+use conversation::Signal;
 use futures_util::StreamExt;
 use outbox::{Outbox, Recording};
 use serde::{Deserialize, Serialize};
@@ -194,7 +195,13 @@ async fn listen(
             _=beat.tick()=>{if !state(app).updating {api.presence(client,true).await?;}}
             _=tokio::time::sleep_until(pulse+Duration::from_secs(12))=>anyhow::bail!("Lost heartbeat"),
             next=stream.next()=>{
-                let event=next.context("Stream closed")??;
+                let event=match next.context("Stream closed")??{
+                    Signal::Event(event)=>event,
+                    Signal::Check=>{
+                        for c in state(app).cards.values().filter(|c|c.busy){c.refresh()}
+                        continue;
+                    }
+                };
                 let data=&event["data"];
                 if let Some(id)=conversation::changed_session(&event){
                     for c in state(app).cards.values(){
@@ -458,7 +465,6 @@ fn observe(app: &AppHandle, label: &str) {
         c.refresh = Some(wake);
         if c.session.is_some() {
             c.activity(c.voice.busy);
-            c.refresh();
         }
     }
     let app = app.clone();
@@ -466,8 +472,6 @@ fn observe(app: &AppHandle, label: &str) {
     tauri::async_runtime::spawn(async move {
         let mut retries = 0;
         loop {
-            // A completion event can be lost or arrive before the answer is readable.
-            let busy = state(&app).cards.get(&label).is_some_and(|c| c.busy);
             let result = tokio::select! {
                 biased;
                 stop = canceled.recv() => {
@@ -486,13 +490,7 @@ fn observe(app: &AppHandle, label: &str) {
                     }
                     Ok(())
                 }
-                wake = async {
-                    if busy {
-                        timeout(Duration::from_secs(3), refresh.recv()).await.unwrap_or(Some(()))
-                    } else {
-                        refresh.recv().await
-                    }
-                } => {
+                wake = refresh.recv() => {
                     if wake.is_none() { break }
                     let result = sync_voice(&app,&label).await;
                     if result.is_err() && retries < 3 && connected(&app).is_ok() {

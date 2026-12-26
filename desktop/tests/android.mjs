@@ -152,7 +152,7 @@ try {
               owners: ["ses_child"], busy: true, lastAnswerId: "msg_old" } : { id, error: "Unavailable" }),
             model: window.lastChange?.id === input.id ? window.lastChange.model : "voice/a",
             upload: null, elsewhere: window.elsewhere ?? [],
-            pages: [{ html: "Session restored" }], busy: false }
+            pages: [{ html: "Session restored" }], busy: false, refresh: window.missed }
         }
         if (op === "new") {
           window.resumed = undefined
@@ -741,6 +741,9 @@ try {
     window.dispatchEvent(new Event("voice-refresh"))
     return calls.filter(c => c === "updates").length
   })
+  await page.waitForFunction(n => calls.filter(c => c === "updates").length > n, reads)
+  // The app checks a working conversation again, even without another event.
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent("voice-refresh", { detail: "ses_a" })))
   await page.waitForFunction(n => calls.filter(c => c === "updates").length > n + 1, reads)
   assert.equal(await question.isVisible(), false)
   await page.evaluate(() => { window.asked = undefined })
@@ -1186,6 +1189,21 @@ try {
   await page.tap("#switcher")
   assert.equal(await page.locator("#sessions .open-session").count(), 3)
   assert.equal(await page.evaluate(() => calls.includes("send")), false)
+  // Opening a conversation reads it once. Only an event missed in the meantime needs another read.
+  const readsAfterOpening = async (title, id, changed) => {
+    await page.evaluate(changed => {
+      window.calls = []
+      window.missed = changed
+    }, changed)
+    if (!await page.locator("#menu").isVisible()) await page.tap("#switcher")
+    await page.locator(".session-row").filter({ hasText: title }).locator(".open-session").tap()
+    await page.waitForFunction(id => window.resumed?.id === id, id)
+    await idle()
+    await page.waitForTimeout(400)
+    return page.evaluate(() => calls.filter(c => c === "updates").length)
+  }
+  assert.equal(await readsAfterOpening(/Third|ses_c/, "ses_c", false), 0)
+  assert.equal(await readsAfterOpening(/Back again|ses_a/, "ses_a", true), 1)
   // A conversation that only opened another one closes, whether its command arrives live or was missed.
   await page.addInitScript(() => { window.busy = false })
   const helper = async () => {

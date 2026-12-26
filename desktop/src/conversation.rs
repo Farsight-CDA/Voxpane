@@ -6,14 +6,65 @@ use anyhow::{ensure, Context, Result};
 use eventsource_stream::Eventsource;
 use futures_util::{Stream, StreamExt};
 use serde_json::Value;
-use std::time::Duration;
-use tokio::time::timeout;
+use std::{
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, Weak,
+    },
+    task::Poll,
+    time::Duration,
+};
+use tokio::time::{interval_at, timeout, Instant, MissedTickBehavior};
 
 pub struct Changes {
     pub update: VoiceUpdate,
     pub pages: Vec<Page>,
     pub errors: Vec<String>,
     pub resume: Vec<String>,
+}
+
+// A completion event can be lost or arrive before the answer is readable.
+const CHECK: Duration = Duration::from_secs(5);
+
+pub enum Signal {
+    Event(Value),
+    // Time to read the working conversations again. The others only change with an event.
+    Check,
+}
+
+// A conversation follows events only once it is open. Until then, remember that it changed.
+#[derive(Clone, Default)]
+pub struct Loads(Arc<Mutex<Vec<Load>>>);
+type Load = (String, Weak<AtomicBool>);
+
+pub struct Missed(Arc<AtomicBool>);
+
+impl Loads {
+    pub fn begin(&self, session: &str) -> Missed {
+        let missed = Arc::<AtomicBool>::default();
+        let mut loads = self.0.lock().unwrap();
+        loads.retain(|(_, load)| load.strong_count() > 0);
+        loads.push((session.to_owned(), Arc::downgrade(&missed)));
+        Missed(missed)
+    }
+
+    fn mark(&self, event: &Value) {
+        let Some(session) = changed_session(event) else {
+            return;
+        };
+        for (id, load) in self.0.lock().unwrap().iter() {
+            if let Some(missed) = load.upgrade().filter(|_| id == session) {
+                missed.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+}
+
+impl Missed {
+    // Ask only after the conversation is open, so that no event falls in between.
+    pub fn any(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
 }
 
 impl Client {
@@ -47,10 +98,17 @@ impl Client {
         Ok(batch)
     }
 
-    pub async fn subscribe(&self) -> Result<impl Stream<Item = Result<Value>> + Unpin> {
+    // The shared refresh of all clients: server events, and a regular check in between.
+    pub async fn subscribe(&self) -> Result<impl Stream<Item = Result<Signal>> + Unpin> {
         let response = timeout(Duration::from_secs(15), self.events()).await??;
-        let mut stream = response
-            .bytes_stream()
+        // OpenCode sends SSE comments every 15 seconds, even when no session
+        // changes. Check for stalls before the event parser drops those comments.
+        let chunks = futures_util::stream::try_unfold(response, |mut response| async move {
+            let chunk = timeout(Duration::from_secs(60), response.chunk()).await??;
+            Ok::<_, anyhow::Error>(chunk.map(|bytes| (bytes, response)))
+        });
+        let mut stream = chunks
+            .boxed()
             .eventsource()
             .map(|event| Ok(serde_json::from_str::<Value>(&event?.data)?));
         let first = timeout(Duration::from_secs(15), stream.next())
@@ -60,8 +118,24 @@ impl Client {
             first["type"] == "server.connected",
             "Unexpected server event"
         );
-        Ok(stream)
+        let loads = self.loads.clone();
+        Ok(with_checks(stream.inspect(move |event| {
+            if let Ok(event) = event {
+                loads.mark(event);
+            }
+        })))
     }
+}
+
+fn with_checks(
+    mut events: impl Stream<Item = Result<Value>> + Unpin,
+) -> impl Stream<Item = Result<Signal>> + Unpin {
+    let mut checks = interval_at(Instant::now() + CHECK, CHECK);
+    checks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    futures_util::stream::poll_fn(move |cx| match events.poll_next_unpin(cx) {
+        Poll::Ready(event) => Poll::Ready(event.map(|e| e.map(Signal::Event))),
+        Poll::Pending => checks.poll_tick(cx).map(|_| Some(Ok(Signal::Check))),
+    })
 }
 
 pub fn changed_session(event: &Value) -> Option<&str> {
@@ -164,6 +238,38 @@ mod tests {
         assert_eq!(batch.resume, ["ses_a"]);
         assert_eq!(batch.update.after, "next");
         assert!(batch.update.answers.is_empty());
+    }
+
+    #[tokio::test]
+    async fn checks_continue_between_events_until_the_stream_ends() {
+        let events = futures_util::stream::unfold(0, |n| async move {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            (n < 7).then(|| (Ok(json!(n)), n + 1))
+        });
+        let mut stream = with_checks(events.boxed());
+        let (mut events, mut checks) = (0, 0);
+        while let Some(signal) = stream.next().await {
+            match signal.unwrap() {
+                Signal::Event(_) => events += 1,
+                Signal::Check => checks += 1,
+            }
+        }
+        assert_eq!((events, checks), (7, 1));
+    }
+
+    #[test]
+    fn events_are_remembered_only_for_loading_conversations() {
+        let loads = Loads::default();
+        let idle = |id: &str| json!({"type":"session.idle","data":{"sessionID":id}});
+        loads.mark(&idle("ses_a"));
+        let (a, b) = (loads.begin("ses_a"), loads.begin("ses_b"));
+        assert!(!a.any() && !b.any());
+        loads.mark(&idle("ses_a"));
+        assert!(a.any() && !b.any());
+        // Opening it again starts over.
+        drop(a);
+        assert!(!loads.begin("ses_a").any());
+        assert_eq!(loads.0.lock().unwrap().len(), 2);
     }
 
     #[test]

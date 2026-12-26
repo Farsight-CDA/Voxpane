@@ -12,10 +12,11 @@ mod sessions;
 use anyhow::{ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use client::{Client, Model, Question, VoiceTarget};
+use conversation::Signal;
 use futures_util::StreamExt;
 use outbox::{Outbox, Recording};
 use serde_json::{json, Value};
-use std::{sync::Arc, time::Duration};
+use std::{collections::HashSet, sync::Arc, time::Duration};
 use tauri::{
     ipc::{Channel, InvokeResponseBody},
     plugin::PluginHandle,
@@ -38,6 +39,8 @@ struct Connection {
     shown: u64,
     answering: bool,
     voice: client::VoiceUpdate,
+    // Conversations that were busy when last read, including closed ones.
+    working: HashSet<String>,
     takes: client::Takes,
     feed: Option<Feed>,
     failures: u32,
@@ -93,9 +96,20 @@ async fn observe(app: tauri::AppHandle, api: Client) {
         match api.subscribe().await {
             Ok(mut stream) => {
                 wake(&app, None);
-                while let Ok(Some(Ok(event))) =
-                    tokio::time::timeout(Duration::from_secs(60), stream.next()).await
-                {
+                while let Some(Ok(signal)) = stream.next().await {
+                    let event = match signal {
+                        Signal::Event(event) => event,
+                        Signal::Check => {
+                            // A command holding the lock can take a while. Never delay events for it.
+                            if let Ok(c) = app.state::<Mutex<Connection>>().try_lock() {
+                                let open = c.sessions.ids.iter();
+                                for id in open.filter(|id| c.working.contains(*id)) {
+                                    wake(&app, Some(id));
+                                }
+                            }
+                            continue;
+                        }
+                    };
                     attempt = 0;
                     let changed = match event["type"].as_str() {
                         Some("session.renamed" | "session.model.selected") => {
@@ -212,6 +226,26 @@ impl Connection {
         self.takes.rescue(&self.outbox, None);
         self.parked.push(std::mem::replace(&mut self.outbox, next));
         self.parked.retain(|o| !o.is_empty());
+    }
+
+    fn track(&mut self, id: &str, busy: bool) {
+        if busy {
+            self.working.insert(id.to_owned());
+        } else {
+            self.working.remove(id);
+        }
+    }
+
+    // A conversation that could not be read keeps its last known state. The open one has its own updates.
+    fn track_others(&mut self, items: &[Value]) {
+        let current = self.outbox.session();
+        for item in items {
+            if let (Some(id), Some(busy)) = (item["id"].as_str(), item["busy"].as_bool()) {
+                if current.as_deref() != Some(id) {
+                    self.track(id, busy);
+                }
+            }
+        }
     }
 
     // Recordings of other conversations. The new one has no ID yet.
@@ -488,14 +522,18 @@ impl Connection {
             "resume" => {
                 let id = input["id"].as_str().context("Missing session ID")?;
                 ensure!(response::id(id, "ses_"), "Invalid session ID");
-                let mut requests = vec![json!({"id":id,"after":""})];
-                requests.extend(status_requests(&input)?);
-                let mut summaries = api.voice_updates(&requests).await?;
-                let item = summaries.remove(0);
-                let Some((pages, update)) = api.history(id, item).await? else {
+                let Some(loaded) = api.load(id, status_requests(&input)?).await? else {
                     return Ok(json!({"deleted":true}));
                 };
+                let client::Loaded {
+                    pages,
+                    update,
+                    others,
+                    missed,
+                } = loaded;
                 self.open(Some(id));
+                self.track(id, update.busy);
+                self.track_others(&others);
                 self.voice = update;
                 self.failures = 0;
                 self.selected = self.voice.model.clone();
@@ -504,9 +542,9 @@ impl Connection {
                 Ok(json!({
                     "title":self.voice.title, "model":self.voice.model,
                     "owners":self.voice.owners, "lastAnswerId":self.voice.last_answer_id,
-                    "pages":pages, "summaries":summaries, "question":self.voice.question,
+                    "pages":pages, "summaries":others, "question":self.voice.question,
                     "busy":self.voice.busy, "upload":self.outbox.status(),
-                    "elsewhere":self.elsewhere()
+                    "elsewhere":self.elsewhere(), "refresh":missed.any()
                 }))
             }
             "send" => {
@@ -627,6 +665,7 @@ async fn sync(connection: &Mutex<Connection>) -> Result<Value> {
     let refresh = outdated || update.discovered_owner(&session, &c.voice);
     let Connection { takes, outbox, .. } = &mut *c;
     takes.rescue(outbox, update.question.as_ref());
+    c.track(&session, outdated || update.busy);
     c.voice = update;
     c.messages.extend(pages.iter().map(|p| p.message.clone()));
     Ok(json!({"session":session,"resume":resume,"pages":pages,
@@ -736,6 +775,7 @@ async fn voice(
                 }
             }
         }
+        connection.lock().await.track_others(&items);
         return Ok(Value::Array(items));
     }
     // Local gestures and system navigation must not wait on a network request.

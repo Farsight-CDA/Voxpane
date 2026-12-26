@@ -1,5 +1,6 @@
 use crate::{
     cache,
+    conversation::{Loads, Missed},
     outbox::{online, Host, Outbox, Recording},
     response,
 };
@@ -117,6 +118,7 @@ pub struct Client {
     pub cache: Option<cache::Cache>,
     // Bytes per second of the latest upload.
     speed: Arc<AtomicUsize>,
+    pub loads: Loads,
 }
 
 // Network buffers accept data long before it arrives, and they grow meanwhile. So data is handed
@@ -269,6 +271,15 @@ pub struct Question {
 pub struct VoiceReply {
     pub id: String,
     pub answer: Value,
+}
+
+// A whole conversation, with the current state of others requested alongside.
+pub struct Loaded {
+    pub pages: Vec<Page>,
+    pub update: VoiceUpdate,
+    #[cfg(target_os = "android")]
+    pub others: Vec<Value>,
+    pub missed: Missed,
 }
 
 pub enum VoiceTarget<'a> {
@@ -521,6 +532,7 @@ impl Client {
             server: format!("http://127.0.0.1:{port}"),
             cache: None,
             speed: Arc::new(AtomicUsize::new(100_000)),
+            loads: Default::default(),
         })
     }
 
@@ -547,6 +559,7 @@ impl Client {
             server,
             cache: None,
             speed: Arc::new(AtomicUsize::new(100_000)),
+            loads: Default::default(),
         })
     }
     pub async fn verify_service(&self, pid: u32, version: &str) -> Result<()> {
@@ -874,11 +887,12 @@ impl Client {
     }
 
     // The first update holds the whole conversation. None means that it was deleted.
-    pub async fn history(
-        &self,
-        session: &str,
-        item: Value,
-    ) -> Result<Option<(Vec<Page>, VoiceUpdate)>> {
+    pub async fn load(&self, session: &str, others: Vec<Value>) -> Result<Option<Loaded>> {
+        let missed = self.loads.begin(session);
+        let mut requests = vec![json!({"id":session,"after":""})];
+        requests.extend(others);
+        let mut others = self.voice_updates(&requests).await?;
+        let item = others.remove(0);
         if let Some(error) = item["error"].as_str() {
             if matches!(self.exists(session).await, Ok(false)) {
                 return Ok(None);
@@ -887,7 +901,13 @@ impl Client {
         }
         let mut update = serde_json::from_value(item)?;
         let pages = self.history_pages(&mut update).await?;
-        Ok(Some((pages, update)))
+        Ok(Some(Loaded {
+            pages,
+            update,
+            #[cfg(target_os = "android")]
+            others,
+            missed,
+        }))
     }
 
     async fn history_pages(&self, update: &mut VoiceUpdate) -> Result<Vec<Page>> {

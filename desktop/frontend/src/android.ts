@@ -502,7 +502,6 @@ type Summary = ({ id: string } & Snapshot) | { id: string; error: string; delete
 const queued = new Set<string>()
 let refreshing = false
 let refreshTimer: number | undefined
-let fallbackTimer: number
 function missingSessions(except = "") {
   return [...sessions.keys()].filter(id => id !== except && !choices.has(id))
 }
@@ -553,19 +552,9 @@ function cacheSummaries(items: Summary[]) {
   updateBadge()
   el("sessionPicker").inert = !!sessions.get(editing)?.busy
   if (changed && menu.open && !editing) renderSessions()
-  pollWorking()
 }
 
-// Coalesce bursts from the event stream. Only working sessions need a fallback
-// if the completion event is lost or a child finishes before we learn its ID.
-function pollWorking() {
-  if (fallbackTimer || document.hidden || ![...sessions].some(([id, s]) => id !== current && s.busy)) return
-  fallbackTimer = setTimeout(() => {
-    fallbackTimer = 0
-    for (const [id, s] of sessions) if (s.busy && id !== current) queueStatus(id)
-  }, 4000)
-}
-
+// Coalesce bursts from the event stream.
 function queueStatus(id: string) {
   queued.add(id)
   if (refreshing || refreshTimer !== undefined || document.hidden) return
@@ -595,7 +584,6 @@ async function refreshStatuses() {
     // Keep the last known state; reconnect and menu open reconcile the list.
   } finally {
     refreshing = false
-    pollWorking()
   }
 }
 
@@ -845,7 +833,6 @@ async function reset() {
     showUploads(box)
     selectModel(defaultModel)
     void loadRecentModels()
-    pollWorking()
     screen("conversation")
   } catch (e) { status(String(e)) }
   finally { lock(false) }
@@ -966,7 +953,7 @@ async function resume(id: string) {
   retry.hidden = true
   try {
     const ids = missingSessions(id).slice(0, 63)
-    const history = await invoke<Snapshot & Outbox & {pages: Page[]; summaries: Summary[]; deleted?: boolean}>("resume", { id, ids })
+    const history = await invoke<Snapshot & Outbox & {pages: Page[]; summaries: Summary[]; refresh: boolean; deleted?: boolean}>("resume", { id, ids })
     if (history.deleted) {
       removeSession(id)
       status("Conversation deleted")
@@ -983,7 +970,7 @@ async function resume(id: string) {
     status(ready ? "" : "Tap to enable the microphone")
     workingState(history.busy)
     asked.render(history.question, pages.length > 0)
-    schedule()
+    if (history.refresh) schedule()
     return true
   } catch (e) {
     status(`Could not open conversation: ${e}`)
@@ -1087,7 +1074,8 @@ async function updates() {
     asked.render(update.question, pages.length > 0)
     status(update.errors.join(" · ") || blocked?.reason || (working || ready ? "" : "Tap to enable the microphone"))
     if (delayed || update.refresh) schedule()
-    else if (working) schedule(3000)
+    // The app checks working conversations. It does not know yet that this one will start.
+    else if (pendingSend) schedule(5000)
   } catch (e) {
     if (epoch === version && !busy) offerRefresh(e)
   } finally {

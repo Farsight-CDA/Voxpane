@@ -586,9 +586,7 @@ async fn load_session(app: &AppHandle, id: &str, startup: bool) -> Result<()> {
         return Ok(());
     }
     let api = connected(app)?;
-    let request = json!({"id":id,"after":""});
-    let item = api.voice_updates(&[request]).await?.remove(0);
-    let Some((pages, voice)) = api.history(id, item).await? else {
+    let Some(loaded) = api.load(id, vec![]).await? else {
         state(app).connection.sessions.set_open(id, false);
         ensure!(startup, "This conversation was deleted");
         return Ok(());
@@ -596,18 +594,24 @@ async fn load_session(app: &AppHandle, id: &str, startup: bool) -> Result<()> {
     if startup && !state(app).connection.sessions.ids.iter().any(|s| s == id) {
         return Ok(());
     }
-    open(
+    let voice = loaded.update;
+    let label = open(
         app,
         Card {
             title: voice.title.clone(),
             session: Some(id.into()),
             outbox: crate::Outbox::new(Some(id.into()), voice.model.clone()),
             model: voice.model.clone(),
-            pages,
+            pages: loaded.pages,
             voice,
             ..Default::default()
         },
     )?;
+    if loaded.missed.any() {
+        if let Some(c) = state(app).cards.get(&label) {
+            c.refresh();
+        }
+    }
     if !startup {
         state(app).connection.sessions.set_open(id, true);
     }
