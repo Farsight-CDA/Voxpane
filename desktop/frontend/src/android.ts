@@ -959,6 +959,9 @@ function remember(id: string, info?: Snapshot) {
 }
 
 async function resume(id: string) {
+  // Keep the old answer in place but prevent interaction until the switch settles.
+  const conversation = el("conversation")
+  conversation.inert = true
   status("Opening conversation…")
   retry.hidden = true
   try {
@@ -987,6 +990,8 @@ async function resume(id: string) {
     retry.hidden = false
     retry.onclick = () => switchTo(id)
     return false
+  } finally {
+    conversation.inert = false
   }
 }
 

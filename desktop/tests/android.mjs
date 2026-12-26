@@ -140,6 +140,7 @@ try {
           return { saved: true }
         }
         if (op === "resume") {
+          await window.resumeDelay
           if (input.id === "ses_deleted") return { deleted: true }
           if (input.id === "ses_offline" && !window.online) throw Error("Server unavailable")
           window.resumed = input
@@ -1030,11 +1031,30 @@ try {
   await page.getByRole("button", { name: "Voice dashboard", exact: true }).tap()
   await page.frameLocator("iframe").getByText("Session restored").waitFor()
   assert.equal(await subtitle.textContent(), "A")
+  const opening = page.locator("#opening")
+  const splash = opening.locator(".splash")
+  assert.equal(await splash.evaluate(e => getComputedStyle(e).opacity), "0")
   await page.evaluate(() => {
+    window.resumeDelay = new Promise(resolve => { window.finishResume = resolve })
     window.responses.push({ session: "ses_a", busy: false, owners: [], lastAnswerId: "msg_old", pages: [], resume: ["ses_b", "ses_c", "ses_d", "ses_e"], errors: [] })
     window.dispatchEvent(new Event("voice-refresh"))
   })
+  await page.locator("#conversation[inert]").waitFor()
+  assert.equal(await page.locator("footer").evaluate(e => getComputedStyle(e).opacity), "0")
+  assert.match(await moving("#opening", "::after"), /sweep/)
+  assert.equal(await splash.evaluate(e => getComputedStyle(e).opacity), "0")
+  await shot("opening-line")
+  await page.waitForFunction(() => getComputedStyle(document.querySelector("#opening .splash")).opacity === "1")
+  assert.equal(await page.locator("#elapsed").isVisible(), false)
+  await shot("opening-logo")
+  await page.emulateMedia({ reducedMotion: "reduce" })
+  assert.equal(await moving("#opening", "::after"), "none")
+  assert.equal(await moving("#opening svg"), "none")
+  await page.emulateMedia({ reducedMotion: "no-preference" })
+  await page.evaluate(() => window.finishResume())
   await page.getByText("Other", { exact: true }).waitFor()
+  await page.waitForFunction(() => getComputedStyle(document.querySelector("#opening")).opacity === "0")
+  assert.equal(await page.locator("#conversation").evaluate(e => e.inert), false)
   assert.deepEqual(await page.evaluate(() => window.resumed), {id: "ses_b", ids: ["ses_c", "ses_d", "ses_e"]})
   await page.tap("#switcher")
   await page.waitForFunction(() => window.retried)
@@ -1225,6 +1245,8 @@ try {
   // A failed command stays on offer after the next update. Deleted conversations are skipped.
   await live(["ses_deleted", "ses_offline"])
   await page.getByText(/Could not open conversation.*Server unavailable/).waitFor()
+  assert.equal(await page.locator("#conversation").evaluate(e => e.inert), false)
+  assert.equal(await page.locator("footer").evaluate(e => getComputedStyle(e).opacity), "1")
   await page.evaluate(() => window.dispatchEvent(new Event("voice-refresh")))
   await page.waitForTimeout(300)
   await page.getByText(/Could not open conversation.*Server unavailable/).waitFor()

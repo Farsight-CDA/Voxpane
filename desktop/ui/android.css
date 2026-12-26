@@ -85,15 +85,33 @@ body.in-chat { background: #193438 }
 }
 #conversation header #switcher { margin-right: auto }
 #stage { position: relative; flex: 1; min-height: 0 }
-#waiting { position: absolute; inset: 0; pointer-events: none; display: grid; place-content: center; justify-items: center;
-  gap: 12px; color: #b6afc8; font-size: 13px; font-variant-numeric: tabular-nums;
-  background: radial-gradient(circle at center, #241c36, transparent 220px) }
+.splash { position: absolute; inset: 0; pointer-events: none; display: grid; place-content: center; justify-items: center;
+  background: radial-gradient(circle at center, #241c36, #101218 220px) }
+#waiting { gap: 12px; color: #b6afc8; font-size: 13px; font-variant-numeric: tabular-nums }
 #waiting[hidden] { opacity: 0 }
-#conversation:has(#waiting:not([hidden])) #switcher::before { display: none }
+#conversation:is([inert], :has(#waiting:not([hidden]))) #switcher::before { display: none }
+/* Keep the opening announcement for screen readers. A short switch only needs the light under the header. */
+body:has(#conversation[inert]) footer { opacity: 0 }
+#conversation[inert] :is(#waiting, .progress) { visibility: hidden }
+#conversation[inert] header button { opacity: 1 }
+#opening { position: absolute; inset: 50px 0 0; z-index: 2; pointer-events: none; background: #10121891 }
+#opening, #opening .splash { opacity: 0 }
+#conversation[inert] #opening { opacity: 1 }
+#conversation[inert] #opening .splash { opacity: 1; transition: opacity 0s 1.2s }
+#conversation[inert] #opening::after { content: ""; position: absolute; inset: 0 0 auto; height: 3px;
+  background: linear-gradient(90deg, transparent, #75f9ff, #dff, transparent) center / 55% 100% no-repeat #326167 }
+#overlay { z-index: 3 }
 @media (prefers-reduced-motion: no-preference) {
   #waiting { transition: opacity .18s, display .18s allow-discrete }
   #waiting svg { animation: breathe 3s ease-in-out infinite }
+  #opening, #opening .splash { transition: opacity .24s }
+  #conversation[inert] #opening { transition-duration: .18s }
+  #conversation[inert] #opening::after { animation: sweep .75s linear 2, dimLine .3s 1.2s forwards }
+  #conversation[inert] #opening .splash { transition: opacity .48s ease-in-out 1.2s }
+  #conversation[inert] #opening svg { animation: breathe 3s ease-in-out 1.2s infinite }
 }
+@keyframes sweep { from { background-position-x: -123% } to { background-position-x: 223% } }
+@keyframes dimLine { to { opacity: 0 } }
 @keyframes breathe {
   0%, 100% { transform: scale(.94); opacity: .8 }
   50% { transform: scale(1.09); filter: drop-shadow(0 0 18px #b987ff66) }

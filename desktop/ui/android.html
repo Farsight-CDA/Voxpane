@@ -81,8 +81,8 @@
       <div id="uploadBar"><span id="uploadNote" role="status"></span><div id="upload" hidden></div></div>
       <div id="stage">
       <iframe hidden title="Answer" sandbox="allow-same-origin" referrerpolicy="no-referrer"></iframe>
-      <div id="waiting" hidden>
-        <svg width="62" height="62" viewBox="0 0 100 100" aria-hidden="true">
+      <div id="waiting" class="splash" hidden>
+        <svg id="mark" width="62" height="62" viewBox="0 0 100 100" aria-hidden="true">
           <path fill="#b987ff" d="M12 21H34L59 78H38Z"/>
           <path fill="#ff805c" d="M38 78L64 21H88L61 78Z"/>
           <path fill="#ffd597" d="M64 21L88 21L76 46H53Z"/>
@@ -103,6 +103,9 @@
       </div>
       </div>
       <div id="question" hidden></div>
+      <div id="opening" aria-hidden="true">
+        <div class="splash"><svg width="62" height="62"><use href="#mark"/></svg></div>
+      </div>
       <button id="discard" class="hold-target" aria-label="Discard recording">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6.5 7l1 13h9l1-13M10.5 11v5.5M13.5 11v5.5"/></svg>
       </button>
