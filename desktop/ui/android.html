@@ -12,10 +12,57 @@
   <script defer src="dist/android.js"></script>
 </head>
 <body>
+  <svg width="0" height="0" aria-hidden="true" class="icons">
+    <symbol id="gear" viewBox="0 0 24 24">
+      <path d="M10 2h4l.6 2.6 2 .9 2.4-1.1 2 3.5-2 1.8v4.6l2 1.8-2 3.5-2.4-1.1-2 .9L14 22h-4l-.6-2.6-2-.9L5 19.6l-2-3.5 2-1.8V9.7L3 7.9l2-3.5 2.4 1.1 2-.9Z"/>
+      <circle cx="12" cy="12" r="3.3"/>
+    </symbol>
+    <symbol id="mark" viewBox="0 0 100 100">
+      <path fill="#b987ff" d="M12 21H34L59 78H38Z"/>
+      <path fill="#ff805c" d="M38 78L64 21H88L61 78Z"/>
+      <path fill="#ffd597" d="M64 21L88 21L76 46H53Z"/>
+    </symbol>
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M20 12H4m7-7-7 7 7 7"/></symbol>
+    <symbol id="server" viewBox="0 0 24 24">
+      <rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/>
+      <path d="M7 7.5h.1M7 16.5h.1"/>
+    </symbol>
+  </svg>
   <main>
-    <section id="pairing" hidden>
-      <header><h1>Connect to OpenCode</h1><button id="cancelPair" hidden>Cancel</button></header>
-      <div id="savedProfiles" class="profiles"></div>
+    <section id="startup">
+      <div id="connecting">
+        <button id="startupSettings" aria-label="Settings" aria-controls="preferences" disabled>
+          <svg width="22" height="22" aria-hidden="true"><use href="#gear"/></svg>
+        </button>
+        <svg class="logo" width="92" height="92" aria-hidden="true"><use href="#mark"/></svg>
+        <div role="status"><h1>Connecting…</h1><div id="targetName"></div></div>
+        <div class="dots" aria-hidden="true"><i></i><i></i><i></i></div>
+      </div>
+      <div id="connectError" hidden>
+        <div class="message">
+          <svg class="problem" viewBox="0 0 24 24" aria-hidden="true">
+            <g id="unreachable">
+              <path d="M2 2l20 20M8.6 4.6a16 16 0 0 1 13 3.1M2.4 7.7a16 16 0 0 1 2.8-1.8M5.2 11.6a11 11 0 0 1 3.5-1.8M14.4 9.5a11 11 0 0 1 4.4 2.1M8.4 15.6a6 6 0 0 1 7.2 0"/>
+              <circle cx="12" cy="19.7" r="1.25" fill="currentColor" stroke="none"/>
+            </g>
+            <g id="denied"><rect x="5" y="10" width="14" height="11" rx="2.5"/><path d="M8 10V7a4 4 0 1 1 8 0v3M12 14v3"/></g>
+            <g id="otherProblem"><circle cx="12" cy="12" r="9"/><path d="M12 7v6m0 4h.01"/></g>
+          </svg>
+          <div role="alert"><h1 id="errorTitle"></h1><p id="errorHint"></p></div>
+          <button id="tryAgain"><svg width="19" height="19" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11a9 9 0 1 1 2.4 7.3M3 4v7h7"/></svg>Try again</button>
+          <button id="connectionSettings" aria-controls="connections">Connection settings</button>
+        </div>
+        <details id="technical">
+          <summary>Technical details</summary>
+          <dl id="diagnostics"></dl>
+        </details>
+      </div>
+    </section>
+    <section id="pairing" class="settings-page" hidden>
+      <header>
+        <button id="cancelPair" class="back" aria-label="Back to connections" hidden><svg aria-hidden="true"><use href="#arrow"/></svg></button>
+        <h1 id="pairTitle">Connect to OpenCode</h1>
+      </header>
       <p>Run <code>opencode pair</code> on your server and paste its one-time HTTPS link.</p>
       <form>
         <input aria-label="Pairing link" type="password" placeholder="https://…/auth/connect/…" autocomplete="off" required>
@@ -24,28 +71,52 @@
         <button id="connect">Connect &amp; save</button>
       </form>
     </section>
-    <section id="preferences" hidden>
-      <header><h1>Settings</h1><button id="done">Done</button></header>
-      <div role="tablist" aria-label="Settings">
-        <button role="tab" id="connectionTab" aria-selected="true" aria-controls="connection">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l2-2"/></svg>Connection
-        </button>
-        <button role="tab" id="modelTab" aria-selected="false" aria-controls="modelPanel" tabindex="-1">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 2 7l10 5 10-5zM2 12l10 5 10-5M2 17l10 5 10-5"/></svg>Model
-        </button>
+    <section id="preferences" class="settings-page" hidden>
+      <header id="settingsHeader"><h1>Settings</h1><button id="done">Done</button></header>
+      <div id="currentConnection">
+        <h2>Current connection</h2>
+        <div id="currentProfile" class="profiles"></div>
       </div>
-      <div id="connection" role="tabpanel" aria-labelledby="connectionTab">
-        <h2>Connections</h2>
-        <div id="otherProfiles" class="profiles"></div>
-        <button id="addProfile">＋ Add connection</button>
-      </div>
-      <div id="modelPanel" role="tabpanel" aria-labelledby="modelTab" hidden>
-        <strong>New conversations</strong>
-        <div id="defaultPicker"></div>
-        <div id="defaultError" role="alert"></div>
+      <header id="modelHeader">
+        <button id="backDefaults" class="back" aria-label="Back to settings"><svg aria-hidden="true"><use href="#arrow"/></svg></button>
+        <h1 id="defaultTitle"></h1>
+      </header>
+      <div id="defaultPicker"></div>
+      <div id="defaultError" role="alert"></div>
+      <div id="appSettings">
+        <h2>App</h2>
+        <button id="manageProfiles" aria-controls="connections">
+          <svg aria-hidden="true"><use href="#server"/></svg>
+          <span>Connections<small>Switch, add or edit</small></span>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+        </button>
       </div>
       <small>Voxpane · <code id="version"></code></small>
     </section>
+    <section id="connections" class="settings-page" hidden>
+      <header>
+        <button id="backSettings" class="back" aria-label="Back to settings"><svg aria-hidden="true"><use href="#arrow"/></svg></button>
+        <h1>Connections</h1>
+      </header>
+      <div id="activeConnection">
+        <h2>Current connection</h2>
+        <div id="activeProfile" class="profiles"></div>
+      </div>
+      <h2 id="profilesTitle">Other connections</h2>
+      <div id="otherProfiles" class="profiles"></div>
+      <button id="addProfile"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16M4 12h16"/></svg>Add connection</button>
+    </section>
+    <template id="profileRow">
+      <div>
+        <button class="open-profile">
+          <svg aria-hidden="true"><use href="#server"/></svg>
+          <span><strong></strong><small></small></span>
+        </button>
+        <button class="edit-profile">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5 4 4M4 20l5-1L21 7a2 2 0 0 0 0-3l-1-1a2 2 0 0 0-3 0L5 15Z"/></svg>
+        </button>
+      </div>
+    </template>
     <template id="storage">
       <fieldset>
         <legend>Connection storage</legend>
@@ -71,10 +142,7 @@
           </svg>
         </button>
         <button id="settings" aria-label="Settings" aria-controls="preferences">
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M10 2h4l.6 2.6 2 .9 2.4-1.1 2 3.5-2 1.8v4.6l2 1.8-2 3.5-2.4-1.1-2 .9L14 22h-4l-.6-2.6-2-.9L5 19.6l-2-3.5 2-1.8V9.7L3 7.9l2-3.5 2.4 1.1 2-.9Z"/>
-            <circle cx="12" cy="12" r="3.3"/>
-          </svg>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#gear"/></svg>
         </button>
         <div class="progress"></div>
       </header>
@@ -82,11 +150,7 @@
       <div id="stage">
       <iframe hidden title="Answer" sandbox="allow-same-origin" referrerpolicy="no-referrer"></iframe>
       <div id="waiting" class="splash" hidden>
-        <svg id="mark" width="62" height="62" viewBox="0 0 100 100" aria-hidden="true">
-          <path fill="#b987ff" d="M12 21H34L59 78H38Z"/>
-          <path fill="#ff805c" d="M38 78L64 21H88L61 78Z"/>
-          <path fill="#ffd597" d="M64 21L88 21L76 46H53Z"/>
-        </svg>
+        <svg width="62" height="62" aria-hidden="true"><use href="#mark"/></svg>
         <span id="elapsed" role="timer" aria-label="Waiting for the first answer"></span>
       </div>
       <span id="position" aria-live="polite" hidden></span>
@@ -114,13 +178,17 @@
       </div>
     </section>
   </main>
-  <dialog id="profileEditor" aria-labelledby="profileTitle">
-    <header><h2 id="profileTitle">Connection settings</h2><button id="closeProfile" aria-label="Close connection settings" autofocus>×</button></header>
+  <dialog id="profileEditor" class="settings-page" aria-labelledby="profileTitle">
+    <header>
+      <button id="closeProfile" class="back" aria-label="Back" autofocus><svg aria-hidden="true"><use href="#arrow"/></svg></button>
+      <h1 id="profileTitle">Edit connection</h1>
+    </header>
     <div id="profileHost"></div>
-    <input id="editName" aria-label="Connection name" maxlength="64" placeholder="Connection name" enterkeyhint="done" autocomplete="off">
+    <label id="editLabel" for="editName">Connection name</label>
+    <input id="editName" maxlength="64" placeholder="Connection name" enterkeyhint="done" autocomplete="off">
     <div id="editStorage"></div>
     <div id="profileStatus" role="status"></div>
-    <button id="forget">Remove connection</button>
+    <button id="forget"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18m-15 0 1 15h10l1-15M9 6V3h6v3m-5 4v7m4-7v7"/></svg>Remove connection</button>
   </dialog>
   <dialog id="removeProfile" aria-labelledby="removeTitle">
     <h2 id="removeTitle">Remove connection?</h2>
@@ -154,7 +222,7 @@
       </div>
     </template>
   </dialog>
-  <footer role="status">Connecting…</footer>
+  <footer role="status"></footer>
   <button id="retry" hidden>Retry</button>
 </body>
 </html>

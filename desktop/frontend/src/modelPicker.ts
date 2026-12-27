@@ -44,8 +44,14 @@ export function modelSummary(summary: HTMLElement, catalog: Model[], selection: 
   else if (current?.variants.length) summary.append(effort(variant))
 }
 
+type PickerOptions = {
+  confirm?: boolean
+  primaryLabel?: string
+  header?: { title: HTMLElement; back: HTMLButtonElement; subtitle?: (listening: boolean) => string }
+}
+
 export function modelPicker(root: HTMLElement, summary: HTMLElement | null, change: (value: string) => void, listen: (value: string) => void,
-  { confirm = false, header }: { confirm?: boolean; header?: { title: HTMLElement; back: HTMLButtonElement } } = {}) {
+  { confirm = false, header, primaryLabel = "Model" }: PickerOptions = {}) {
   const models = column("Model")
   const levels = column("Reasoning")
   const empty = span("emptyModels", "No matching models")
@@ -105,7 +111,7 @@ export function modelPicker(root: HTMLElement, summary: HTMLElement | null, chan
       if (!missing && model?.variants.length) level.append(effort(variant))
     } }
   }
-  const primaryCard = card("Model", false)
+  const primaryCard = card(primaryLabel, false)
   const audioCard = card("Listening model", true)
   audioCard.button.title = "Applies to all conversations on this connection"
   const primaryLevels = new Map<string, string>()
@@ -198,8 +204,9 @@ export function modelPicker(root: HTMLElement, summary: HTMLElement | null, chan
     const title = listening ? "Listening model" : "Model"
     if (header) {
       header.title.textContent = open ? title : ""
-      if (listening) header.title.append(span("cardRole", "For all conversations on this connection"))
-      header.back.setAttribute("aria-label", open ? "Back to model cards" : "Back to conversations")
+      const subtitle = header.subtitle?.(listening) ?? (listening ? "For all conversations on this connection" : "")
+      if (open && subtitle) header.title.append(span("cardRole", subtitle))
+      if (!header.subtitle) header.back.setAttribute("aria-label", open ? "Back to model cards" : "Back to conversations")
       nav.hidden = true
     }
     nav.textContent = (confirm ? "‹ Back   /   " : "‹ ") + title

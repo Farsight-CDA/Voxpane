@@ -22,52 +22,125 @@ main { flex: 1; min-height: 0; overflow: auto }
 section { max-width: 640px; margin: 10vh auto 0; padding: 0 18px }
 h1 { font-size: 24px; overflow-wrap: anywhere }
 p, footer, label { color: #bec4d7; line-height: 1.5; overflow-wrap: anywhere }
-form, #preferences { display: grid; gap: 16px }
-#preferences { margin-top: 6px; min-height: calc(100% - 6px); padding-bottom: max(32px, env(safe-area-inset-bottom));
-  grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto 1fr auto }
-#preferences h1 { margin: 0 }
-#preferences > small { text-align: center; color: #abb4c6; font-size: 12px }
-#version { user-select: all }
-#preferences #done { background: transparent; color: #a4eff0 }
-#preferences [role=tablist] { display: flex; border-bottom: 1px solid #ffffff20 }
-#preferences [role=tab] { flex: 1; background: transparent; color: #abb4c6; font-size: 14px;
-  padding: 8px 2px 12px; border-radius: 0; border-bottom: 2px solid transparent }
-#preferences [aria-selected=true] { border-color: currentColor; color: #a4eff0 }
-#preferences svg { display: block; margin: 0 auto 6px; width: 21px; stroke: currentColor; stroke-width: 1.8;
+form { display: grid; gap: 16px }
+.icons { position: absolute }
+#startup { margin: 0 auto; padding: 0; height: 100%; text-align: center }
+#connecting, #connectError, #connectError .message { display: flex; flex-direction: column; align-items: center }
+#connecting, #connectError { min-height: 100%; position: relative; padding-inline: 24px }
+#connecting { justify-content: center; padding-block: 50px 110px;
+  background: radial-gradient(ellipse 195px 190px at 50% 40%, #2e2149, #1d192c 46%, #101218) }
+#startupSettings { position: absolute; top: 5px; right: max(9px, env(safe-area-inset-right)); background: transparent;
+  display: grid; place-items: center; width: 48px; height: 48px; color: #a4eff0 }
+#startup svg:not(.logo) { fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round }
+#startup h1 { margin: 0; font-size: 23px; line-height: 1.25; letter-spacing: -.5px }
+#connecting h1 { margin-top: 22px; font-size: 21px }
+#targetName { color: #beb6ce; margin-top: 8px; min-height: 22px; font-size: 15px; overflow-wrap: anywhere }
+.dots { display: flex; gap: 7px; margin-top: 26px }
+.dots i { width: 6px; height: 6px; border-radius: 50%; background: #a4eff0 }
+.dots i:nth-child(2) { animation-delay: .18s }
+.dots i:last-child { animation-delay: .36s }
+#connectError .message { width: 100%; padding-top: clamp(42px, 16dvh, 154px) }
+#connectError .problem { width: 76px; height: 76px; padding: 19px; border-radius: 50%; background: #ffb58c0e;
+  color: #ffb78d; margin-bottom: 26px }
+#connectError.denied .problem { color: #ffd597; background: #ffd5970e }
+#errorHint { color: #b5bed1; font-size: 15px; margin: 13px auto 30px; max-width: 310px }
+#connectError button { display: flex; align-items: center; justify-content: center; width: min(100%, 288px); min-height: 52px;
+  gap: 10px; border-radius: 15px; font-weight: 600; background: transparent; color: #a4eff0 }
+#connectError button:first-of-type { background: #a4eff0; color: #08272d; margin-bottom: 7px }
+#technical { width: min(100%, 420px); padding-top: 22px; margin: auto auto max(32px, env(safe-area-inset-bottom));
+  color: #aab4ca; font-size: 13px }
+#technical summary { padding: 14px; cursor: pointer; list-style: none }
+#technical summary::before { content: ""; display: inline-block; margin-right: 10px; height: 6px; width: 6px;
+  border-right: 1.5px solid; border-bottom: 1.5px solid; transform: translateY(-3px) rotate(45deg) }
+#technical[open] summary::before { transform: rotate(225deg) }
+#diagnostics { display: grid; grid-template-columns: auto 1fr; gap: 6px 16px; background: #1b1f29; padding: 14px;
+  text-align: left; margin: 0; border-radius: 14px }
+#diagnostics dd { margin: 0; overflow-wrap: anywhere; color: #c3ccdc; user-select: text }
+@media (prefers-reduced-motion: no-preference) {
+  #connecting .logo { animation: breathe 3s ease-in-out infinite }
+  #connecting .dots i { animation-name: pulse-dot; animation-duration: 1.25s; animation-iteration-count: infinite }
+  #connectError { animation: show-error .22s ease-out }
+}
+@keyframes pulse-dot { 0%, 60%, 100% { opacity: .25 } 30% { opacity: 1 } }
+@keyframes show-error { from { opacity: 0 } }
+section.settings-page { margin-top: 6px; min-height: calc(100% - 6px); padding-bottom: max(32px, env(safe-area-inset-bottom)) }
+.settings-page header { justify-content: flex-start; min-height: 60px }
+.settings-page h1 { font-size: 22px; letter-spacing: -.4px; margin: 0; min-width: 0 }
+#settingsHeader h1 { font-size: 27px }
+.settings-page h2, #editLabel, legend { margin: 23px 4px 10px; font-size: 14px; font-weight: 600; color: #a4eff0 }
+.settings-page header + div > h2 { margin-top: 13px }
+.settings-page svg { display: block; flex: none; width: 21px; height: 21px; stroke: currentColor; stroke-width: 1.8;
   fill: none; stroke-linecap: round; stroke-linejoin: round }
-#preferences [role=tabpanel] { padding-top: 10px }
-#preferences h2 { margin: 0; color: inherit; font-size: 17px; font-weight: 600 }
-#preferences p { margin: 6px 0 18px; font-size: 15px }
+.settings-page .back { display: grid; place-items: center; width: 48px; margin-left: -12px; flex: none }
+.settings-page .back svg { width: 24px; height: 24px }
+#preferences { display: flex; flex-direction: column }
+#preferences > small { text-align: center; color: #abb4c6; font-size: 12px; padding-top: 24px; margin-top: auto }
+#version { user-select: all }
+#done { margin-left: auto; padding-right: 2px; color: #a4eff0 }
+#modelHeader { display: none }
+#defaultTitle .cardRole { margin-top: 5px; font-size: 14px; letter-spacing: normal }
+#preferences:has(#defaultTitle:not(:empty)) { height: calc(100% - 6px); gap: 12px }
+#preferences:has(#defaultTitle:not(:empty)) > :is(#settingsHeader, #currentConnection, #appSettings, small) { display: none }
+#modelHeader:has(#defaultTitle:not(:empty)) { display: flex }
+#defaultPicker { flex: none }
+#modelHeader:has(#defaultTitle:not(:empty)) + #defaultPicker { flex: 1; overflow-y: auto }
+#defaultPicker .modelCards { gap: 0; border-radius: 0 0 19px 19px; overflow: hidden }
+#defaultPicker .modelCard { background: #1d212c; min-height: 72px; border: 0; border-radius: 0; padding: 9px 15px;
+  gap: 12px; font-size: 15px; position: relative }
+#defaultPicker .modelCard::before { margin-inline: 6px }
+#defaultPicker .cardText { font-size: 15px }
+#defaultPicker .cardRole { font-size: 13px }
+#defaultPicker .modelName { white-space: normal; overflow-wrap: anywhere }
+#defaultPicker .modelCard + .modelCard::after, .profiles > div + div::after {
+  content: ""; position: absolute; inset: 0 15px auto; height: 1px; background: #343946 }
+#manageProfiles, .open-profile { display: flex; align-items: center; text-align: left; gap: 12px; min-height: 72px;
+  overflow-wrap: anywhere; padding: 12px 15px; font-weight: 600 }
+#manageProfiles { width: 100%; background: #1d212c; border-radius: 19px }
+#manageProfiles svg { margin-inline: 7px; color: #c1cbdf }
+#manageProfiles svg:last-child { width: 18px; margin: 0 0 0 auto }
+.profiles { background: #1d212c; border-radius: 19px; overflow: hidden }
+#currentProfile { border-radius: 19px 19px 0 0 }
+.profiles > div { display: flex; align-items: center; position: relative }
+.profiles > .active { background: linear-gradient(115deg,#20363e,#1b2b35) }
+.profiles button { background: transparent }
+.open-profile { flex: 1; min-width: 0; padding-right: 6px }
+.open-profile svg { width: 35px; height: 35px; padding: 7px; background: #2c3241; color: #c5cfdf; border-radius: 11px }
+.open-profile[aria-current] { opacity: 1 }
+.active .open-profile svg { background: #30525a; color: #a4eff0 }
+.active .open-profile strong { font-size: 18px }
+.active .open-profile strong::after { content: ""; display: inline-block; vertical-align: middle; width: 7px; height: 7px;
+  background: #82e1be; border-radius: 50%; margin-left: 7px }
+.edit-profile { display: grid; place-items: center; color: #c3cede; width: 50px; min-height: 48px; flex: none; position: relative }
+.edit-profile::before { content: ""; position: absolute; left: 0; height: 26px; width: 1px; background: #ffffff20 }
+.edit-profile svg { width: 18px; height: 18px }
+.active .edit-profile { color: #a4eff0 }
+.settings-page button:enabled:active { background: #283744 }
 input[type=checkbox] { vertical-align: middle; min-height: 0; width: 18px; height: 18px }
 input[type=password], select { width: 100%; margin-top: 6px }
-#connect, #done, #talk { background: #a4eff0; color: #07252d }
+#connect, #talk { background: #a4eff0; color: #07252d }
+#forget, #addProfile { display: flex; align-items: center; gap: 10px; justify-content: center; background: transparent }
 #forget { color: #ffb1b1 }
-#pairing { margin-top: 6px; padding-bottom: 24px }
+#pairing p { margin: 0 0 18px; font-size: 14px }
 #pairing form { grid-template-columns: minmax(0, 1fr); gap: 10px }
 #editName, #addProfile { width: 100% }
-#closeProfile, #cancelPair { color: #a4eff0 }
-#closeProfile { font-size: 24px }
-#profileEditor { overflow-y: auto }
+#profileEditor { margin: 0 auto; height: 100dvh; max-height: 100dvh; overflow-y: auto; border-radius: 0; background: #101218;
+  padding: calc(max(32px, env(safe-area-inset-top)) + 6px) 18px max(32px, env(safe-area-inset-bottom)) }
+#profileEditor > * { flex: none }
+#editLabel { margin: 12px 4px 0 }
 #profileHost, #profileStatus { font-size: 14px; color: #bec4d7; overflow-wrap: anywhere }
 #profileStatus { color: #a4eff0 }
 #profileStatus.error { color: #ffb1b1 }
 #profileStatus:empty { display: none }
-#addProfile { border: 1px dashed #517477; background: transparent; margin-top: 12px }
-fieldset { margin: 14px 0; border: 1px solid #343c49; border-radius: 14px; padding: 4px 14px; min-width: 0 }
-legend { padding: 0 6px; font-size: 13px; color: #a4eff0 }
-fieldset label { padding: 10px 0; display: flex; align-items: center; gap: 12px }
+#addProfile { border: 1px solid #3c515c; color: #a4eff0; margin-top: 13px; min-height: 51px }
+fieldset { margin: 12px 0; border: 0; padding: 0; min-width: 0 }
+legend { padding: 0; margin-top: 0 }
+fieldset label { padding: 14px 15px; display: flex; align-items: center; gap: 14px; font-size: 15px; font-weight: 600; color: inherit; background: #1d212c }
+fieldset label:first-of-type { border-radius: 19px 19px 0 0 }
+fieldset label:last-child { border-radius: 0 0 19px 19px }
 fieldset label + label { border-top: 1px solid #343c49 }
 fieldset input { accent-color: #a4eff0; min-height: 18px; width: 18px; flex: none; margin: 0 }
 fieldset label:has(:checked) { color: #a4eff0 }
-fieldset small, .profiles small { display: block; color: #a7b6c8; font-size: 12px; font-weight: 400 }
-.profiles > div { display: flex; align-items: center; margin-top: 8px; background: #222634; border-radius: 14px }
-.profiles > .active { background: #29373f; color: #a4eff0 }
-.profiles button { background: transparent }
-.profiles button:first-child { flex: 1; min-width: 0; text-align: left; overflow-wrap: anywhere }
-.profiles button[aria-current] { opacity: 1 }
-.profiles small { margin-top: 4px }
-.profiles .edit-session { width: 48px; height: 48px; flex: none }
-#preferences .profiles svg { margin: auto }
+fieldset small, .profiles small, #manageProfiles small { display: block; margin-top: 3px; color: #aeb8ca; font-size: 13px; font-weight: 400 }
 #conversation { height: 100%; margin: 0; max-width: none; padding: 0; display: flex; flex-direction: column; position: relative }
 body.in-chat { background: #193438 }
 #conversation { background: #101218 }
@@ -179,10 +252,8 @@ dialog h2 { font-size: 18px }
 .model-summary, .effort { display: flex; align-items: center; gap: 7px; min-width: 0 }
 .model-summary .effort { flex: none; color: #a4eff0; font-size: 12px }
 .modelName, .levelName, #editingTitle { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
-#preferences:has(#modelPanel:not([hidden])) { gap: 10px }
-#preferences:has(#modelPanel:not([hidden]) #defaultSearch) { height: calc(100% - 6px) }
-#modelPanel, #editor, .modelPicker { min-height: 0; display: flex; flex-direction: column; gap: 12px }
-#modelPanel, #editor { overflow-y: auto }
+#editor, .modelPicker { min-height: 0; display: flex; flex-direction: column; gap: 12px }
+#editor { overflow-y: auto }
 .modelBrowser { flex: 1 }
 .modelTools input[type=search] { flex: 1 }
 .modelPicker .groupTitle { font-size: 13px; padding-block: 14px 9px }
@@ -213,14 +284,13 @@ input[type=search] { flex: none; background: #ffffff0c; padding-left: 16px }
 .modelPicker [data-provider]:has(:checked)::after { content: "✓"; margin-left: auto }
 .modelPicker [role=radiogroup] + div label { background: #ffffff0b; justify-content: center; padding: 9px 2px }
 .modelPicker [role=radiogroup] + div label:has(:checked) { background: #27444c; box-shadow: inset 0 0 0 1px #78c7ca }
+#defaultPicker .modelPicker [role=radiogroup] + div { grid-template-columns: repeat(auto-fit, minmax(78px, 1fr)); gap: 4px }
 .modelPicker .effort { flex-direction: column; font-size: 12px; gap: 5px }
 .levelName { max-width: 100% }
 .emptyModels { display: block; padding: 12px; font-size: 14px; color: #abb4c6 }
 .modelPicker [role=radiogroup]:has(.noLevels) { display: none }
 @media (max-height: 660px) {
-  #preferences:has(#modelPanel:not([hidden])), #modelPanel, .modelPicker { gap: 6px }
-  #preferences #modelPanel { padding-top: 0 }
-  #preferences [role=tab] { padding-block: 4px }
+  #preferences:has(#defaultTitle:not(:empty)), .modelPicker { gap: 6px }
 }
 .open-session { position: relative; padding-left: 32px }
 .open-session::before { position: absolute; left: 7px; top: calc(50% - 8px) }

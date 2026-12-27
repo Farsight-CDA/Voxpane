@@ -202,7 +202,7 @@ internal class ConnectionVault(private val host: MainActivity) {
     suspend fun execute(args: JSONObject): JSONObject {
         val id = args.optString("id")
         return when (args.getString("action")) {
-            "list" -> list()
+            "list" -> list().put("selected", prefs.getString("last", null))
             "pair" -> {
                 val data = json("server" to args.getString("server"), "token" to args.getString("token"))
                 val name = args.optString("name")

@@ -356,7 +356,18 @@ impl Connection {
                     (id.to_owned(), server.to_owned(), api, catalog, token)
                 };
                 // Keep the previous connection intact until the destination is usable.
-                let models = api.models().await?;
+                let models = if self.api.is_none() {
+                    match api.startup_models().await {
+                        Ok(models) => models,
+                        Err(failure) => {
+                            return Ok(json!({
+                                "failure": failure, "id": profile, "profiles": catalog["profiles"]
+                            }));
+                        }
+                    }
+                } else {
+                    api.models().await?
+                };
                 let mut settings: Value = native
                     .run_mobile_plugin_async("loadSettings", json!({"server":profile}))
                     .await?;
