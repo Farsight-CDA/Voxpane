@@ -230,11 +230,15 @@ pub fn display(window: &Window, value: &Value) -> Result<()> {
             .on_new_window(|_, _| NewWindowResponse::Deny)
             .on_download(|_, _| false)
             .on_navigation(move |target| {
+                // WebKit also asks about in-document fragment changes. Only
+                // the fragment may vary; keep the exact document URL pinned.
+                let mut url = target.clone();
+                url.set_fragment(None);
                 state(&app)
                     .cards
                     .get(&label)
                     .and_then(|c| c.content.document.as_ref())
-                    .is_some_and(|doc| target == &doc.url)
+                    .is_some_and(|doc| url == doc.url)
             })
             .on_page_load(|view, load| {
                 if load.event() == PageLoadEvent::Finished {

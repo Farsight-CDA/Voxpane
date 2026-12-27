@@ -141,7 +141,9 @@ try {
         if (op === "page") {
           if (input.index !== 0) throw Error("Wrong snapshot")
           if (input.path === "sub/details.html") return `<div style="height:1200px"></div>
-            <a id="Größe" href="../stats.html">Statistics</a><img src="detail.svg">`
+            <style>#panel:not(:target){display:none}</style>
+            <a id="Größe" href="#panel">Show panel</a><img src="detail.svg">
+            <div id="panel">Panel contents</div><a href="../stats.html">Statistics</a>`
           if (input.path === "stats.html") return `<a href="stats.html" download>Save HTML</a>
             <p><a download href="report.PDF">Save PDF</a></p><p><a href="report.PDF#page=3">Read PDF</a></p>`
           throw Error("Missing page")
@@ -501,8 +503,11 @@ try {
   assert.equal(await page.locator("#title").textContent(), "First view")
   const answer = page.frameLocator("iframe")
   await answer.getByText("Details").tap()
-  await answer.getByText("Statistics").waitFor()
+  await answer.locator("#Größe:target").waitFor()
   await page.waitForFunction(() => document.querySelector("iframe").contentWindow.scrollY > 0)
+  assert.equal(await answer.locator("#panel").isVisible(), false)
+  await answer.getByText("Show panel").tap()
+  await answer.locator("#panel:target").waitFor()
   assert.ok(assets.includes("/doc0/sub/detail.svg"))
   await answer.getByText("Statistics").tap()
   await answer.getByText("Save HTML").tap()

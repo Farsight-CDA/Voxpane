@@ -375,7 +375,9 @@ try {
   // The child webview restores the initial fragment and handles local links itself.
   const child = await browser.newPage()
   child.setDefaultTimeout(5000)
-  await child.setContent(`<a href="#Gr%C3%B6%C3%9Fe">Jump</a> <a href="#50%">Literal</a>
+  await child.setContent(`<style>#panel:not(:target){display:none}</style>
+    <a href="#Gr%C3%B6%C3%9Fe">Jump</a> <a href="#50%">Literal</a>
+    <a href="#panel">Show</a> <div id="panel">Settings</div>
     <div style="height:1200px"></div><p id="Größe">Target</p>
     <div style="height:1200px"></div><p id="50%">Percent</p>`)
   await child.evaluate(() => {
@@ -385,11 +387,17 @@ try {
   })
   await child.addScriptTag({ path: new URL("../ui/dist/content.js", import.meta.url).pathname })
   await child.waitForFunction(() => window.scrollY > 0)
+  assert.equal(await child.locator(":target").getAttribute("id"), "Größe")
+  const historyLength = await child.evaluate(() => history.length)
   const target = await child.evaluate(() => window.scrollY)
   await child.getByText("Literal").click()
   assert.ok(await child.evaluate(() => window.scrollY) > target)
   await child.getByText("Jump").click()
   assert.equal(await child.evaluate(() => window.scrollY), target)
+  assert.equal(await child.locator("#panel").isVisible(), false)
+  await child.getByText("Show").click()
+  await child.locator("#panel:target").waitFor()
+  assert.equal(await child.evaluate(() => history.length), historyLength)
   await checkPdf(page, child)
   console.log("Passed: Windows mouse hold, focus changes, file selection, outside dismissal, questions, uploads, anchors and PDFs")
 } finally {
