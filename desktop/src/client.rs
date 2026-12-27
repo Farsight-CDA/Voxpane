@@ -255,13 +255,35 @@ pub struct Page {
     pub size: response::ViewSize,
     pub title: Option<String>,
     #[serde(skip)]
-    pub message: String,
+    pub snapshot: Snapshot,
     // Conversations that the button on this page opens.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub resume: Vec<String>,
     // The conversation has only opened others. Nothing is lost when it closes.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub blank: bool,
+}
+
+// Kept with the page, never sent to the WebView. Requests share the immutable
+// manifest even when the user has already moved on to another answer.
+#[derive(Clone, Default)]
+pub struct Snapshot {
+    pub message: String,
+    manifest: Option<Arc<Manifest>>,
+}
+
+#[derive(Deserialize)]
+struct Manifest {
+    directory: String,
+    encoding: String,
+    files: Vec<Artifact>,
+}
+
+#[derive(Deserialize)]
+struct Artifact {
+    path: String,
+    hash: String,
+    size: u64,
 }
 
 // Shown over the current answer. The fields pass through to the shared frontend.
@@ -416,13 +438,17 @@ pub struct Completed {
     pub text: String,
     pub model: String,
     pub seconds: f64,
+    manifest: Option<Manifest>,
 }
 
 impl Completed {
     pub fn page(self, answer: response::Answer) -> Option<Page> {
         Some(Page {
             size: answer.size.unwrap_or_default(),
-            message: self.id,
+            snapshot: Snapshot {
+                message: self.id,
+                manifest: self.manifest.map(Arc::new),
+            },
             html: answer.html?,
             title: answer.title,
             seconds: self.seconds,
@@ -456,7 +482,10 @@ fn history_pages(answers: Vec<Completed>) -> Vec<Page> {
     if !resume.is_empty() {
         if pages.is_empty() {
             pages.push(Page {
-                message,
+                snapshot: Snapshot {
+                    message,
+                    manifest: None,
+                },
                 title: Some("Open session".into()),
                 blank: true,
                 ..Default::default()
@@ -492,6 +521,7 @@ fn loading_offers_commands_that_may_have_been_missed() {
             text: (*text).into(),
             model: String::new(),
             seconds: 1.0,
+            manifest: None,
         });
         history_pages(answers.collect())
     };
@@ -503,7 +533,7 @@ fn loading_offers_commands_that_may_have_been_missed() {
     let pages = load(&[a, b]);
     assert_eq!(pages.len(), 1);
     assert!(pages[0].blank);
-    assert_eq!(pages[0].message, "msg_1");
+    assert_eq!(pages[0].snapshot.message, "msg_1");
     assert_eq!(pages[0].resume, ["ses_a", "ses_b"]);
     // A conversation with content keeps showing it.
     for texts in [vec![view, a], vec![view, &format!("{a}{view}")]] {
@@ -588,7 +618,7 @@ impl Client {
             .timeout(Duration::from_secs(30))
     }
     pub async fn rpc(&self, name: &str, input: impl Serialize) -> Result<Value> {
-        let result = self
+        let mut result = self
             .post(&format!("/api/rpc/voxpane/{name}"))
             .json(&Request { input })
             .send()
@@ -596,7 +626,10 @@ impl Client {
             .error_for_status()?
             .json::<Value>()
             .await?;
-        result.get("output").cloned().context("Missing RPC output")
+        result
+            .get_mut("output")
+            .map(Value::take)
+            .context("Missing RPC output")
     }
     pub async fn events(&self) -> Result<reqwest::Response> {
         Ok(self
@@ -935,11 +968,9 @@ impl Client {
         );
         Ok(pages)
     }
-    pub async fn file(&self, session: &str, message: &str, path: &str) -> Result<Vec<u8>> {
+    pub async fn file(&self, session: &str, snapshot: &Snapshot, path: &str) -> Result<Vec<u8>> {
         const INLINE_LIMIT: u64 = 16 * 1024 * 1024;
-        ensure!(response::path(path), "Invalid artifact path");
-        // The metadata RPC authorizes the snapshot path even on a cache hit.
-        let download = self.download(session, message, path).await?;
+        let download = self.download(session, snapshot, path).await?;
         ensure!(
             download.size <= INLINE_LIMIT,
             "Resource exceeds 16 MiB. Use a download link."
@@ -954,13 +985,29 @@ impl Client {
 
     // Resolve metadata before opening the picker. No file bytes are requested
     // until the user has selected a destination.
-    pub async fn download(&self, session: &str, message: &str, path: &str) -> Result<Download> {
+    pub async fn download(
+        &self,
+        session: &str,
+        snapshot: &Snapshot,
+        path: &str,
+    ) -> Result<Download> {
         ensure!(response::path(path), "Invalid artifact path");
+        if let Some(manifest) = &snapshot.manifest {
+            // A published manifest is authoritative, including for absent paths.
+            let file = manifest
+                .files
+                .iter()
+                .find(|f| f.path == path)
+                .context("File not in snapshot")?;
+            ensure!(manifest.encoding == "zstd", "Expected Zstd artifact");
+            return self.object(path, &manifest.directory, &file.hash, file.size);
+        }
+        // Older plugins, or an answer that became visible before publication.
         let meta = self
             .rpc(
                 "artifact_download",
                 json!({
-                    "sessionId":session,"messageId":message,"path":path
+                    "sessionId":session,"messageId":snapshot.message,"path":path
                 }),
             )
             .await
@@ -971,6 +1018,10 @@ impl Client {
             .as_str()
             .context("Missing object directory")?;
         let hash = meta["hash"].as_str().context("Missing object hash")?;
+        self.object(path, directory, hash, size)
+    }
+
+    fn object(&self, path: &str, directory: &str, hash: &str, size: u64) -> Result<Download> {
         ensure!(
             size <= 512 * 1024 * 1024
                 && !directory.is_empty()
@@ -1353,7 +1404,11 @@ mod tests {
             }
             Ok(())
         });
-        let download = || api.download("ses_a", "msg_a", "large.bin");
+        let snapshot = Snapshot {
+            message: "msg_a".into(),
+            manifest: None,
+        };
+        let download = || api.download("ses_a", &snapshot, "large.bin");
         drop(download().await?);
         let mut out = Vec::new();
         download().await?.save(&mut out).await?;

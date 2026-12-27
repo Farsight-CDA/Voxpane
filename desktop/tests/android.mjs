@@ -416,7 +416,8 @@ try {
       }, {
         title: "Second view",
         html: `<link rel="stylesheet" href="sub/css/theme.css"><b>Background result</b>
-          <img src="sub/preview.svg"><input type="range" style="width:90%"><a href="file.apk">Download</a>`,
+          <img src="sub/preview.svg"><img hidden src="https://answer.localhost/doc0/other.svg">
+          <input type="range" style="width:90%"><a href="file.apk">Download</a>`,
       }], resume: [], errors: [] },
     )
     window.dispatchEvent(new Event("voice-refresh"))

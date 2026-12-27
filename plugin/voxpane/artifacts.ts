@@ -310,6 +310,18 @@ export async function receive<T>(snapshot: Snapshot, workspace: string, uploads:
   } finally { await rm(stage, { recursive: true, force: true }) }
 }
 
+// Publish only the lookup data the client needs. File stamps stay on the server.
+export async function answerManifest(input: Snapshot) {
+  const snapshot = await manifest(join(directory(input), input.messageId + ".json"))
+  if (!snapshot) return null
+  const files = Object.entries(snapshot.files).map(([path, { hash, size }]) => {
+    validate(path)
+    if (!/^[0-9a-f]{64}$/.test(hash)) throw Error("Invalid object ID")
+    return { path, hash, size }
+  })
+  return { directory: objects, encoding: "zstd", files }
+}
+
 export async function download(input: Artifact) {
   const { messageId, path } = input
   validate(path)

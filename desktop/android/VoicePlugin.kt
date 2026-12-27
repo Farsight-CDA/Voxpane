@@ -573,7 +573,11 @@ class VoicePlugin(private val host: Activity) : Plugin(host) {
         (host as MainActivity).lifecycleScope.launch {
             try {
                 val args = invoke.getArgs()
-                if (args.getString("action") == "remove") release()
+                if (args.getString("action") == "remove") {
+                    release()
+                    // Android only exposes an app-wide WebView cache purge.
+                    answerView.clearCache(true)
+                }
                 invoke.resolve(JSObject(vault.execute(args).toString()))
             } catch (e: Exception) {
                 invoke.reject(vault.failure(e))

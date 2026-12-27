@@ -3,7 +3,7 @@ import type { OpenCodeClient, SessionMessageInfo } from "@opencode/client"
 import { lstat, readdir } from "node:fs/promises"
 import { homedir } from "node:os"
 import { basename, join } from "node:path"
-import { createSnapshot, receive, recordingName, validPath, type Upload } from "./artifacts.ts"
+import { answerManifest, createSnapshot, receive, recordingName, validPath, type Upload } from "./artifacts.ts"
 import { viewTitle } from "./response.ts"
 
 const marker = "[Voxpane]"
@@ -425,7 +425,24 @@ async function completed(client: OpenCodeClient, sessionID: string, after: strin
     }
   }
   if (answers.length) await publishing.get(sessionID)
-  return { after, answers, lastAnswerId }
+  // Only returned answers need manifests. Bound file reads when opening a long history.
+  const published = []
+  for (let i = 0; i < answers.length; i += 8) {
+    signal.throwIfAborted()
+    published.push(...await Promise.all(answers.slice(i, i + 8).map(async answer => {
+      let manifest = null
+      if (answer.text) {
+        try {
+          manifest = await answerManifest({ sessionId: sessionID, messageId: answer.id })
+        } catch (error) {
+          // A damaged snapshot must not prevent reading the rest of the conversation.
+          console.warn("Voxpane could not read the answer manifest", answer.id, error)
+        }
+      }
+      return { ...answer, manifest }
+    })))
+  }
+  return { after, answers: published, lastAnswerId }
 }
 
 const modelPattern = /^([^/#\s]+)\/([^#\s]+)(?:#([^#\s]+))?$/

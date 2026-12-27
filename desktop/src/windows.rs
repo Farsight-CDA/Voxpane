@@ -213,17 +213,17 @@ fn layout(w: &Popup, v: &Value) -> Result<()> {
 async fn download(w: &Popup, value: &Value) -> Result<()> {
     let path = value["path"].as_str().context("Missing path")?.to_owned();
     let index = value["index"].as_u64().context("Missing page")? as usize;
-    let (session, message) = {
+    let (api, session, snapshot) = {
         let s = state(w.app_handle());
         let c = s.cards.get(w.label()).context("Card closed")?;
         let p = c.pages.get(index).context("Unknown answer")?;
         (
+            s.client.clone().context("Disconnected")?,
             c.session.clone().context("Missing session")?,
-            p.message.clone(),
+            p.snapshot.clone(),
         )
     };
-    let api = connected(w.app_handle())?;
-    let download = api.download(&session, &message, &path).await?;
+    let download = api.download(&session, &snapshot, &path).await?;
     let name = path.rsplit('/').next().unwrap().to_owned();
     let parent = w.clone();
     let destination = tauri::async_runtime::spawn_blocking(move || {
@@ -677,7 +677,7 @@ pub async fn asset(
         return Err("Shell only".into());
     }
     let app = window.app_handle();
-    let (session, message) = {
+    let (api, session, snapshot) = {
         let s = state(app);
         let card = s.cards.get(window.label()).ok_or("Unknown window")?;
         let page = card.pages.get(index).ok_or("Unknown answer")?;
@@ -685,13 +685,12 @@ pub async fn asset(
             return Err("Expected an HTML page".into());
         }
         (
+            s.client.clone().ok_or("Disconnected")?,
             card.session.clone().ok_or("Missing session")?,
-            page.message.clone(),
+            page.snapshot.clone(),
         )
     };
-    connected(app)
-        .map_err(|e| e.to_string())?
-        .file(&session, &message, &path)
+    api.file(&session, &snapshot, &path)
         .await
         .map(|data| STANDARD.encode(data))
         .map_err(|e| e.to_string())

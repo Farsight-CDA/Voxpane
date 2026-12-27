@@ -232,7 +232,7 @@ mod tests {
         worker.join().unwrap();
         assert_eq!(batch.errors.len(), 1);
         assert_eq!(batch.pages.len(), 1);
-        assert_eq!(batch.pages[0].message, "msg_b");
+        assert_eq!(batch.pages[0].snapshot.message, "msg_b");
         assert_eq!(batch.pages[0].html, "<p>OK</p>");
         assert_eq!(batch.pages[0].title.as_deref(), Some("Example"));
         assert_eq!(batch.resume, ["ses_a"]);

@@ -35,8 +35,8 @@ struct Connection {
     // The open conversation, and others whose recordings are not delivered yet.
     outbox: Outbox,
     parked: Vec<Outbox>,
-    // Changes with every conversation shown.
-    shown: u64,
+    // Namespace for this opening of a conversation, including its WebView cache.
+    shown: uuid::Uuid,
     answering: bool,
     voice: client::VoiceUpdate,
     // Conversations that were busy when last read, including closed ones.
@@ -45,8 +45,8 @@ struct Connection {
     feed: Option<Feed>,
     failures: u32,
     selected: String,
-    messages: Vec<String>,
-    document: Option<(uuid::Uuid, usize, Option<String>)>,
+    snapshots: Vec<client::Snapshot>,
+    document: Option<(String, usize, Option<String>)>,
 }
 
 async fn resource(
@@ -55,22 +55,22 @@ async fn resource(
     path: String,
 ) -> Result<tauri::http::Response<Vec<u8>>> {
     ensure!(label == "main", "Unknown view");
-    let (api, session, message, id, pdf) = {
+    let (api, session, snapshot, id, pdf) = {
         let state = app.state::<Mutex<Connection>>();
         let c = state.lock().await;
         let (id, index, pdf) = c.document.clone().context("No document")?;
         (
             c.api.clone().context("Disconnected")?,
             c.outbox.session().context("No session")?,
-            c.messages.get(index).context("Unknown page")?.clone(),
+            c.snapshots.get(index).context("Unknown page")?.clone(),
             id,
             pdf,
         )
     };
     if let Some(file) = pdf {
-        return resources::serve_pdf(&app, &api, &session, &message, id, &file, &path).await;
+        return resources::serve_pdf(&app, &api, &session, &snapshot, &id, &file, &path).await;
     }
-    resources::serve(&api, &session, &message, id, &path).await
+    resources::serve(&api, &session, &snapshot, &id, &path).await
 }
 
 struct Feed(tauri::async_runtime::JoinHandle<()>);
@@ -222,7 +222,7 @@ impl Connection {
             Some(i) => self.parked.remove(i),
             None => Outbox::new(session.map(Into::into), String::new()),
         };
-        self.shown += 1;
+        self.shown = uuid::Uuid::new_v4();
         self.takes.rescue(&self.outbox, None);
         self.parked.push(std::mem::replace(&mut self.outbox, next));
         self.parked.retain(|o| !o.is_empty());
@@ -393,6 +393,7 @@ impl Connection {
                 )));
                 *self = Self {
                     sessions,
+                    shown: uuid::Uuid::new_v4(),
                     api: Some(api),
                     server,
                     profile,
@@ -446,7 +447,7 @@ impl Connection {
                 self.voice = Default::default();
                 self.failures = 0;
                 self.selected.clear();
-                self.messages.clear();
+                self.snapshots.clear();
                 self.document = None;
                 Ok(json!({"upload":self.outbox.status(),"elsewhere":self.elsewhere()}))
             }
@@ -465,29 +466,35 @@ impl Connection {
             }
             "document" => {
                 let index = input["index"].as_u64().context("Missing page")? as usize;
-                ensure!(index < self.messages.len(), "Unknown page");
+                let snapshot = self.snapshots.get(index).context("Unknown page")?;
                 let file = input["source"].as_str().unwrap_or("inline.html");
-                let id = uuid::Uuid::new_v4();
-                let url = resources::document_url(id, file)?;
+                let id = if resources::pdf(file) {
+                    // The viewer's document.pdf can refer to different files in one answer.
+                    uuid::Uuid::new_v4().to_string()
+                } else {
+                    let session = self.outbox.session().context("No conversation")?;
+                    resources::answer_id(self.shown, &session, &snapshot.message)?
+                };
+                let url = resources::document_url(&id, file)?;
                 self.document = Some((id, index, resources::pdf(file).then(|| file.to_owned())));
                 Ok(json!(url.as_str()))
             }
             "page" => {
                 let session = &self.outbox.session().context("No conversation")?;
                 let index = input["index"].as_u64().context("Missing page")? as usize;
-                let message = self.messages.get(index).context("Unknown page")?;
+                let snapshot = self.snapshots.get(index).context("Unknown page")?;
                 let path = input["path"].as_str().context("Missing file")?;
                 ensure!(path.ends_with(".html"), "Expected an HTML page");
-                let html = String::from_utf8(api.file(session, message, path).await?)?;
+                let html = String::from_utf8(api.file(session, snapshot, path).await?)?;
                 Ok(Value::String(html))
             }
             "download" => {
                 let session = &self.outbox.session().context("No conversation")?;
                 let index = input["index"].as_u64().context("Missing page")? as usize;
-                let message = self.messages.get(index).context("Unknown page")?;
+                let snapshot = self.snapshots.get(index).context("Unknown page")?;
                 let path = input["path"].as_str().context("Missing file")?;
                 use std::os::fd::FromRawFd;
-                let download = api.download(session, message, path).await?;
+                let download = api.download(session, snapshot, path).await?;
                 let picked: Value = native
                     .run_mobile_plugin_async("saveFile", json!({"name":path.rsplit('/').next()}))
                     .await?;
@@ -549,7 +556,7 @@ impl Connection {
                 self.failures = 0;
                 self.selected = self.voice.model.clone();
                 self.document = None;
-                self.messages = pages.iter().map(|p| p.message.clone()).collect();
+                self.snapshots = pages.iter().map(|p| p.snapshot.clone()).collect();
                 Ok(json!({
                     "title":self.voice.title, "model":self.voice.model,
                     "owners":self.voice.owners, "lastAnswerId":self.voice.last_answer_id,
@@ -678,7 +685,7 @@ async fn sync(connection: &Mutex<Connection>) -> Result<Value> {
     takes.rescue(outbox, update.question.as_ref());
     c.track(&session, outdated || update.busy);
     c.voice = update;
-    c.messages.extend(pages.iter().map(|p| p.message.clone()));
+    c.snapshots.extend(pages.iter().map(|p| p.snapshot.clone()));
     Ok(json!({"session":session,"resume":resume,"pages":pages,
         "title":c.voice.title,"busy":outdated || c.voice.busy,"question":c.voice.question,
         "owners":c.voice.owners,"lastAnswerId":c.voice.last_answer_id,"model":c.voice.model,

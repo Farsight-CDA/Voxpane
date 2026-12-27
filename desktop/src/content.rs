@@ -1,7 +1,6 @@
 //! A single child view per card. Each navigation gets a fresh URL prefix,
 //! bound to that card and the selected answer's immutable snapshot.
-use crate::resources;
-use crate::{connected, state};
+use crate::{resources, state};
 use anyhow::{ensure, Context, Result};
 use serde_json::Value;
 use tauri::{
@@ -25,7 +24,7 @@ pub struct Content {
 }
 
 struct Document {
-    id: Uuid,
+    id: String,
     index: usize,
     url: Url,
     pdf: Option<String>,
@@ -36,7 +35,7 @@ struct Document {
 }
 
 pub async fn resource(app: AppHandle, label: String, path: String) -> Result<Response<Vec<u8>>> {
-    let (session, message, id, pdf) = {
+    let (api, session, snapshot, id, pdf) = {
         let s = state(&app);
         let card = s
             .cards
@@ -53,17 +52,17 @@ pub async fn resource(app: AppHandle, label: String, path: String) -> Result<Res
         }
         let page = card.pages.get(doc.index).context("Missing answer")?;
         (
+            s.client.clone().context("Disconnected")?,
             card.session.clone().context("No session")?,
-            page.message.clone(),
-            doc.id,
+            page.snapshot.clone(),
+            doc.id.clone(),
             doc.pdf.clone(),
         )
     };
-    let api = connected(&app)?;
     if let Some(file) = pdf {
-        return resources::serve_pdf(&app, &api, &session, &message, id, &file, &path).await;
+        return resources::serve_pdf(&app, &api, &session, &snapshot, &id, &file, &path).await;
     }
-    resources::serve(&api, &session, &message, id, &path).await
+    resources::serve(&api, &session, &snapshot, &id, &path).await
 }
 
 pub fn resize(window: &Window) -> Result<()> {
@@ -193,9 +192,9 @@ fn capture(_: tauri::webview::PlatformWebview, _: tokio::sync::oneshot::Sender<V
 pub fn display(window: &Window, value: &Value) -> Result<()> {
     let index = value["index"].as_u64().context("Missing index")? as usize;
     let revision = value["revision"].as_u64().context("Missing revision")?;
-    let id = Uuid::new_v4();
+    let id = Uuid::new_v4().to_string();
     let file = value["source"].as_str().unwrap_or("inline.html");
-    let url = resources::document_url(id, file)?;
+    let url = resources::document_url(&id, file)?;
     let label = window.label().to_owned();
     {
         let mut s = state(window.app_handle());

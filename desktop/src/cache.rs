@@ -484,27 +484,32 @@ mod tests {
         api.cache = Some(store.scope("one"));
         let server = std::thread::spawn(move || -> anyhow::Result<()> {
             let hash = hash(b"abc");
-            let metadata =
-                json!({"output":{"size":3,"hash":hash,"directory":"/objects","encoding":"zstd"}})
-                    .to_string();
+            let history = json!({"output":{"sessions":[{
+                "id":"ses_a","title":"Test","model":"voice","lastAnswerId":"msg_b",
+                "after":"msg_b","owners":[],"busy":false,
+                "answers":[
+                    {"id":"msg_a","model":"voice","seconds":1,"text":"<view title=\"A\">A</view>",
+                     "manifest":{"directory":"/objects","encoding":"zstd","files":[
+                        {"path":"image.png","hash":hash,"size":3},
+                        {"path":"file.bin","hash":hash,"size":3},
+                        {"path":"large.png","hash":hash,"size":16777217},
+                        {"path":"invalid.png","hash":"invalid","size":3}
+                     ]}},
+                    {"id":"msg_b","model":"voice","seconds":2,"text":"<view title=\"B\">B</view>",
+                     "manifest":{"directory":"/objects","encoding":"zstd","files":[]}}
+                ]
+            }]}})
+            .to_string();
             let upload = json!({"output":{"messageId":"msg_u","attachments":[
                 {"path":"attachments/a","size":3,"hash":hash}
             ]}})
             .to_string();
-            let rpc = "POST /api/rpc/voxpane/artifact_download";
             let get = format!("GET /api/fs/read/{}/{hash}?", &hash[..2]);
             for (method, body) in [
                 ("POST /api/rpc/voxpane/voice_send", upload.as_str()),
-                (rpc, metadata.as_str()), // upload hit
-                (rpc, &metadata),
+                ("POST /api/rpc/voxpane/voice_update", history.as_str()),
                 (get.as_str(), "abc"), // manual deletion
-                (rpc, &metadata),      // reuse displayed bytes for a download
-                (rpc, &metadata),
-                (&get, "abc"), // corrupt file
-                (
-                    rpc,
-                    r#"{"output":{"size":16777217,"hash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","directory":"/objects","encoding":"zstd"}}"#,
-                ),
+                (&get, "abc"),         // corrupt file
             ] {
                 let (mut socket, _) = listener.accept()?;
                 let mut reader = BufReader::new(&socket);
@@ -547,19 +552,30 @@ mod tests {
         let object = dir
             .path()
             .join(format!("{}{}", prefix("one"), hash(b"abc")));
-        assert_eq!(api.file("ses_a", "msg_a", "image.png").await?, b"abc");
+        let pages = api.load("ses_a", vec![]).await?.unwrap().pages;
+        let snapshot = &pages[0].snapshot;
+        assert!(json!(pages[0]).get("snapshot").is_none());
+        assert!(api
+            .file("ses_a", &pages[1].snapshot, "image.png")
+            .await
+            .is_err());
+        assert!(api.file("ses_a", snapshot, "invalid.png").await.is_err());
+        assert!(api.file("ses_a", snapshot, "large.png").await.is_err());
+        assert_eq!(api.file("ses_a", snapshot, "image.png").await?, b"abc");
         fs::remove_file(&object)?;
-        assert_eq!(api.file("ses_a", "msg_b", "image.png").await?, b"abc");
+        assert_eq!(api.file("ses_a", snapshot, "image.png").await?, b"abc");
         let mut out = Vec::new();
-        api.download("ses_a", "msg_c", "file.bin")
+        api.download("ses_a", snapshot, "file.bin")
             .await?
             .save(&mut out)
             .await?;
         assert_eq!(out, b"abc");
         fs::write(&object, b"bad")?;
-        assert_eq!(api.file("ses_a", "msg_d", "image.png").await?, b"abc");
+        assert_eq!(api.file("ses_a", snapshot, "image.png").await?, b"abc");
         assert_eq!(fs::read(object)?, b"abc");
-        assert!(api.file("ses_a", "msg_e", "large.png").await.is_err());
-        server.join().unwrap()
+        server.join().unwrap()?;
+        // Reopening the answer still works with the server completely gone.
+        assert_eq!(api.file("ses_a", snapshot, "image.png").await?, b"abc");
+        Ok(())
     }
 }

@@ -1,10 +1,15 @@
 # Answer files
 
 Use matching desktop, Android and plugin versions for the Zstd archive.
-`artifact_download` resolves a snapshot path to the object directory, original
-SHA-256 and length. Both display and download
-requests resolve the path before using local bytes. On a cache miss the
-native client streams the object from the same authenticated
+`voice_update` includes a manifest with each published answer, both when
+opening a conversation and when receiving new answers. Status summaries omit
+manifests. The native client keeps each manifest with its answer in memory.
+It resolves relative paths against that manifest to obtain the object directory,
+original SHA-256 and length. A path missing from the manifest is rejected.
+When the manifest itself is unavailable (for example with an older plugin),
+the client uses `artifact_download` to resolve individual paths.
+
+On a cache miss the native client streams the object from the same authenticated
 OpenCode server via `GET /api/fs/read/{prefix}/{hash}` with the object
 directory as `location[directory]`. Proxies must allow this route and query.
 The RPC requires `encoding: "zstd"`. The client decompresses the stream,
@@ -68,8 +73,16 @@ files without clearing settings or credentials.
 
 `voice_send` returns the final path, SHA-256 and size for each attachment
 in upload order. The client verifies and caches the original upload bytes.
-An identical file in a later answer needs only the metadata request. Uploads
-still send all bytes. Missing or corrupt cache entries are fetched again.
+With a manifest, an identical file in a later answer needs no additional
+server request. Uploads still send all bytes. Missing or corrupt cache entries
+are fetched again.
+
+Android also allows the WebView to reuse images for five minutes. Image URLs
+include the session and message IDs and a random prefix for the open conversation.
+The document's content security policy limits image loads to its own answer
+and inline data. Switching conversations or profiles changes the prefix.
+Removing a profile clears the app-wide WebView cache. PDF viewers retain
+separate, single-use URLs.
 
 Cleanup runs opportunistically at startup, on return to the foreground
 and when making room for writes. Android suspends cache work while paused.

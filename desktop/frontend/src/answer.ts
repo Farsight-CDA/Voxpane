@@ -23,8 +23,9 @@ export async function answerDocument(html: string, androidBase?: string) {
   if (androidBase !== undefined) {
     const url = new URL(androidBase)
     if (url.origin !== "https://answer.localhost" || url.username || url.password) throw Error("Invalid answer URL")
-    const origin = url.origin
-    head = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; style-src 'unsafe-inline' ${origin}; img-src data: ${origin}; font-src data: ${origin}; base-uri ${origin}; form-action 'none'">
+    // Restrict even WebView cache hits, which can bypass the native resource handler.
+    const root = `${url.origin}/${url.pathname.split("/")[1]}/`
+    head = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; style-src 'unsafe-inline' ${root}; img-src data: ${root}; font-src data: ${root}; base-uri ${root}; form-action 'none'">
       <meta name="color-scheme" content="dark"><base href="${url.href}">`
   }
   const css = await utilities(html)

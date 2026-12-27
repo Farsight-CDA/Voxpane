@@ -251,6 +251,34 @@ test("CAS manifests survive edits, deletion, duplicate delivery and cache loss",
   await expect(download({ ...b, path: "constructor" })).rejects.toThrow()
 })
 
+test("history and live updates include only the returned answers' immutable file metadata", async () => {
+  const { directory } = await scratch()
+  const sessionId = "ses_history"
+  const model = { providerID: "test", id: "audio" }
+  const messages = [{ type: "user", metadata: { voxpane: true }, time: { created: 0 } }]
+  const expected = []
+  for (const id of ["msg_a", "msg_b"]) {
+    const input = { sessionId, messageId: id }
+    await writeFile(join(directory, "image.png"), id)
+    await createSnapshot(input, directory)
+    const { hash, size } = (await manifest(input)).files["image.png"]
+    expected.push({ directory: join(store, "objects"), encoding: "zstd", files: [{ path: "image.png", hash, size }] })
+    messages.push({ type: "assistant", id, model, finish: "stop", time: { created: 1, completed: 2 },
+      content: [{ type: "text", text: `<view title="Image"><img src="image.png"></view>` }] })
+  }
+  const client = {
+    session: { get: async () => ({ ...voiceInfo(sessionId), model, time: {} }), inbox: { list: async () => [] } },
+    message: { list: async () => ({ data: messages.toReversed(), cursor: {} }) },
+    experimental: { job: { list: async () => [] } },
+  }
+  const update = after => readUpdate(client, sessionId, after, context.signal)
+  expect((await update("")).answers.map(a => a.manifest)).toEqual(expected)
+  expect((await update("msg_a")).answers.map(a => a.manifest)).toEqual(expected.slice(1))
+  expect((await update(undefined)).answers).toBeUndefined()
+  await rm(join(store, "snapshots", sessionId, "msg_a.json"))
+  expect((await update("")).answers.map(a => a.manifest)).toEqual([null, expected[1]])
+})
+
 test("every file gets one storage layer and incomplete manifests are rejected", async () => {
   const { directory } = await scratch()
   const id = { sessionId: "ses_zstd", messageId: "msg_a", path: "file.zst" }

@@ -20,6 +20,9 @@ const success = object({ ok: { type: "boolean" } })
 const text = { type: "string", minLength: 1 } as const
 const string = { type: "string" } as const
 const snapshot = { sessionId: text, messageId: text }
+const file = object({ path: text, hash: text, size: { type: "number", minimum: 0 } })
+const manifest = object({ directory: text, encoding: { type: "string", enum: ["zstd"] },
+  files: { type: "array", items: file } })
 const modelInfo = object({ id: text, name: text, variants: { type: "array", items: text } })
 const question = object({ id: text, fields: { type: "array", items: object({
   key: text, title: string, text: string, multiple: { type: "boolean" },
@@ -30,7 +33,8 @@ const status = { id: text, title: string, model: string, lastAnswerId: string,
   question: { anyOf: [question, { type: "null" }] } }
 const update = object({
   ...status, after: string,
-  answers: { type: "array", items: object({ id: text, text: string, model: string, seconds: { type: "number" } }) },
+  answers: { type: "array", items: object({ id: text, text: string, model: string, seconds: { type: "number" },
+    manifest: { anyOf: [manifest, { type: "null" }] } }) },
 })
 const rpc = Rpc.define({
   id: "voxpane",
@@ -41,8 +45,7 @@ const rpc = Rpc.define({
           ...object({ name: text, data: string, region: { type: "boolean" } }), required: ["name", "data"],
         } } }),
         required: ["sessionId", "wav", "listener", "files"] },
-      output: object({ messageId: text, attachments: { type: "array",
-        items: object({ path: text, hash: text, size: { type: "number", minimum: 0 } }) } }),
+      output: object({ messageId: text, attachments: { type: "array", items: file } }),
     },
     voice_update: {
       input: object({ sessions: { type: "array", minItems: 1, maxItems: 64,
