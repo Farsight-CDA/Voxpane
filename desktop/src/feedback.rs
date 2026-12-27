@@ -1,7 +1,4 @@
-use tauri::{
-    menu::{MenuItem, Submenu},
-    AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
-};
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 pub fn sound(start: bool) {
     let data: &'static [u8] = if start {
@@ -110,46 +107,4 @@ impl Drop for Indicator {
             let _ = w.hide();
         }
     }
-}
-
-pub fn connections(app: &AppHandle) {
-    let handle = app.clone();
-    let _ = app.run_on_main_thread(move || {
-        let menu = handle.state::<Submenu<tauri::Wry>>();
-        let entries = {
-            let s = crate::state(&handle);
-            s.profiles
-                .entries
-                .iter()
-                .map(|p| {
-                    (
-                        p.id.clone(),
-                        p.name.replace('&', "&&"),
-                        s.connection.id == p.id && s.connection.active,
-                    )
-                })
-                .collect::<Vec<_>>()
-        };
-        if let Ok(items) = menu.items() {
-            for item in items {
-                let _ = menu.remove(&item);
-            }
-        }
-        let _ = menu.set_enabled(!entries.is_empty());
-        for (id, title, active) in entries {
-            if let Ok(item) = MenuItem::with_id(
-                &handle,
-                format!("connect:{id}"),
-                if active {
-                    format!("✓ {title}")
-                } else {
-                    title
-                },
-                !active,
-                None::<&str>,
-            ) {
-                let _ = menu.append(&item);
-            }
-        }
-    });
 }

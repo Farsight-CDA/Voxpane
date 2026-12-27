@@ -34,6 +34,8 @@ interface Snapshot {
 }
 
 export interface Settings extends Snapshot {
+  tray: TrayStatus
+  settingsPage?: "default" | "connections" | "add" | "pair"
   connectionId: string
   profiles: {
     entries: { id: string; name: string; local: boolean; model: string }[]
@@ -46,6 +48,24 @@ export interface Settings extends Snapshot {
   server: string | null
   saved: boolean
   active: boolean
+}
+
+export interface TrayStatus {
+  id: string
+  name: string
+  kind: string
+  text: string
+  command: string
+  action: string
+  recording: boolean
+  switching: boolean
+  failure?: {
+    id: string
+    kind: string
+    detail: string
+    server?: string
+    models?: import("./startup").ModelFailure
+  }
 }
 
 interface Card extends Snapshot {
@@ -98,6 +118,7 @@ type Actions = {
   remember: [value: { name: string }]
   select: [value: { id: string }]
   disconnect: [value?: { id: string }]
+  cancelConnect: []
   forget: [value: { id: string }]
   rename: [value: { id: string; name: string }]
   save: [preferences: Preferences]

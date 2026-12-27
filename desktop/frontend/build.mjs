@@ -14,7 +14,7 @@ function version() {
 }
 
 await build({
-  entryPoints: ["src/app.ts", "src/recording.ts", "src/content.ts", "src/android.ts"],
+  entryPoints: ["src/app.ts", "src/tray.ts", "src/recording.ts", "src/content.ts", "src/android.ts"],
   bundle: true,
   minify: true,
   loader: { ".css": "text" },

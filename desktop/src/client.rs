@@ -21,8 +21,7 @@ use std::{
 use tauri::Url;
 use zeroize::Zeroizing;
 
-#[cfg(any(target_os = "android", test))]
-mod startup;
+pub mod startup;
 
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Upload {

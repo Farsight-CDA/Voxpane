@@ -1,0 +1,88 @@
+body.settings {
+  --accent:#a4eff0;
+  --tint:#222731;
+  --secondary:#aeb8ca;
+  --line:#353c4b;
+}
+.settings header { color:var(--ink); margin:0; padding:0 16px }
+#settings { grid-template-columns:180px minmax(0,1fr) }
+#settings aside { background:#151820; padding:8px 11px 15px }
+#settings aside h3 { margin:18px 10px 8px; color:#98a6bb; font-size:12px }
+#settings aside small { margin: auto 10px 0; font-size:11px; color:#98a6bb }
+#settings [role=tab] {
+  padding:10px 11px; min-height:41px; margin-bottom:3px; border-radius:9px; color:#c5ccda;
+}
+#settings [role=tab] svg { flex:none }
+#settings [role=tab]:hover { background:#28303e }
+#settings [aria-selected=true] { background:#243d46; color:var(--accent) }
+#settings [role=tabpanel] { padding:21px 23px; scrollbar-width:thin; scrollbar-gutter:auto; overflow-wrap:anywhere }
+#currentName { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+#settings h2 { font-size:22px; margin:0; line-height:1.35 }
+#settings section h3 { color:var(--accent); margin:15px 0 8px; font-size:13px }
+#settings .heading, #listHeader, #editCurrent { display:flex; align-items:center; gap:9px }
+#settings .heading, #listHeader { margin:0; justify-content:space-between }
+#settings button:not([role=tab],.modelCard) { font-size:13px; font-weight:600 }
+#settings button:not([role=tab],.primary,.modelCard,.quiet,.edit,.highlight,.modelTools button) {
+  background:#242a36; border-color:#414a59;
+}
+#settings button:enabled:not([role=tab],.primary,.highlight):hover { background:#303c4c }
+#settings button:is(.highlight,.primary) { background:var(--accent); color:#08272d; border-color:transparent }
+#settings button.highlight:hover { filter:brightness(.92) }
+#profileTitle { min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+#editCurrent { flex:none }
+#editCurrent svg, #settings .edit svg { width:16px; height:16px }
+#currentState { color:var(--secondary); margin:6px 0 16px; font-size:13px }
+#currentState::before { content:""; display:inline-block; margin:0 8px 1px 2px; width:7px; height:7px; border-radius:50%; background:#91e7ff }
+#currentState.online::before { background:#83dfb9 }
+#currentServer, #selectedProfile, #profiles, #settings .modelCards, #settings label.launch {
+  border:1px solid var(--line); border-radius:12px; background:var(--tint); overflow:hidden;
+}
+#settings .profile { border:0; border-radius:0; gap:10px; margin:0; padding:10px 13px; min-height:61px }
+#settings .profile small { margin-top:2px; font-size:12px }
+#settings .profile .edit { display:flex; color:var(--secondary) }
+#settings .profile .tone { flex:none }
+#settings .profile + .profile { border-top:1px solid var(--line) }
+#settings #currentServer {
+  background:linear-gradient(115deg,#20363e,#1b2b35); border:1px solid #32505a;
+  border-radius:12px; margin-bottom:23px; font-size:16px; min-height:70px;
+}
+#currentServer small { color:#c0d7dc }
+#currentServer .symbol { color:var(--accent) }
+#selectedProfile {
+  background:color-mix(in srgb,var(--tone) 6%,var(--paper)); border-color:color-mix(in srgb,var(--tone) 33%,var(--paper));
+}
+#settings #selectedName { font-size:15px }
+#settings #selectedState { color:var(--tone); font-size:13px }
+#settings #connectionHint { margin:0 15px 11px; color:#d0d6df }
+#settings #technical { font-size:12.5px; margin:0 15px 12px }
+#technical summary { cursor:pointer; color:var(--accent); width:fit-content }
+#technical dl { display:grid; grid-template-columns:auto 1fr; gap:3px 18px; margin:6px 0 0; font-size:12px }
+#technical dt { color:var(--secondary) }
+#technical dd { margin:0; user-select:text }
+#settings .profile .failed { color:#ffba73 }
+#settings .modelCards { gap:0 }
+#settings .modelCard { border:0; border-radius:0; min-height:75px }
+#settings .modelCard + .modelCard { border-top:1px solid var(--line) }
+#settings .modelCard .cardLevel { color:var(--accent) }
+#modelPanel:has(.modelTools:not([hidden])) #currentInfo { display:none }
+#settings #modelHint { font-size:12px; margin:13px 2px }
+#modelPanel:has(.modelCard:last-child[hidden]) #modelHint { display:none }
+#defaultPicker:has(.modelTools:not([hidden])) { height:100% }
+#defaultPicker .modelTools { margin-top:0 }
+#defaultPicker .modelPicker { min-height:0; height:auto; flex:1; display:flex; flex-direction:column; background:var(--tint) }
+#defaultPicker [role=radiogroup] { flex:1 }
+#defaultPicker [role=radiogroup] + div {
+  display:flex; align-items:center; flex-wrap:wrap; gap:4px; padding:7px; flex:none; border:none; border-top:1px solid var(--line);
+  max-height:40%;
+}
+#defaultPicker .columnTitle { display:none }
+#defaultPicker [role=radiogroup] + div label { flex:1; justify-content:center; padding:6px }
+#defaultPicker [role=radiogroup] + div label:has(:checked) { background:#28434c; color:var(--accent) }
+#defaultPicker .modelActions { border-top:0; padding:0 }
+#defaultPicker .modelPicker .nativeAudio .groupTitle { color:var(--accent) }
+#settings label.launch { margin:0; padding:14px; color:var(--ink) }
+#settings label.launch input { width:17px; height:17px }
+#settings #recordingPanel h3 { padding-top:0; border:0 }
+#recordingPanel select { max-width:100%; text-overflow:ellipsis }
+#settings .binding { grid-template-columns:auto 1fr auto; gap:10px }
+#settings .binding, #settings label.launch { background:var(--tint); border-radius:10px; padding:12px }

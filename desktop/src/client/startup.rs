@@ -4,20 +4,35 @@ use serde::Serialize;
 use std::time::Duration;
 use tokio::time::{sleep, timeout_at, Instant};
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelFailure {
-    status: Option<u16>,
-    network: bool,
-    detail: String,
+    pub status: Option<u16>,
+    pub network: bool,
+    pub detail: String,
     attempts: u32,
     elapsed_ms: u128,
 }
 
+impl std::fmt::Display for ModelFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.detail)
+    }
+}
+impl std::error::Error for ModelFailure {}
+
 impl Client {
     // The vault has already authenticated the user. Only repeat the read-only
     // RPC, never the unlock, the one-time pairing request or a voice prompt.
+    #[cfg(any(target_os = "android", test))]
     pub async fn startup_models(&self) -> Result<Vec<Model>, ModelFailure> {
+        self.load_models(|_| {}).await
+    }
+
+    pub async fn load_models(
+        &self,
+        waiting: impl Fn(Option<Duration>),
+    ) -> Result<Vec<Model>, ModelFailure> {
         let start = Instant::now();
         let deadline = start + Duration::from_secs(10);
         let mut attempts = 0;
@@ -51,7 +66,9 @@ impl Client {
                     elapsed_ms: start.elapsed().as_millis(),
                 });
             }
+            waiting(Some(delay));
             sleep(delay).await;
+            waiting(None);
         }
     }
 }

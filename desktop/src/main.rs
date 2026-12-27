@@ -19,6 +19,7 @@ mod response;
 mod sessions;
 #[cfg(any(windows, test))]
 mod shortcut;
+mod tray;
 mod update;
 #[cfg(any(windows, test))]
 mod vault;
@@ -38,11 +39,7 @@ use std::{
     sync::{mpsc, Arc, Mutex},
     time::Duration,
 };
-use tauri::{
-    menu::{MenuBuilder, MenuItem, Submenu},
-    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Manager,
-};
+use tauri::{AppHandle, Manager};
 #[cfg(not(windows))]
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Shortcut, ShortcutState};
 use tokio::time::{interval, timeout};
@@ -126,13 +123,14 @@ struct View {
 struct State {
     connection: connection::Session,
     profiles: profiles::Profiles,
+    progress: connection::Progress,
+    settings_page: Option<&'static str>,
     switching: bool,
     listener: Option<tauri::async_runtime::JoinHandle<()>>,
     client: Option<Client>,
     models: Vec<Model>,
     listening_model: String,
     prefs: Preferences,
-    status: String,
     cards: HashMap<String, Card>,
     restoring: bool,
     recording: bool,
@@ -155,7 +153,7 @@ fn connected(app: &AppHandle) -> Result<Client> {
 fn notice(app: &AppHandle, message: &str) {
     let message = message.to_owned();
     state(app).notice = Some(message.clone());
-    notify(app, "settings");
+    tray::refresh(app);
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_secs(10)).await;
@@ -166,20 +164,9 @@ fn notice(app: &AppHandle, message: &str) {
             }
             s.notice = None;
         }
-        notify(&app, "settings");
+        tray::refresh(&app);
     });
 }
-fn status(app: &AppHandle, message: &str) {
-    state(app).status = message.into();
-    if let Some(item) = app.try_state::<MenuItem<tauri::Wry>>() {
-        let _ = item.set_text(message);
-    }
-    if let Some(tray) = app.tray_by_id("voxpane") {
-        let _ = tray.set_tooltip(Some(message));
-    }
-    notify(app, "settings")
-}
-
 async fn listen(
     app: &AppHandle,
     api: &Client,
@@ -221,7 +208,7 @@ async fn listen(
                             };
                             {let mut s=state(app);s.models=models;s.client=Some(api.clone());}
                             ready=true;
-                            status(app,"Ready");
+                            tray::refresh(app);
                             windows::restore_sessions(app);
                             let labels:Vec<_>=state(app).cards.iter().map(|(label,c)|{
                                 c.refresh();
@@ -262,16 +249,20 @@ async fn network(
     let mut attempt = 0;
     while let Err(e) = listen(&app, &connection, &client, &mut models).await {
         if conversation::permanent(&e) || e.is::<client::PresenceConflict>() {
-            connection::disconnected(&app);
-            notice(&app, &format!("Disconnected: {e}"));
+            connection::disconnected(&app, &e);
             break;
         }
         if state(&app).client.is_some() {
             attempt = 0;
         }
         connection::offline(&app);
-        status(&app, "Reconnecting…");
-        tokio::time::sleep(conversation::reconnect_delay(attempt)).await;
+        let delay = conversation::reconnect_delay(attempt);
+        let until = std::time::Instant::now() + delay;
+        state(&app).progress.retry = Some(until);
+        tray::countdown(&app, until);
+        tokio::time::sleep(delay).await;
+        state(&app).progress.retry = None;
+        tray::refresh(&app);
         attempt = attempt.saturating_add(1);
     }
 }
@@ -708,10 +699,7 @@ fn record(
         windows::emit(app, id, "voice-recording", &true.into());
     }
     feedback::sound(true);
-    if let Some(tray) = app.tray_by_id("voxpane") {
-        let pixels = [225, 48, 75, 255].repeat(16 * 16);
-        let _ = tray.set_icon(Some(tauri::image::Image::new_owned(pixels, 16, 16)));
-    }
+    tray::refresh(app);
     let mut interrupted = false;
     let end = loop {
         #[cfg(windows)]
@@ -762,9 +750,7 @@ fn record(
     for key in escapes {
         let _ = app.global_shortcut().unregister(key);
     }
-    if let Some(tray) = app.tray_by_id("voxpane") {
-        let _ = tray.set_icon(app.default_window_icon().cloned());
-    }
+    tray::refresh(app);
     {
         let mut s = state(app);
         s.recording = false;
@@ -856,7 +842,6 @@ fn main() {
             let prefs: Option<Preferences> = std::fs::read(config)
                 .ok()
                 .and_then(|data| serde_json::from_slice(&data).ok());
-            let first = prefs.is_none();
             let prefs = prefs.unwrap_or_default();
             let shortcut = windows::bind(&handle, None, &prefs);
             app.manage(Mutex::new(State {
@@ -865,64 +850,15 @@ fn main() {
                     .as_ref()
                     .err()
                     .map(|e| format!("Shortcut unavailable: {e}")),
-                status: "Connecting…".into(),
                 ..Default::default()
             }));
-            let item = MenuItem::new(app, "Connecting…", false, None::<&str>)?;
-            let connections = Submenu::new(app, "Connections", false)?;
-            let menu = MenuBuilder::new(app)
-                .item(&item)
-                .item(&connections)
-                .separator()
-                .text("settings", "Settings…")
-                .text("quit", "Quit")
-                .build()?;
-            app.manage(item);
-            app.manage(connections);
             let client = Uuid::new_v4().to_string();
-            let exit_client = client.clone();
-            TrayIconBuilder::with_id("voxpane")
-                .icon(app.default_window_icon().unwrap().clone())
-                .menu(&menu)
-                .show_menu_on_left_click(false)
-                .on_tray_icon_event(|tray, event| {
-                    if matches!(
-                        event,
-                        TrayIconEvent::Click {
-                            button: MouseButton::Left,
-                            button_state: MouseButtonState::Up,
-                            ..
-                        }
-                    ) {
-                        settings(tray.app_handle())
-                    }
-                })
-                .on_menu_event(move |app, e| match e.id.as_ref() {
-                    "settings" => settings(app),
-                    "quit" => {
-                        let app = app.clone();
-                        let client = exit_client.clone();
-                        tauri::async_runtime::spawn(async move {
-                            if let Ok(api) = connected(&app) {
-                                let _ =
-                                    timeout(Duration::from_secs(2), api.presence(&client, false))
-                                        .await;
-                            }
-                            app.exit(0)
-                        });
-                    }
-                    id => {
-                        if let Some(id) = id.strip_prefix("connect:") {
-                            connection::select(app, id.to_owned());
-                        }
-                    }
-                })
-                .build(app)?;
+            tray::install(&handle)?;
             let show = connection::setup(&handle, client.clone())?;
-            if first || shortcut.is_err() || show {
+            if show {
                 settings(&handle)
             }
-            startup.resume(&handle, client.clone())?;
+            startup.resume(&handle, client)?;
             std::thread::spawn(move || {
                 let _ = feedback::Indicator::prepare(&handle);
                 while let Ok(pressed) = rx.recv() {
@@ -958,6 +894,10 @@ fn main() {
                         let _ = done.send(());
                     }
                     if let Err(e) = result {
+                        if state(&handle).client.is_none() {
+                            tray::refresh(&handle);
+                            continue;
+                        }
                         notice(&handle, &e.to_string());
                         let _ = open(
                             &handle,

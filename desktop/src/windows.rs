@@ -176,6 +176,7 @@ fn layout(w: &Popup, v: &Value) -> Result<()> {
                 k != w.label()
                     && k != "settings"
                     && k != "recording"
+                    && k != "tray"
                     && other.is_visible().unwrap_or(false)
             })
             .filter_map(|(_, other)| Some((other.outer_position().ok()?, other.outer_size().ok()?)))
@@ -312,6 +313,11 @@ fn builder<'a>(app: &'a AppHandle, label: &str) -> WebviewWindowBuilder<'a, taur
 }
 
 pub fn settings(app: &AppHandle) {
+    settings_page(app, "default")
+}
+
+pub fn settings_page(app: &AppHandle, page: &'static str) {
+    state(app).settings_page = Some(page);
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         if let Some(w) = app.get_webview_window("settings") {
@@ -629,9 +635,25 @@ pub fn snapshot(
         return Err("Shell only".into());
     }
     let mut s = state(window.app_handle());
+    if window.label() == "tray" {
+        let entries = s
+            .profiles
+            .entries
+            .iter()
+            .map(|p| {
+                json!({
+                    "id":p.id, "name":p.name,"local":p.local,
+                    "active":s.connection.active && s.connection.id==p.id
+                })
+            })
+            .collect::<Vec<_>>();
+        return Ok(json!({"tray":crate::tray::status(&s),"entries":entries,"notice":s.notice}));
+    }
     if window.label() == "settings" {
+        let page = s.settings_page.take();
         return Ok(
-            json!({"settings":s.prefs,"windows":cfg!(windows),"status":s.shortcut_error.as_ref().or(s.notice.as_ref()).unwrap_or(&s.status),"models":s.models,"connected":s.client.is_some(),
+            json!({"settings":s.prefs,"windows":cfg!(windows),"status":s.shortcut_error.as_ref().or(s.notice.as_ref()).map_or("",String::as_str),"models":s.models,"connected":s.client.is_some(),
+                "tray":crate::tray::status(&s),"settingsPage":page,
                 "profiles":s.profiles,"connectionId":s.connection.id,"listeningModel":s.listening_choice(),
                 "local":s.connection.local,"sessionOnly":s.connection.session_only,
                 "server":s.connection.server,"saved":s.connection.saved,"active":s.connection.active}),
@@ -798,8 +820,28 @@ fn clipboard_attachment() -> Result<Value> {
 
 async fn run(window: &Popup, op: &str, value: Value) -> Result<Value> {
     let app = window.app_handle();
-    let _activity = crate::update::Activity::begin(app).context("Installing update")?;
     let label = window.label();
+    if label == "tray" {
+        let id = value.as_str().unwrap_or_default();
+        window.destroy()?;
+        crate::tray::dispatch(app, op, id);
+        return Ok(Value::Null);
+    }
+    if label == "settings" && op == "cancelConnect" {
+        crate::connection::cancel(app);
+        return Ok(Value::Null);
+    }
+    let _activity = if label == "settings"
+        && (matches!(op, "devices" | "close" | "escape" | "drag")
+            || (op == "autostart" && value.is_null()))
+    {
+        None
+    } else {
+        Some(
+            crate::update::Activity::begin(app)
+                .context("Installing update or switching connections")?,
+        )
+    };
     #[cfg(windows)]
     if op == "mouseHold" {
         ensure!(

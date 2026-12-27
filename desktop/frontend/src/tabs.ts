@@ -14,18 +14,20 @@ export function settingsTabs(onChange?: (tab: HTMLButtonElement) => void) {
     tab.focus()
     onChange?.(tab)
   }
-  tabs.forEach((tab, index) => {
+  tabs.forEach(tab => {
     tab.onclick = () => show(tab)
     tab.onkeydown = event => {
+      const available = tabs.filter(t => !t.hidden)
+      const index = available.indexOf(tab)
       const next = {
-        [vertical ? "ArrowDown" : "ArrowRight"]: (index + 1) % tabs.length,
-        [vertical ? "ArrowUp" : "ArrowLeft"]: (index + tabs.length - 1) % tabs.length,
+        [vertical ? "ArrowDown" : "ArrowRight"]: (index + 1) % available.length,
+        [vertical ? "ArrowUp" : "ArrowLeft"]: (index + available.length - 1) % available.length,
         Home: 0,
-        End: tabs.length - 1,
+        End: available.length - 1,
       }[event.key]
       if (next === undefined) return
       event.preventDefault()
-      show(tabs[next])
+      show(available[next])
     }
   })
 }

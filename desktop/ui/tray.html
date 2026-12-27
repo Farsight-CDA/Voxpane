@@ -1,0 +1,18 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Voxpane</title>
+<link rel="stylesheet" href="status.css">
+<link rel="stylesheet" href="tray.css">
+<script defer src="dist/tray.js"></script>
+<main hidden>
+  <div id="menu" role="menu" aria-label="Voxpane">
+    <div id="summary" role="status"><div class="tone"></div><div><b></b><small></small></div></div>
+    <hr>
+    <button id="quick" role="menuitem"></button>
+    <button id="connections" role="menuitem" aria-haspopup="menu" aria-controls="profiles" aria-expanded="false">Connections</button>
+    <button id="settings" role="menuitem">Settings…</button>
+    <hr>
+    <button id="quit" role="menuitem">Quit</button>
+  </div>
+  <div id="profiles" role="menu" aria-label="Connections" hidden></div>
+</main>

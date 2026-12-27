@@ -17,7 +17,8 @@ try {
           { id: "test/audio", name: "Audio", audio: true, variants: ["low"] },
         ],
         ...(settings ? {
-          connectionId: "one", profiles: { entries: [], selected: "" },
+          active: true, saved: true, connectionId: "one", profiles: { entries: [{ id:"one", name:"Devbox", local:true }], selected: "one" },
+          tray: { id:"one", kind:"ready", text:"Connected", command:"disconnect", action:"Disconnect" },
           settings: { model: "test/text", mic: "", shortcut: "", forward: 0 },
         } : {
           session: "one", title: "Test conversation", count: 0, index: 0, scroll: {}, elapsed: null,
