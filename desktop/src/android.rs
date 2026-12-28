@@ -663,6 +663,7 @@ async fn sync(connection: &Mutex<Connection>) -> Result<Value> {
     let conversation::Changes {
         update,
         pages,
+        failed_turn,
         resume,
         errors,
     } = match result {
@@ -686,7 +687,7 @@ async fn sync(connection: &Mutex<Connection>) -> Result<Value> {
     c.snapshots.extend(pages.iter().map(|p| p.snapshot.clone()));
     Ok(json!({"session":session,"resume":resume,"pages":pages,
         "title":c.voice.title,"busy":outdated || c.voice.busy,"question":c.voice.question,
-        "progressText":c.voice.progress_text,
+        "progressText":c.voice.progress_text,"failedTurn":failed_turn.filter(|_| !outdated),
         "owners":c.voice.owners,"lastAnswerId":c.voice.last_answer_id,"model":c.voice.model,
         "refresh":refresh,"errors":errors,"upload":c.outbox.status()}))
 }

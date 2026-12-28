@@ -703,7 +703,7 @@ pub fn snapshot(
         json!({"title":card.title,"status":card.status,"busy":card.busy,"model":card.model,"windows":cfg!(windows),
         "pinned":card.view.pinned,"listeningModel":s.listener(),
         "composing":card.composing(),
-        "progressText":card.voice.progress_text,
+        "progressText":card.voice.progress_text,"failedTurn":card.failed_turn,
         "elapsed":card.started.map(|t|t.elapsed().as_millis()),"stopping":card.stopping,
         "session":card.session,"question":card.voice.question,"upload":card.outbox.status(),"connected":s.client.is_some(),"models":s.catalog.models,"count":card.pages.len(),"index":index,"scroll":card.view.scroll,"page":page}),
     )

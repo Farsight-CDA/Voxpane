@@ -533,6 +533,9 @@ fn loading_offers_commands_that_may_have_been_missed() {
         "<resume sessionId='ses_b'/><resume sessionId='ses_a'/>",
     );
     let view = "<view title='Text'>Text</view>";
+    // Failed turns have no page when the conversation is opened again.
+    assert!(load(&[""]).is_empty());
+    assert_eq!(load(&[view, ""]).len(), 1);
     let pages = load(&[a, b]);
     assert_eq!(pages.len(), 1);
     assert!(pages[0].blank);

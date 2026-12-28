@@ -19,6 +19,7 @@ use tokio::time::{interval_at, timeout, Instant, MissedTickBehavior};
 pub struct Changes {
     pub update: VoiceUpdate,
     pub pages: Vec<Page>,
+    pub failed_turn: Option<String>,
     pub errors: Vec<String>,
     pub resume: Vec<String>,
 }
@@ -73,14 +74,17 @@ impl Client {
         let mut batch = Changes {
             update: self.voice_update(session, after).await?,
             pages: vec![],
+            failed_turn: None,
             errors: vec![],
             resume: vec![],
         };
         for item in batch.update.answers.drain(..) {
+            // An empty answer carries the ID of the failed idle event. A later
+            // interruption advances the cursor without producing an answer.
             if item.text.is_empty() {
-                batch
-                    .errors
-                    .push("OpenCode did not finish this turn".into());
+                if !batch.update.busy && item.id == batch.update.after {
+                    batch.failed_turn = Some(item.id);
+                }
                 continue;
             }
             let mut answer = match response::parse(&item.text) {
@@ -185,8 +189,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    #[tokio::test]
-    async fn malformed_turn_does_not_hide_following_answers() {
+    async fn changes_with_failures(after: &'static str, busy: bool) -> Changes {
         use std::{
             io::{Read, Write},
             net::TcpListener,
@@ -212,14 +215,17 @@ mod tests {
                 input["input"],
                 json!({"sessions":[{"id":"ses_demo","after":"previous"}]})
             );
+            let answers = [
+                json!({"id":"msg_failed","model":"","seconds":0,"text":""}),
+                json!({"id":"msg_a","model":"voice","seconds":1,"text":"<view>broken"}),
+                json!({"id":"msg_b","model":"voice","seconds":2,"text":"<resume sessionId=\"ses_a\"/><view title=\"Example\"><p>OK</p></view>"}),
+                json!({"id":"msg_last","model":"","seconds":0,"text":""}),
+            ];
             let body = json!({"output":{"sessions":[{
                 "id":"ses_demo","title":"Demo","model":"voice","lastAnswerId":"msg_b",
-                "after":"next","owners":[],"busy":false,
-                "answers":[
-                    {"id":"msg_a","model":"voice","seconds":1,"text":"<view>broken"},
-                    {"id":"msg_b","model":"voice","seconds":2,"text":"<resume sessionId=\"ses_a\"/><view title=\"Example\"><p>OK</p></view>"}
-                ]
-            }]}}).to_string();
+                "after":after,"owners":[],"busy":busy,"answers":answers
+            }]}})
+            .to_string();
             write!(
                 socket,
                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -231,6 +237,13 @@ mod tests {
         let api = Client::authenticated(url, "fixture", true).unwrap();
         let batch = api.changes("ses_demo", "previous").await.unwrap();
         worker.join().unwrap();
+        batch
+    }
+
+    #[tokio::test]
+    async fn malformed_turn_does_not_hide_following_answers() {
+        let batch = changes_with_failures("next", false).await;
+        assert!(batch.failed_turn.is_none());
         assert_eq!(batch.errors.len(), 1);
         assert_eq!(batch.pages.len(), 1);
         assert_eq!(batch.pages[0].snapshot.message, "msg_b");
@@ -239,6 +252,21 @@ mod tests {
         assert_eq!(batch.resume, ["ses_a"]);
         assert_eq!(batch.update.after, "next");
         assert!(batch.update.answers.is_empty());
+    }
+
+    #[tokio::test]
+    async fn trailing_failure_is_separate_from_pages_and_parse_errors() {
+        let batch = changes_with_failures("msg_last", false).await;
+        assert_eq!(batch.failed_turn.as_deref(), Some("msg_last"));
+        assert_eq!(batch.errors.len(), 1);
+        assert_eq!(batch.pages.len(), 1);
+        assert_eq!(batch.pages[0].snapshot.message, "msg_b");
+    }
+
+    #[tokio::test]
+    async fn older_failure_does_not_cover_a_new_request() {
+        let batch = changes_with_failures("msg_last", true).await;
+        assert!(batch.failed_turn.is_none());
     }
 
     #[tokio::test]

@@ -10,6 +10,31 @@
   pointer-events: auto;
 }
 #waitingProgress:empty { display: none }
+#waiting.failed { background: var(--paper, #101218) }
+#waiting.failed > :not(#turnError) { display: none }
+#turnError {
+  display: grid;
+  justify-items: center;
+  gap: 14px;
+  padding: 0 20px;
+  color: var(--ink, #eef1f7);
+  font: 550 18px/1.42 system-ui, sans-serif;
+  letter-spacing: -.3px;
+  text-align: center;
+  text-wrap: balance;
+}
+#turnError::before {
+  content: "!";
+  display: grid;
+  place-items: center;
+  width: 29px;
+  height: 29px;
+  border: 2px solid;
+  border-radius: 50%;
+  color: #ffb591;
+  font: 500 20px/1 system-ui, sans-serif;
+}
+#stage #turnError { max-width: 280px; padding-bottom: 50px; font-size: 19px }
 /* The page after the last answer shows what OpenCode is doing. */
 #next.working { position: relative }
 #next.working::after {

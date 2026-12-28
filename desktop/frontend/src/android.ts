@@ -32,6 +32,7 @@ function replaceFrame(pdf: string | null) {
   next.title = "Answer"
   next.referrerPolicy = "no-referrer"
   next.sandbox.add(pdf ? "allow-scripts" : "allow-same-origin")
+  next.inert = frame.inert
   frame.replaceWith(next)
   frame = next
   pdfPath = pdf
@@ -205,7 +206,7 @@ function saveChoice(id: string, value: string, listening = false) {
     }
   })
 }
-type Update = Snapshot & { pages: Page[]; session: string; resume: string[]; errors: string[]; refresh: boolean; upload?: Upload | null }
+type Update = Snapshot & { pages: Page[]; session: string; resume: string[]; failedTurn: string | null; errors: string[]; refresh: boolean; upload?: Upload | null }
 type Failure = { error: string; retry: boolean; delay: number }
 function elapsed(since: number) {
   const seconds = Math.floor((performance.now() - since) / 1000)
@@ -213,13 +214,16 @@ function elapsed(since: number) {
 }
 
 const waiting = el("waiting")
-let waitClock: number
+let waitClock: number | undefined
 let workingSince = 0
 function waitForAnswer(visible: boolean) {
-  if (visible === !waiting.hidden) return
   waiting.hidden = !visible
-  clearInterval(waitClock)
-  if (!visible) return
+  if (!visible || failed) {
+    clearInterval(waitClock)
+    waitClock = undefined
+    return
+  }
+  if (waitClock !== undefined) return
   const tick = () => { el("elapsed").textContent = elapsed(workingSince) }
   tick()
   waitClock = setInterval(tick, 1000)
@@ -227,19 +231,20 @@ function waitForAnswer(visible: boolean) {
 
 const stopButton = button("stop")
 let working = false
-// A follow-up in progress gets a page after the last answer. The first recording
-// after an answer opens it. Whoever turns back stays there for the next ones.
+// Progress and execution failures share one temporary page after the answers.
+let failed = false
 let pending = false
 let watching = false
 let followed = 0
 let sentAfter = 0
 let progress: string | null | undefined
-function workingState(active: boolean, progressText?: string | null) {
+function workingState(active: boolean, progressText?: string | null, failure = false) {
   if (active && !working) workingSince = performance.now()
   working = active
+  failed = failure
   progress = progressText
   if (!active) {
-    watching = false
+    if (!failed) watching = false
     followed = 0
   }
   const session = sessions.get(current)
@@ -248,13 +253,13 @@ function workingState(active: boolean, progressText?: string | null) {
   workingControls()
 }
 function showWaiting() {
-  const visible = working && !sessions.get(current)?.question
+  const visible = (working || failed) && !sessions.get(current)?.question
   pending = visible && pages.length > 0
   const followup = pending && watching
   waiting.classList.toggle("followup", followup)
   frame.inert = followup
   waitForAnswer(visible && (!pages.length || watching))
-  showProgress(waiting.hidden ? null : progress)
+  showProgress(waiting.hidden ? null : progress, !waiting.hidden && failed)
   showPosition()
 }
 function showPosition() {
@@ -262,7 +267,7 @@ function showPosition() {
   const position = el("position")
   position.hidden = total < 2
   position.textContent = `${pending && watching ? total : index + 1}/${total}`
-  position.classList.toggle("working", pending && !watching)
+  position.classList.toggle("working", pending && !watching && !failed)
 }
 function turn(delta: number) {
   if (pending && (watching ? delta < 0 : delta > 0 && index + 1 === pages.length)) {
@@ -1172,7 +1177,7 @@ async function updates() {
     // Keep deferred pages, but the recording may have changed the outbox since this read.
     const delayed = !!deferred
     deferred = undefined
-    if (update.busy || update.pages.length) blocked = undefined
+    if (update.busy || update.pages.length || update.failedTurn) blocked = undefined
     offerBlocked()
     // A read can finish during a model change or after it was acknowledged.
     // Keep its pages without reverting the selection.
@@ -1185,12 +1190,23 @@ async function updates() {
       void show(pages.length - 1)
     }
     if (update.resume.length) {
-      await reopen(update.resume)
-      return
+      if (!update.failedTurn) {
+        await reopen(update.resume)
+        return
+      }
+      // An older command in the same batch must not switch away from the failure.
+      for (const id of update.resume) remember(id)
     }
-    if (update.busy || update.pages.length || update.errors.length || Date.now() - sentAt > 5000) pendingSend = false
+    if (update.busy || update.pages.length || update.failedTurn || update.errors.length || Date.now() - sentAt > 5000) pendingSend = false
     if (!delayed) upload.render(update.upload)
-    workingState(update.busy || pendingSend, update.progressText)
+    if (update.failedTurn) {
+      watching = true
+      if (index < pages.length - 1) void show(pages.length - 1)
+    }
+    // Updates contain only new answers. Polling an idle session keeps its failure page.
+    const active = update.busy || pendingSend
+    const idle = !active && !update.pages.length && !update.errors.length
+    workingState(active, update.progressText, !!update.failedTurn || (failed && idle))
     asked.render(update.question, pages.length > 0)
     status(update.errors.join(" · ") || blocked?.reason || (working || ready ? "" : "Tap to enable the microphone"))
     if (staleModel || update.refresh) schedule()

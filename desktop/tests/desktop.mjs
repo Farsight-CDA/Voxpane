@@ -29,7 +29,7 @@ try {
         if (op === "model") window.choice = value
         if (cmd === "snapshot") return {
           windows: true, session: "ses_demo", model: "test/fast", title: "Test", connected: true,
-          busy: false, progressText: window.progressText,
+          busy: false, progressText: window.progressText, failedTurn: window.failedTurn ?? null,
           models: [{ id: "test/fast", audio: true, variants: [], name: "Fast" }],
           question: window.pendingQuestion, upload: window.pendingUpload, elapsed: window.working || window.pendingQuestion || window.pendingUpload ? 42000 : null, count: window.noPage ? 0 : window.pages ?? 1, scroll: { 0: 260 }, index: window.noPage ? 0 : (window.pages ?? 1) - 1, listeningModel: "", status: "",
           page: window.noPage ? null : { html: window.answer ?? (shown === (window.pages ?? 1) - 1 ? null : "<p>Example</p>"), title: "Current answer", model: "test/fast", seconds: 1 },
@@ -98,6 +98,22 @@ try {
   assert.equal(await page.locator("#waitingProgress b").count(), 0)
   await progress("Running tests")
   assert.equal(await page.textContent("#waitingProgress"), "Running tests")
+  const failure = id => page.evaluate(id => {
+    window.failedTurn = id
+    window.working = !id
+    return refresh()
+  }, id)
+  const failed = page.locator("#turnError")
+  await failure("msg_first")
+  await failed.waitFor()
+  assert.ok(await page.isHidden("nav"))
+  assert.ok(await page.isHidden("#elapsed"))
+  assert.ok(await page.isHidden("#stop"))
+  assert.equal(await page.textContent("#waitingProgress"), "")
+  assert.equal(await page.textContent("#status"), "")
+  await failure(null)
+  assert.ok(await failed.isHidden())
+  assert.ok(await page.isVisible("#elapsed"))
   await page.evaluate(() => { window.noPage = false; window.progressText = null; return refresh() })
   await page.locator("#waiting").waitFor({ state: "hidden" })
   assert.equal(await page.textContent("#waitingProgress"), "")
@@ -163,6 +179,24 @@ try {
   await page.waitForFunction(() => !layout.modal)
   await page.locator("#waiting").waitFor({ state: "hidden" })
   assert.ok(await page.isHidden("nav"))
+  // An execution failure is a revisitable last page, even across idle refreshes.
+  await failure("msg_failed")
+  await turned("2 / 2", true)
+  await failed.waitFor()
+  assert.ok(await page.isHidden("#time"))
+  assert.ok(await page.isVisible("#talk"))
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/desktop-failed.png` })
+  await page.click("#prev")
+  await turned("1 / 2", false)
+  await page.evaluate(() => refresh())
+  await turned("1 / 2", false)
+  assert.equal(await page.locator("#next.working").count(), 0)
+  assert.equal(await page.getAttribute("#next", "title"), "Show error")
+  await page.keyboard.press("ArrowRight")
+  await turned("2 / 2", true)
+  await failed.waitFor()
+  await page.keyboard.press("ArrowLeft")
+  await turned("1 / 2", false)
   // The first recording after an answer opens its progress.
   const deliver = item => page.evaluate(detail => {
     window.pendingUpload = detail
@@ -170,9 +204,10 @@ try {
     return refresh()
   }, item)
   const going = { progress: .5, waiting: 0, error: null }
-  await page.evaluate(() => { window.working = true })
+  await page.evaluate(() => { window.failedTurn = null; window.working = true })
   await deliver(going)
   await turned("2 / 2", true)
+  assert.ok(await failed.isHidden())
   await deliver(null)
   await turned("2 / 2", true)
   // Whoever turns back can comment on the answer without leaving it again.

@@ -77,6 +77,7 @@ interface Card extends Snapshot {
   elapsed: number | null
   stopping: boolean
   progressText: string | null
+  failedTurn: string | null
   question?: import("./question").Question | null
   upload?: import("./upload").Upload | null
   session: string | null

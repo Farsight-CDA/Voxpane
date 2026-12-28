@@ -98,6 +98,7 @@ struct Card {
     session: Option<String>,
     model: String,
     pages: Vec<Page>,
+    failed_turn: Option<String>,
     status: String,
     busy: bool,
     started: Option<std::time::Instant>,
@@ -285,7 +286,7 @@ impl Card {
         self.view.fixed_pin.unwrap_or_else(|| {
             self.composing()
                 || self.voice.question.is_some()
-                || (!self.busy && !self.pages.is_empty())
+                || (!self.busy && (!self.pages.is_empty() || self.failed_turn.is_some()))
         })
     }
 
@@ -433,6 +434,7 @@ async fn sync_voice(app: &AppHandle, label: &str) -> Result<()> {
     let conversation::Changes {
         update,
         pages,
+        failed_turn,
         mut errors,
         resume,
     } = api.changes(&session, &after).await?;
@@ -463,9 +465,15 @@ async fn sync_voice(app: &AppHandle, label: &str) -> Result<()> {
         return Ok(());
     }
     if let Some(c) = s.cards.get_mut(label) {
-        if !pages.is_empty() {
+        // This read may not include a recording delivered in the meantime.
+        let outdated = delivered != c.outbox.delivered();
+        let failed_turn = failed_turn.filter(|_| !outdated);
+        if !pages.is_empty() || failed_turn.is_some() {
             c.pages.extend(pages);
-            c.view.index = c.pages.len() - 1;
+            c.view.index = c.pages.len().saturating_sub(1);
+        }
+        if outdated || update.busy || after != update.after {
+            c.failed_turn = failed_turn;
         }
         if after != update.after || c.status == "Disconnected" {
             c.status = errors.join("\n")
@@ -475,8 +483,6 @@ async fn sync_voice(app: &AppHandle, label: &str) -> Result<()> {
         if update.discovered_owner(&session, &c.voice) {
             c.refresh();
         }
-        // This read may not include a recording delivered in the meantime.
-        let outdated = delivered != c.outbox.delivered();
         if outdated {
             c.refresh();
         }
@@ -553,7 +559,11 @@ fn observe(app: &AppHandle, label: &str) {
                 }
                 !c.busy
                     && c.outbox.is_empty()
-                    && (c.hidden || (!c.composing() && c.pages.is_empty() && c.status.is_empty()))
+                    && (c.hidden
+                        || (!c.composing()
+                            && c.pages.is_empty()
+                            && c.failed_turn.is_none()
+                            && c.status.is_empty()))
             };
             if close {
                 windows::forget_card(&app, &label);
@@ -602,6 +612,7 @@ fn submit(
         let card = s.cards.get_mut(&label).context("Card closed")?;
         recording.files = std::mem::take(&mut card.files);
         card.status.clear();
+        card.failed_turn = None;
         card.closing = false;
         card.outbox.clone()
     };

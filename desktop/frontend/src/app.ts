@@ -27,9 +27,9 @@ let current = 0,
   count = 0,
   revision = 0,
   initialized = false
-// A follow-up in progress gets a page after the last answer. The first recording
-// after an answer opens it. Whoever turns back stays there for the next ones.
+// Progress and execution failures share one temporary page after the answers.
 let pending = false, watching = false
+let failedTurn: string | null = null
 let followed = 0, sending = false, sent = false
 const following = () => watching && pending
 
@@ -696,8 +696,8 @@ function updateNavigation() {
   $("position").textContent = total ? `${open ? total : current + 1} / ${total}` : ""
   $("prev").disabled = current === 0 && !beforePdf && !open
   $("next").disabled = open || current + 1 >= total
-  $("next").title = upcoming ? "Show progress" : "Next answer"
-  $("next").classList.toggle("working", pending && !open)
+  $("next").title = upcoming ? failedTurn ? "Show error" : "Show progress" : "Next answer"
+  $("next").classList.toggle("working", pending && !open && !failedTurn)
 }
 function browse(delta: number) {
   if (following()) {
@@ -808,22 +808,25 @@ async function refresh(index: number | null = null, opened = false): Promise<voi
     watching = true
   }
   sent = false
+  const newFailure = !!s.failedTurn && s.failedTurn !== failedTurn
+  failedTurn = s.failedTurn
+  if (newFailure) watching = true
   if (!running) {
-    watching = false
+    if (!failedTurn) watching = false
     followed = 0
   }
-  if (watching && count !== s.count) {
+  if (watching && !failedTurn && count !== s.count) {
     // The new answer takes the place of its progress.
     watching = false
     if (index !== null) return refresh()
   }
   // Upload completion can arrive without another snapshot. Keep the first
   // answer area visible throughout the upload and the subsequent work.
-  const working = running && !s.question && !s.stopping && !upload.failed
-  pending = working && s.count > 0
-  const waiting = working && (!s.count || watching)
+  const temporary = (running || !!failedTurn) && !s.question && !s.stopping && !upload.failed
+  pending = temporary && s.count > 0
+  const waiting = temporary && (!s.count || watching)
   $("waiting").hidden = !waiting
-  showProgress(waiting && s.connected ? s.progressText : null)
+  showProgress(waiting && s.connected ? s.progressText : null, waiting && !!failedTurn)
   $("time").hidden = waiting || s.composing
   document.body.classList.toggle("running", running)
   document.querySelector("footer")!.hidden = !conversation && !running && !upload.failed
@@ -847,7 +850,7 @@ async function refresh(index: number | null = null, opened = false): Promise<voi
     tick()
     clock = setInterval(tick, 250)
   } else $("time").textContent = s.page ? `◷  ${s.page.seconds.toFixed(1)}s` : ""
-  if (index === null && count === s.count && count && current !== s.index) return refresh(current)
+  if (!newFailure && index === null && count === s.count && count && current !== s.index) return refresh(current)
   current = s.index
   count = s.count
   updateNavigation()
