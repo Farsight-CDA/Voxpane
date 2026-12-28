@@ -44,6 +44,8 @@ sed -i 's/<application$/<application android:allowBackup="false"/' "$main/Androi
 rules=gen/android/app/proguard-rules.pro
 grep -q VoicePlugin "$rules" || printf '\n-keep class de.farsightcda.voxpane.VoicePlugin { *; }\n' >> "$rules"
 export CARGO_PROFILE_DEV_STRIP=debuginfo
+# opusic-sys uses this variable to select the NDK's CMake toolchain.
+export ANDROID_NDK_HOME="${NDK_HOME:-${ANDROID_NDK_HOME:-}}"
 # Tauri only sets versionCode and versionName when its own config has a version.
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
 tauri android build --apk --target aarch64 --config "{\"version\":\"$version\"}" "$@"

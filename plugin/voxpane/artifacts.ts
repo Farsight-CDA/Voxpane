@@ -21,7 +21,6 @@ const sessions = host.voxpaneSessions ??= new Map()
 const MiB = 1024 * 1024
 const budget = 512 * MiB
 const attachmentLimit = 64 * MiB
-export const recordingName = "question.wav"
 const segment = /^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$/
 const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)
 

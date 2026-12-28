@@ -406,7 +406,7 @@ class VoicePlugin(private val host: Activity) : Plugin(host) {
         else invoke.reject("Enable microphone access in Android settings.")
     }
 
-    // Hand mono 16 kHz PCM to Rust while recording. It stays in memory there and is never written to disk.
+    // Hand mono PCM to Rust while recording. It stays in memory there and is never written to disk.
     private class Capture(private val recorder: AudioRecord, private val audio: Channel,
                           private val started: Invoke, private val onReady: () -> Unit) {
         private val part = ByteArrayOutputStream()
@@ -418,7 +418,7 @@ class VoicePlugin(private val host: Activity) : Plugin(host) {
             var ready = false
             try {
                 android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO)
-                val buffer = ByteArray(320)
+                val buffer = ByteArray(recorder.sampleRate / 100 * 2) // 10 ms
                 while (running) {
                     val count = recorder.read(buffer, 0, buffer.size)
                     if (count <= 0) {
@@ -431,7 +431,7 @@ class VoicePlugin(private val host: Activity) : Plugin(host) {
                         onReady()
                     }
                     part.write(buffer, 0, count)
-                    if (part.size() >= 6400) send()
+                    if (part.size() >= buffer.size * 20) send()
                 }
                 send()
             } catch (_: Exception) {
@@ -445,7 +445,8 @@ class VoicePlugin(private val host: Activity) : Plugin(host) {
         // Nothing may arrive after cancel() returned. The next recording uses the same channel.
         private fun send() = synchronized(lock) {
             if (!discarded) {
-                audio.send(JSObject().put("pcm", Base64.encodeToString(part.toByteArray(), Base64.NO_WRAP)))
+                audio.send(JSObject().put("rate", recorder.sampleRate)
+                    .put("pcm", Base64.encodeToString(part.toByteArray(), Base64.NO_WRAP)))
                 part.reset()
             }
         }
@@ -469,13 +470,19 @@ class VoicePlugin(private val host: Activity) : Plugin(host) {
     private fun createRecorder(): AudioRecord {
         val channel = AudioFormat.CHANNEL_IN_MONO
         val format = AudioFormat.ENCODING_PCM_16BIT
-        return AudioRecord(MediaRecorder.AudioSource.MIC, 16000, channel, format,
-            maxOf(3200, AudioRecord.getMinBufferSize(16000, channel, format))).also {
-            if (it.state != AudioRecord.STATE_INITIALIZED) {
-                it.release()
-                error("AudioRecord unavailable")
+        // Prefer Opus input rates. A device limited to 44.1 kHz can still send WAV.
+        for (rate in intArrayOf(48000, 24000, 16000, 12000, 8000, 44100)) {
+            val min = AudioRecord.getMinBufferSize(rate, channel, format)
+            if (min <= 0) continue
+            val recorder = try {
+                AudioRecord(MediaRecorder.AudioSource.MIC, rate, channel, format, maxOf(rate / 5, min))
+            } catch (_: IllegalArgumentException) {
+                continue
             }
+            if (recorder.state == AudioRecord.STATE_INITIALIZED) return recorder
+            recorder.release()
         }
+        error("AudioRecord unavailable")
     }
 
     // Allocate before the gesture, but never start audio capture until pointer down.

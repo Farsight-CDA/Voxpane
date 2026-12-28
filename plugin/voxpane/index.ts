@@ -29,11 +29,11 @@ const rpc = Rpc.define({
   id: "voxpane",
   methods: {
     voice_send: {
-      input: { ...object({ sessionId: text, id: text, wav: text, listener: string, fallbackListener: text, questions: { type: "boolean" }, question: string,
+      input: { ...object({ sessionId: text, id: text, wav: text, ogg: text, listener: string, fallbackListener: text, questions: { type: "boolean" }, question: string,
         files: { type: "array", maxItems: 16, items: {
           ...object({ name: text, data: string, region: { type: "boolean" } }), required: ["name", "data"],
         } } }),
-        required: ["sessionId", "wav", "listener", "files"] },
+        required: ["sessionId", "listener", "files"] },
       output: object({ messageId: text, attachments: { type: "array", items: file } }),
     },
     voice_update: {

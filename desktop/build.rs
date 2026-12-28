@@ -35,6 +35,7 @@ fn main() {
     // Watching ui/ recursively would trigger another build whenever esbuild writes ui/dist/.
     for path in [
         "src",
+        "ui/audio-licenses.txt",
         "ui/index.html",
         "ui/android.html",
         "ui/android.css",

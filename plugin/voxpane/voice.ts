@@ -3,7 +3,7 @@ import type { OpenCodeClient, SessionMessageInfo } from "@opencode/client"
 import { lstat, readdir } from "node:fs/promises"
 import { homedir } from "node:os"
 import { basename, join } from "node:path"
-import { answerManifest, createSnapshot, receive, recordingName, validPath, type Upload } from "./artifacts.ts"
+import { answerManifest, createSnapshot, receive, validPath, type Upload } from "./artifacts.ts"
 import { viewTitle } from "./response.ts"
 
 const marker = "[Voxpane]"
@@ -47,10 +47,16 @@ function answered(value: unknown) {
   return typeof value === "string" && value ? `\nAnswers your question: ${JSON.stringify(value)}` : ""
 }
 
-export interface VoiceSend { sessionId: string; id?: string; wav: string; listener: string; fallbackListener?: string; files: Upload[]; questions?: boolean; question?: string }
+export interface VoiceSend { sessionId: string; id?: string; wav?: string; ogg?: string; listener: string; fallbackListener?: string; files: Upload[]; questions?: boolean; question?: string }
+
+function isRecording(name: string | undefined) {
+  return name === "question.ogg" || name === "question.wav"
+}
 
 export async function sendVoice(ctx: Plugin.Context, signal: AbortSignal, input: VoiceSend) {
-  const { sessionId, wav, files, listener, questions, question } = input
+  const { sessionId, wav, ogg, files, listener, questions, question } = input
+  if ((ogg === undefined) === (wav === undefined)) throw Error("Expected exactly one Ogg or WAV recording.")
+  const format = ogg === undefined ? "wav" : "ogg"
   const session = await ctx.session.get({ sessionID: sessionId }, { signal })
   const workspace = session.location.directory
   if (!isVoice(session) || !isScratch(workspace)) throw Error("Expected a Voxpane conversation.")
@@ -74,7 +80,7 @@ export async function sendVoice(ctx: Plugin.Context, signal: AbortSignal, input:
         ...(questions && { voxpaneQuestions: true }),
         ...(question && { voxpaneQuestion: question }),
       },
-      files: [{ name: recordingName, uri: `data:audio/wav;base64,${wav}` }],
+      files: [{ name: `question.${format}`, uri: `data:audio/${format};base64,${ogg ?? wav}` }],
     }, { signal })
     return { messageId: queued.id, attachments }
   })
@@ -160,7 +166,7 @@ export async function registerVoice(ctx: Plugin.Context) {
     })
   })
 
-  // Keep just the active checkpoint's prompt in memory. The original WAV stays in OpenCode.
+  // Keep just the active checkpoint's prompt in memory. The original audio stays in OpenCode.
   let retained: { sessionID: string; checkpointID: string; prompt?: UserMessage } | undefined
   await ctx.session.hook("context", async event => {
     if (!await voice(event.sessionID)) {
@@ -215,15 +221,15 @@ export async function registerVoice(ctx: Plugin.Context) {
       if (message.metadata?.voxpane !== true) continue
       if (!textOnly && message === current && typeof message.metadata.voxpaneInput === "string") {
         // A text-only call may have left just a recording ID in context.
-        // Restore the WAV from the stored message if the media was evicted.
+        // Restore the audio from the stored message if the media was evicted.
         const parts = message.content.filter(part => part.type === "media")
         if (parts.length && !message.metadata.voxpaneListener) continue
         if (!parts.length) {
           const original = await latestUser(await serviceClient(), event.sessionID,
             m => m.metadata?.voxpane === true && m.metadata.voxpaneInput === message.metadata?.voxpaneInput)
-          const wav = original && recording(original)
-          if (!wav) throw new Error("Recording unavailable.")
-          parts.push(audioPart(wav))
+          const file = original && recording(original)
+          if (!file) throw new Error("Recording unavailable.")
+          parts.push(audioPart(file))
         }
         event.messages[index] = { ...message, content: [
           { type: "text", text: marker + voiceDetails(message.metadata) }, ...parts,
@@ -243,7 +249,7 @@ export async function registerVoice(ctx: Plugin.Context) {
   await ctx.session.hook("prompt", async event => {
     const { sessionID, prompt } = event
     if (!await voice(sessionID)) return
-    const recorded = prompt.files?.length === 1 && prompt.files[0].name === recordingName
+    const recorded = prompt.files?.length === 1 && isRecording(prompt.files[0].name)
     event.metadata = { ...event.metadata, voxpane: recorded && prompt.text === marker }
     delete event.metadata.voxpaneInput
     if (!event.metadata.voxpane) return
@@ -383,7 +389,7 @@ async function latestUser(client: OpenCodeClient, sessionID: string, match: (mes
 
 function recording(message: UserMessage) {
   const file = message.files?.[0]
-  return file?.name === recordingName && file.mime.startsWith("audio/") ? file : undefined
+  return file && isRecording(file.name) && file.mime.startsWith("audio/") ? file : undefined
 }
 
 function audioPart(file: NonNullable<ReturnType<typeof recording>>) {

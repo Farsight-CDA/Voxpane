@@ -363,7 +363,8 @@ test("voice_send delivers audio alone without staging attachments or archiving t
   const rpc = await location({}, { get, prompt: async ({ sessionID, id, files, text, metadata, delivery }) => {
     expect(sessionID).toBe(sessionId)
     expect(delivery).toBe("steer")
-    expect(files).toEqual([{ name: "question.wav", uri: "data:audio/wav;base64,YQ==" }])
+    expect(files).toEqual(id === "msg_ogg" ? [{ name: "question.ogg", uri: "data:audio/ogg;base64,T2dnUw==" }]
+      : [{ name: "question.wav", uri: "data:audio/wav;base64,YQ==" }])
     event = { sessionID, messageID: id, prompt: { files, text }, metadata }
     await session.hooks.prompt(event)
     return { id }
@@ -377,6 +378,11 @@ test("voice_send delivers audio alone without staging attachments or archiving t
     expect(event.prompt.text).toBe("[Voxpane]")
     expect(event.metadata).toMatchObject({ voxpane: true, voxpaneQuestions: true })
     expect(event.metadata.voxpanePaths).toBeUndefined()
+    const ogg = { sessionId, id: "msg_ogg", listener: "", ogg: "T2dnUw==", files: [] }
+    expect(await rpc.handlers.voice_send(ogg, context)).toEqual({ messageId: ogg.id, attachments: [] })
+    expect(event.metadata.voxpane).toBe(true)
+    await expect(rpc.handlers.voice_send({ ...ogg, wav: input.wav }, context)).rejects.toThrow("exactly one")
+    await expect(rpc.handlers.voice_send({ ...ogg, ogg: undefined }, context)).rejects.toThrow("exactly one")
     const reply = { ...input, id: "msg_reply", listener: "test/fast#low", question: "Continue?" }
     expect(await rpc.handlers.voice_send(reply, context)).toEqual({ messageId: reply.id, attachments: [] })
     expect(event.metadata.voxpaneListener).toBe(reply.listener)
@@ -857,8 +863,10 @@ test("list_models names the native audio model used last", async () => {
   }
 })
 
-test("a live model switch adapts the same recording without replaying the prompt or the tools", async () => {
+test.each(["wav", "ogg"])("a live model switch adapts the same %s recording without replaying the prompt or the tools", async format => {
   const sessionId = "ses_live"
+  const data = format === "ogg" ? "T2dnUw==" : "YQ=="
+  const media = { type: "media", media: `data:audio/${format};base64,${data}`, filename: `question.${format}` }
   const workspace = await scratch()
   const create = mock(async () => ({ id: "temporary" }))
   const generate = mock(async () => ({ text: "Continue." }))
@@ -866,8 +874,9 @@ test("a live model switch adapts the same recording without replaying the prompt
   listMessages.mockResolvedValue({ data: history, cursor: {} })
   const { handlers, hooks, tools, dispose } = await location({}, {
     get: async () => ({ ...voiceInfo(sessionId), location: workspace, model: audio }),
-    prompt: async ({ sessionID, id, text, metadata }) => {
-      const prompt = { text, files: [{ name: "question.wav", mime: "audio/wav", data: "YQ==" }] }
+    prompt: async ({ sessionID, id, text, metadata, files }) => {
+      expect(files).toEqual([{ name: media.filename, uri: media.media }])
+      const prompt = { text, files: [{ name: media.filename, mime: `audio/${format}`, data }] }
       const event = { sessionID, metadata, prompt }
       await hooks.prompt(event)
       history.unshift({ type: "user", id, metadata: event.metadata, ...prompt })
@@ -875,7 +884,6 @@ test("a live model switch adapts the same recording without replaying the prompt
     },
     create, generate, remove: async () => {},
   }, { list: async () => ({ data: [audio, textModel] }) }, workspace.directory)
-  const media = { type: "media", media: "data:audio/wav;base64,YQ==", filename: "question.wav" }
   const tool = { role: "tool", content: [{ type: "tool-result", name: "read", result: "already done" }] }
   const request = async (model, messages) => {
     const event = { sessionID: sessionId, model, tools: { ...tools }, messages: structuredClone(messages) }
@@ -884,7 +892,7 @@ test("a live model switch adapts the same recording without replaying the prompt
     return event
   }
   try {
-    const input = { sessionId, wav: "YQ==", files: [], listener: "", fallbackListener: "test/fast#low", question: "Proceed?" }
+    const input = { sessionId, [format]: data, files: [], listener: "", fallbackListener: "test/fast#low", question: "Proceed?" }
     await handlers.voice_send(input, context)
     const { metadata, text } = history[0]
     const id = metadata.voxpaneInput
@@ -920,9 +928,9 @@ test("native checkpoint audio stays in the same position across follow-ups, relo
   const sessionID = "ses_checkpoint"
   const setup = () => location({}, {}, { list: async () => ({ data: [audio, textModel] }) })
   let plugin = await setup()
-  const voice = (id, data) => ({ id, type: "user", metadata: { voxpane: true, voxpaneInput: id },
-    files: [{ name: "question.wav", mime: "audio/wav", data }] })
-  const a = voice("msg_a", "YQ==")
+  const voice = (id, data, format = "wav") => ({ id, type: "user", metadata: { voxpane: true, voxpaneInput: id },
+    files: [{ name: `question.${format}`, mime: `audio/${format}`, data }] })
+  const a = voice("msg_a", "T2dnUw==", "ogg")
   const b = voice("msg_b", "Yg==")
   const checkpoint = id => ({ id, role: "user", content: [{ type: "text", text: "<conversation-checkpoint>\nSummary\n</conversation-checkpoint>" }] })
   const first = checkpoint("msg_checkpoint")
@@ -944,7 +952,7 @@ test("native checkpoint audio stays in the same position across follow-ups, relo
   try {
     const background = { role: "user", content: [{ type: "text", text: "background result" }] }
     const prefix = await request([first, background])
-    expect(prefix[0].content.at(-1).media).toBe("data:audio/wav;base64,YQ==")
+    expect(prefix[0].content.at(-1)).toEqual({ type: "media", filename: "question.ogg", media: "data:audio/ogg;base64,T2dnUw==" })
     const next = { id: b.id, role: "user", metadata: b.metadata,
       content: [{ type: "media", filename: "question.wav", media: "data:audio/wav;base64,Yg==" }] }
     history.push(b)

@@ -13,7 +13,6 @@ import struct
 import subprocess
 import threading
 import time
-import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
@@ -144,10 +143,13 @@ class API(BaseHTTPRequestHandler):
                     assert image.convert("RGB").getcolors() == [(2000, (23, 184, 144))]
             else:
                 assert data["files"] == []
-            wav = base64.b64decode(data["wav"], validate=True)
-            with wave.open(io.BytesIO(wav)) as audio:
-                assert (audio.getframerate(), audio.getnchannels(), audio.getsampwidth()) == (16000, 1, 2)
-                assert audio.getnframes() > 960
+            assert "wav" not in data
+            ogg = base64.b64decode(data["ogg"], validate=True)
+            assert ogg.startswith(b"OggS") and ogg[28:38] == b"OpusHead\x01\x01"
+            skip, rate = struct.unpack_from("<HI", ogg, 38)
+            assert rate == 48000 and b"OpusTags" in ogg
+            last = ogg.rindex(b"OggS")
+            assert ogg[last + 5] & 4 and struct.unpack_from("<Q", ogg, last + 6)[0] >= skip + 9600
             assert data["id"].startswith("msg_")
             output = {"messageId": data["id"], "attachments": []}
             if fail_prompt.is_set():
@@ -726,7 +728,7 @@ try:
     assert dismissed == ["frm_c"] and len(replies) == 2, (dismissed, replies)
     assert (33,133,239) not in set(screenshot("closed").get_flattened_data())
     assert launch(1).wait(timeout=10) == 0 and version() == "3"
-    print("PASS: model discovery, WAV, focus, steering, busy update, artifact, history, persistence, downgrade prevention")
+    print("PASS: model discovery, Ogg Opus, focus, steering, busy update, artifact, history, persistence, downgrade prevention")
 finally:
     for launcher in launchers:
         try:

@@ -776,7 +776,7 @@ impl Client {
     ) -> Result<()> {
         let Recording {
             id,
-            wav,
+            audio,
             listener,
             files,
             ..
@@ -787,7 +787,8 @@ impl Client {
         struct VoiceSend<'a> {
             session_id: &'a str,
             id: &'a str,
-            wav: String,
+            #[serde(flatten)]
+            audio: VoiceAudio,
             listener: &'a str,
             #[serde(skip_serializing_if = "Option::is_none")]
             fallback_listener: Option<&'a str>,
@@ -796,10 +797,20 @@ impl Client {
             question: Option<&'a str>,
             files: &'a [Upload],
         }
+        #[derive(Serialize)]
+        #[serde(rename_all = "lowercase")]
+        enum VoiceAudio {
+            Wav(String),
+            Ogg(String),
+        }
+        use crate::recording::Audio;
         let input = VoiceSend {
             session_id: session,
             id,
-            wav: STANDARD.encode(wav),
+            audio: match audio {
+                Audio::Wav(bytes) => VoiceAudio::Wav(STANDARD.encode(bytes)),
+                Audio::Ogg(bytes) => VoiceAudio::Ogg(STANDARD.encode(bytes)),
+            },
             listener: listener.as_deref().unwrap_or_default(),
             fallback_listener: recording.fallback_listener.as_deref(),
             questions: true,
@@ -1037,7 +1048,10 @@ impl Client {
             request,
             hash: hash.to_owned(),
             size,
-            cache: self.cache.clone().filter(|_| path != "question.wav"),
+            cache: self
+                .cache
+                .clone()
+                .filter(|_| !matches!(path, "question.wav" | "question.ogg")),
         })
     }
 }
@@ -1200,7 +1214,13 @@ mod tests {
     fn discarded_question_parts_are_not_rescued() {
         let mut takes = Takes::default();
         let outbox = Outbox::default();
-        let recording = || Recording::new(vec![1; 512], None, Default::default());
+        let recording = || {
+            Recording::new(
+                crate::recording::Audio::Wav(vec![1; 512]),
+                None,
+                Default::default(),
+            )
+        };
         takes.hold("frm_a", "q0", recording());
         takes.hold("frm_a", "q1", recording());
         takes.discard(&json!({"id":"frm_b","key":"q1"})).unwrap();

@@ -134,22 +134,29 @@ async fn observe(app: tauri::AppHandle, api: Client) {
 
 // Audio arrives in small parts and stays in memory until the next recording starts.
 struct Microphone {
-    samples: Arc<std::sync::Mutex<Vec<i16>>>,
+    samples: Arc<std::sync::Mutex<(u32, Vec<i16>)>>,
     channel: Channel<Value>,
 }
 
 impl Microphone {
     fn new() -> Self {
-        let samples = Arc::<std::sync::Mutex<Vec<i16>>>::default();
+        let samples = Arc::<std::sync::Mutex<(u32, Vec<i16>)>>::default();
         let target = samples.clone();
         let channel = Channel::new(move |body| {
             if let InvokeResponseBody::Json(text) = body {
-                let part: Value = serde_json::from_str(&text)?;
-                if let Ok(pcm) = STANDARD.decode(part["pcm"].as_str().unwrap_or_default()) {
+                #[derive(serde::Deserialize)]
+                struct Part {
+                    rate: u32,
+                    pcm: String,
+                }
+                let part: Part = serde_json::from_str(&text)?;
+                if let Ok(pcm) = STANDARD.decode(part.pcm) {
                     let pcm = pcm
                         .chunks_exact(2)
                         .map(|p| i16::from_le_bytes([p[0], p[1]]));
-                    target.lock().unwrap().extend(pcm);
+                    let mut take = target.lock().unwrap();
+                    take.0 = part.rate;
+                    take.1.extend(pcm);
                 }
             }
             Ok(())
@@ -157,7 +164,7 @@ impl Microphone {
         Self { samples, channel }
     }
 
-    fn take(&self) -> Vec<i16> {
+    fn take(&self) -> (u32, Vec<i16>) {
         std::mem::take(&mut *self.samples.lock().unwrap())
     }
 }
@@ -563,14 +570,17 @@ impl Connection {
                 let finished = native
                     .run_mobile_plugin_async::<Value>("finish", json!({}))
                     .await;
-                let samples = app.state::<Microphone>().take();
-                let Some(wav) = recording::encode(&samples)? else {
+                let (rate, samples) = app.state::<Microphone>().take();
+                if samples.is_empty() {
+                    return Ok(Value::Null);
+                }
+                let Some(audio) = recording::encode(&samples, rate)? else {
                     return Ok(Value::Null);
                 };
                 let model = input["model"].as_str().context("Select a model")?;
                 let listener = client::listener_for(&self.models, model, &self.listening_model)
                     .unwrap_or_else(|_| self.models.iter().find(|m| m.audio).map(|m| m.id.clone()));
-                let mut recording = Recording::new(wav, listener, Default::default());
+                let mut recording = Recording::new(audio, listener, Default::default());
                 if recording.listener.is_none() {
                     recording.fallback_listener =
                         client::fallback_listener(&self.models, &self.listening_model);

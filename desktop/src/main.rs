@@ -285,7 +285,7 @@ impl State {
         if !self.recording {
             return false;
         }
-        // Release may already be queued, or the worker may be finishing the WAV.
+        // Release may already be queued, or the worker may be finishing the recording.
         // Remember Escape until the worker commits to sending this take.
         if !self.recording_canceled {
             self.recording_canceled = true;
@@ -530,11 +530,11 @@ fn submit(
     target: Option<String>,
     model: String,
     listener: Option<String>,
-    wav: Vec<u8>,
+    audio: recording::Audio,
     interrupted: bool,
     draft: Value,
 ) -> Result<()> {
-    let mut recording = Recording::new(wav, listener, Default::default());
+    let mut recording = Recording::new(audio, listener, Default::default());
     let mut held = interrupted.then_some("Interrupted");
     {
         let s = state(app);

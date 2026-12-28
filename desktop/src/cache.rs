@@ -545,7 +545,7 @@ mod tests {
             Ok(())
         });
         let files = Arc::new(uploads(json!([{"name":"a","data":"YWJj"}]))?);
-        let take = crate::recording::encode(&[500; 3200])?.unwrap();
+        let take = crate::recording::encode(&[500; 9600], 48000)?.unwrap();
         let recording = crate::outbox::Recording::new(take, None, files.clone());
         api.send("ses_a", &recording, None, &|_| {}).await?;
         assert_eq!(fs::read_dir(dir.path())?.count(), 1);
