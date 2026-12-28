@@ -8,13 +8,15 @@
   },
   "files": [
     "index.ts",
+    "rpc.ts",
     "voice.ts",
     "response.ts",
     "artifacts.ts",
     "collect.ts"
   ],
   "dependencies": {
-    "@opencode/client": "2.6.4"
+    "@opencode/client": "2.6.4",
+    "effect": "4.1.0"
   },
   "peerDependencies": {
     "@opencode/plugin": "^2.6.4"

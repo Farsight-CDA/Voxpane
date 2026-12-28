@@ -3,7 +3,8 @@ import type { OpenCodeClient, SessionMessageInfo } from "@opencode/client"
 import { lstat, readdir } from "node:fs/promises"
 import { homedir } from "node:os"
 import { basename, join } from "node:path"
-import { answerManifest, createSnapshot, receive, validPath, type Upload } from "./artifacts.ts"
+import { answerManifest, createSnapshot, receive, validPath } from "./artifacts.ts"
+import type { CreateSession, ModelInfo, UpdateRequest, VoiceSend } from "./rpc.ts"
 import { viewTitle } from "./response.ts"
 
 const marker = "[Voxpane]"
@@ -48,8 +49,6 @@ function attachments(value: unknown, regions: unknown) {
 function answered(value: unknown) {
   return typeof value === "string" && value ? `\nAnswers your question: ${JSON.stringify(value)}` : ""
 }
-
-export interface VoiceSend { sessionId: string; id: string; ogg: string; listener: string; fallbackListener?: string; files: Upload[]; question?: string }
 
 function isRecording(name: string | undefined) {
   return name === "question.ogg" || name === "question.wav"
@@ -367,9 +366,7 @@ function audioPart(file: NonNullable<ReturnType<typeof recording>>) {
   return { type: "media" as const, media: `data:${file.mime};base64,${file.data}` as never, filename: file.name }
 }
 
-export interface UpdateRequest { id: string; after?: string }
-
-export async function voiceUpdate(requests: UpdateRequest[], signal: AbortSignal) {
+export async function voiceUpdate(requests: readonly UpdateRequest[], signal: AbortSignal) {
   const client = await serviceClient()
   async function read({ id, after }: UpdateRequest) {
     signal.throwIfAborted()
@@ -531,7 +528,7 @@ function voiceText(id: string | undefined, metadata: Record<string, unknown>, cu
   return text + voiceDetails(metadata)
 }
 
-function selection(models: { id: string, variants: string[] }[], value: unknown) {
+function selection(models: ModelInfo[], value: unknown) {
   const match = typeof value === "string" && modelPattern.exec(value)
   if (!match) throw new Error("Invalid model selection.")
   const [, providerID, id, variant] = match
@@ -553,8 +550,6 @@ export async function listModels(ctx: Plugin.Context, signal?: AbortSignal, loca
   // Older clients only read models and must continue to get native audio choices.
   return { models, externalModels }
 }
-
-type ModelInfo = Awaited<ReturnType<typeof listModels>>["models"][number]
 
 // The given models in the order voice conversations last used them, each with its latest reasoning level.
 async function* lastUsed(ctx: Plugin.Context, signal: AbortSignal, models: ModelInfo[]) {
@@ -598,7 +593,7 @@ function isScratch(directory: string) {
   return /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/.test(name) && directory === join(scratch, name)
 }
 
-export async function createSession(ctx: Plugin.Context, signal: AbortSignal, location: { directory: string }, model: string) {
+export async function createSession(ctx: Plugin.Context, signal: AbortSignal, { location, model }: CreateSession) {
   const { session } = ctx
   const { directory } = location
   if (!isScratch(directory)

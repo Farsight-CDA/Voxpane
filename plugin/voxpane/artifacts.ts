@@ -5,9 +5,8 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 import { pipeline } from "node:stream/promises"
 import { constants as zstd, createZstdCompress } from "node:zlib"
+import type { Artifact, FileInfo, Snapshot, Upload } from "./rpc.ts"
 
-export interface Snapshot { sessionId: string; messageId: string }
-export interface Artifact extends Snapshot { path: string }
 interface Entry { hash: string; size: number; zstdSize: number; stamp: string }
 interface Manifest { version: 2; files: Record<string, Entry> }
 
@@ -234,8 +233,6 @@ export function createSnapshot(snapshot: Snapshot, workspace: string) {
   return writeSession(snapshot.sessionId, () => publish(snapshot, workspace))
 }
 
-export interface Upload { name: string; data: string; region?: boolean }
-
 function decode(data: string, limit: number) {
   if (data.length > 4 * Math.ceil(limit / 3)) throw Error("Upload too large")
   const bytes = Buffer.from(data, "base64")
@@ -267,8 +264,8 @@ async function install(temp: string, folder: string, name: string) {
 // Input manifests contain just this message's originals. They must never
 // replace latest.json, the incremental cache for whole-workspace snapshots.
 // A repeated delivery keeps the files of the first one.
-export async function receive<T>(snapshot: Snapshot, workspace: string, uploads: Upload[],
-  accept: (attachments: { path: string; hash: string; size: number }[]) => Promise<T>) {
+export async function receive<T>(snapshot: Snapshot, workspace: string, uploads: readonly Upload[],
+  accept: (attachments: FileInfo[]) => Promise<T>) {
   // OpenCode owns the recording. Only additional files need a snapshot.
   if (!uploads.length) return accept([])
   const dir = directory(snapshot)
@@ -318,7 +315,7 @@ export async function answerManifest(input: Snapshot) {
     if (!/^[0-9a-f]{64}$/.test(hash)) throw Error("Invalid object ID")
     return { path, hash, size }
   })
-  return { directory: objects, encoding: "zstd", files }
+  return { directory: objects, encoding: "zstd" as const, files }
 }
 
 export async function download(input: Artifact) {
@@ -331,5 +328,5 @@ export async function download(input: Artifact) {
   const { hash, size, zstdSize } = snapshot.files[path]
   const info = await lstat(objectPath(hash))
   if (!info.isFile() || info.size !== zstdSize) throw Error("Damaged artifact")
-  return { directory: objects, hash, size, encoding: "zstd" }
+  return { directory: objects, hash, size, encoding: "zstd" as const }
 }

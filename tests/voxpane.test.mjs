@@ -24,6 +24,7 @@ const voiceInfo = id => ({ id, projectID: "scratch-test", metadata: { voxpane: {
 const original = process.env.XDG_DATA_HOME
 process.env.XDG_DATA_HOME = data
 const plugin = (await import("../plugin/voxpane/index.ts")).default
+const { rpc } = await import("../plugin/voxpane/rpc.ts")
 const { viewTitle } = await import("../plugin/voxpane/response.ts")
 const { createSnapshot, download } = await import("../plugin/voxpane/artifacts.ts")
 const { collect } = await import("../plugin/voxpane/collect.ts")
@@ -33,8 +34,32 @@ else process.env.XDG_DATA_HOME = original
 const context = { signal: new AbortController().signal }
 const mediaRefs = { headers: { "x-opencode-capabilities": "experimental-media-uri" } }
 
+async function validate(schema, value) {
+  const result = await schema["~standard"].validate(value)
+  if (result.issues) throw Error(JSON.stringify(result.issues))
+  return result.value
+}
+
+test("RPC schemas enforce upload, batch and model limits and reject unknown fields", async () => {
+  const { voice_send, voice_update, create_session } = rpc.methods
+  const file = { name: "area.png", data: "", region: true }
+  const upload = { sessionId: "ses_a", id: "msg_a", ogg: "T2dnUw==", listener: "", questions: true, files: Array(16).fill(file) }
+  expect(await validate(voice_send.input, upload)).toEqual(upload)
+  for (const change of [{ id: undefined }, { ogg: undefined }, { wav: "YQ==" }, { questions: "yes" },
+    { files: [...upload.files, file] }, { files: [{ ...file, path: "other" }] }]) {
+    await expect(validate(voice_send.input, { ...upload, ...change })).rejects.toThrow()
+  }
+  const sessions = Array(64).fill({ id: "ses_a", after: "" })
+  expect(await validate(voice_update.input, { sessions })).toEqual({ sessions })
+  await expect(validate(voice_update.input, { sessions: [] })).rejects.toThrow()
+  await expect(validate(voice_update.input, { sessions: [...sessions, sessions[0]] })).rejects.toThrow()
+  const create = { location: { directory: "/workspace" }, model: "a".repeat(512) }
+  expect(await validate(create_session.input, create)).toEqual(create)
+  await expect(validate(create_session.input, { ...create, model: create.model + "a" })).rejects.toThrow()
+})
+
 test("voice_update mixes status, history and isolated errors in request order", async () => {
-  const { handlers, methods, dispose } = await location()
+  const { handlers, dispose } = await location()
   const model = { providerID: "test", id: "audio", variant: "high" }
   service.session = {
     get: async ({ sessionID }) => ({ ...voiceInfo(sessionID), model, title: sessionID, time: {} }),
@@ -57,12 +82,14 @@ test("voice_update mixes status, history and isolated errors in request order", 
     expect(sessions[2]).toMatchObject({ id: "ses_c", after: "msg_done", answers: [{ text: "Hello" }] })
     expect(sessions[3]).toMatchObject({ id: "ses_d", answers: [], lastAnswerId: "msg_answer" })
     expect(sessions[4].id).toBe("ses_e")
-    // OpenCode's RPC encoder keeps only the first matching branch's fields.
-    const branches = methods.voice_update.output.properties.sessions.items.anyOf
-    for (const item of sessions) {
-      const branch = branches.find(schema => schema.required.every(key => key in item))
-      expect(Object.keys(branch.properties).sort()).toEqual(Object.keys(item).sort())
-    }
+    // A malformed full update must not silently become a status-only response.
+    const output = rpc.methods.voice_update.output
+    const manifest = { directory: "/objects", encoding: "zstd", files: [{ path: "a", hash: "abc", size: 0 }] }
+    const full = { ...sessions[2], progressText: "Reading", answers: [{ ...sessions[2].answers[0], manifest }] }
+    expect(await validate(output, { sessions: [full] })).toEqual({ sessions: [full] })
+    await expect(validate(output, { sessions: [{ ...full, progressText: 42 }] })).rejects.toThrow()
+    manifest.files[0].size = -1
+    await expect(validate(output, { sessions: [full] })).rejects.toThrow()
   } finally {
     dispose()
     listMessages.mockReset()
@@ -440,13 +467,6 @@ test("voice_send delivers audio alone without staging attachments or archiving t
     return { id }
   } }, {}, "/root", "default")
   try {
-    const schema = rpc.methods.voice_send.input
-    expect(schema.required).toContain("id")
-    expect(schema.required).toContain("ogg")
-    expect(schema.properties.wav).toBeUndefined()
-    expect(schema.properties.questions).toEqual({ type: "boolean" })
-    expect(schema.properties.files.minItems ?? 0).toBe(0)
-    expect(schema.properties.files.maxItems).toBe(16)
     const input = { sessionId, id: "msg_audio", listener: "", ogg: "T2dnUw==", files: [], questions: true }
     expect(await rpc.handlers.voice_send(input, context)).toEqual({ messageId: input.id, attachments: [] })
     expect(event.prompt.text).toBe("[Voxpane]")
@@ -715,8 +735,7 @@ test("compacted inline answers follow delivered voice prompts across background 
 
 // Each location loads the plugin independently, as in OpenCode.
 async function location(options = {}, session = {}, model = {}, directory = "/workspace", projectID = "scratch-test") {
-  let handlers
-  let methods
+  const handlers = {}
   const tools = {}
   const hooks = {}
   const dispose = await plugin.setup({
@@ -724,9 +743,16 @@ async function location(options = {}, session = {}, model = {}, directory = "/wo
     session: { get: async ({ sessionID }) => voiceInfo(sessionID), instructions: { entry: { put: mock(async () => {}) } }, ...session, hook: (name, callback) => { hooks[name] = callback } },
     permission: { hook: (name, callback) => { hooks[name] = callback } },
     tool: { transform: callback => callback({ add: tool => { tools[tool.name] = tool } }) },
-    rpc: { register: (rpc, callbacks) => { methods = rpc.methods; handlers = callbacks } },
+    rpc: { register: (definition, callbacks) => {
+      for (const [name, { input, output }] of Object.entries(definition.methods)) {
+        handlers[name] = async (value, ctx) => {
+          const result = await callbacks[name](await validate(input, value), ctx)
+          return validate(output, result)
+        }
+      }
+    } },
   })
-  return { handlers, methods, tools, hooks, dispose: () => dispose?.() }
+  return { handlers, tools, hooks, dispose: () => dispose?.() }
 }
 
 const capabilities = { input: ["audio"], output: ["text"], tools: true }
