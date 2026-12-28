@@ -142,6 +142,7 @@ pub fn changed_session(event: &Value) -> Option<&str> {
     match event["type"].as_str()? {
         "session.status"
         | "session.idle"
+        | "session.step.streamed"
         | "experimental.job.updated"
         | "session.execution.succeeded"
         | "session.execution.failed"
@@ -286,6 +287,10 @@ mod tests {
         assert!(!new.tracks("root", "unrelated"));
         assert_eq!(
             changed_session(&json!({"type":"session.idle","data":{"sessionID":"root"}})),
+            Some("root")
+        );
+        assert_eq!(
+            changed_session(&json!({"type":"session.step.streamed","data":{"sessionID":"root"}})),
             Some("root")
         );
         assert_eq!(

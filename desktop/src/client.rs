@@ -428,6 +428,8 @@ impl Takes {
 pub struct VoiceUpdate {
     #[serde(default)]
     pub question: Option<Question>,
+    #[serde(rename = "progressText")]
+    pub progress_text: Option<String>,
     pub title: String,
     pub model: String,
     #[cfg(target_os = "android")]
@@ -642,7 +644,7 @@ impl Client {
         Ok(self
             .http
             .get(format!(
-                "{}/api/event?types=session.renamed&types=session.model.selected&types=session.status&types=session.idle&types=experimental.job.updated&types=session.execution.succeeded&types=session.execution.failed&types=session.execution.interrupted&types=form.created&types=form.replied&types=form.cancelled",
+                "{}/api/event?types=session.renamed&types=session.model.selected&types=session.status&types=session.idle&types=session.step.streamed&types=experimental.job.updated&types=session.execution.succeeded&types=session.execution.failed&types=session.execution.interrupted&types=form.created&types=form.replied&types=form.cancelled",
                 self.server
             ))
             // Avoid compression buffering live events and heartbeats.

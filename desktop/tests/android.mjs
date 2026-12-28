@@ -187,6 +187,7 @@ try {
         }
         if (op === "updates") return window.responses.shift() ?? {
           session: window.resumed?.id || "ses_a", busy: window.busy, pages: [], resume: [], errors: [],
+          progressText: window.progressText,
           title: "Voxpane voice question", owners: [], lastAnswerId: "msg_old", question: window.asked, upload: window.outbox,
         }
       },
@@ -391,6 +392,13 @@ try {
   await page.locator("#switcher[aria-busy=true]").waitFor()
   const waiting = page.locator("#waiting")
   await waiting.getByRole("timer").filter({ hasText: /^0:0[1-9]$/ }).waitFor()
+  const progress = text => page.evaluate(text => {
+    window.busy = !!text
+    window.progressText = text
+    window.dispatchEvent(new Event("voice-refresh"))
+  }, text)
+  await progress("Checking files")
+  await waiting.getByText("Checking files").waitFor()
   assert.equal(await page.locator("footer").textContent(), "")
   if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/android-waiting.png` })
   await page.emulateMedia({ reducedMotion: "reduce" })
@@ -426,6 +434,7 @@ try {
   await page.tap("#stop")
   await page.locator("#stop").waitFor({ state: "hidden" })
   await waiting.waitFor({ state: "hidden" })
+  assert.equal(await page.textContent("#waitingProgress"), "")
   assert.equal(await page.locator("#switcher").getAttribute("aria-busy"), "false")
   await page.evaluate(() => {
     window.responses.push(
@@ -454,6 +463,12 @@ try {
     f.contentDocument.body.style.minHeight = "1800px"
     f.contentWindow.scrollTo(0, 330)
   })
+  await progress("Running tests")
+  await page.locator("#followupProgress").filter({ hasText: "Running tests" }).waitFor()
+  assert.equal(await frame.evaluate(f => f.contentWindow.scrollY), 330)
+  assert.equal(await page.textContent("#title"), "Second view")
+  await progress(null)
+  await page.locator("#followupProgress").waitFor({ state: "hidden" })
   await page.tap("#attach")
   await page.locator("#attachments").waitFor()
   assert.notEqual(await page.locator("main").evaluate(m => getComputedStyle(m).filter), "none")

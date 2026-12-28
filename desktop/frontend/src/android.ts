@@ -5,6 +5,7 @@ import { swipe } from "./swipe"
 import { attachments, type Upload as Attachment } from "./attachments"
 import { questions, type Draft, type Question } from "./question"
 import { uploads, type Upload } from "./upload"
+import { showProgress } from "./progress"
 import { modelPicker, modelSummary } from "./modelPicker"
 import { startModels } from "./start"
 import { connecting, connectionFailed, type ModelFailure } from "./startup"
@@ -15,7 +16,7 @@ const el = (id: string) => document.getElementById(id)!
 const button = (id: string) => el(id) as HTMLButtonElement
 declare const VOXPANE_VERSION: string
 el("version").textContent = VOXPANE_VERSION
-type Snapshot = { title: string; model: string; busy: boolean; owners: string[]; lastAnswerId: string; question?: Question | null }
+type Snapshot = { title: string; model: string; busy: boolean; owners: string[]; lastAnswerId: string; question?: Question | null; progressText?: string | null }
 type Session = { title: string; busy: boolean; owners: string[]; lastAnswerId?: string; unread: boolean; question?: string }
 let sessions = new Map<string, Session>()
 let recent: string[] = []
@@ -95,7 +96,7 @@ const upload = uploads({
   retry: () => invoke("retryUpload"),
   discard: () => invoke("discardUpload"),
   change: () => {
-    workingState(working)
+    workingControls()
     renderStart()
   },
 })
@@ -226,12 +227,16 @@ function waitForFirstAnswer(visible: boolean) {
 
 const stopButton = button("stop")
 let working = false
-function workingState(active: boolean) {
+function workingState(active: boolean, progressText?: string | null) {
   working = active
   const session = sessions.get(current)
   if (session) session.busy = active
   waitForFirstAnswer(active && !pages.length && !session?.question)
-  active ||= upload.sending
+  showProgress(active && !session?.question ? progressText : null, !pages.length)
+  workingControls()
+}
+function workingControls() {
+  const active = working || upload.sending
   stopButton.hidden = !active
   button("switcher").setAttribute("aria-busy", String(active))
   el("sessions").querySelector('[aria-current="true"]')?.setAttribute("aria-busy", String(active))
@@ -1036,7 +1041,7 @@ async function resume(id: string) {
     showUploads(history)
     if (pages.length) await show(pages.length - 1)
     status(ready ? "" : "Tap to enable the microphone")
-    workingState(history.busy)
+    workingState(history.busy, history.progressText)
     asked.render(history.question, pages.length > 0)
     if (history.refresh) schedule()
     return true
@@ -1142,7 +1147,7 @@ async function updates() {
     }
     if (update.busy || update.pages.length || update.errors.length || Date.now() - sentAt > 5000) pendingSend = false
     if (!delayed) upload.render(update.upload)
-    workingState(update.busy || pendingSend)
+    workingState(update.busy || pendingSend, update.progressText)
     asked.render(update.question, pages.length > 0)
     status(update.errors.join(" · ") || blocked?.reason || (working || ready ? "" : "Tap to enable the microphone"))
     if (staleModel || update.refresh) schedule()

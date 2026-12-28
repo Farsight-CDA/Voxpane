@@ -1,0 +1,25 @@
+:is(#waitingProgress, #followupProgress) {
+  font: 14px/20px system-ui, sans-serif;
+  color: var(--ink, #eef1f7);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+  pointer-events: auto;
+}
+:is(#waitingProgress, #followupProgress):empty { display: none }
+#waitingProgress {
+  max-width: min(52ch, 100vw - 48px);
+  max-height: 80px;
+  text-align: center;
+}
+#followupProgress {
+  flex: none;
+  margin: auto 16px 0;
+  padding: 8px 0;
+  max-height: 76px;
+  border-top: 1px solid var(--line, #353c4b);
+  color: var(--secondary, #bec4d7);
+}
+#followupProgress:not(:empty) ~ footer { margin-top: 0 }
+#conversation #followupProgress { margin-bottom: env(safe-area-inset-bottom) }
+#conversation[inert] #followupProgress { visibility: hidden }

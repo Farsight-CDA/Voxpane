@@ -174,16 +174,18 @@ test("voice updates pair completed pages with job activity across idle boundarie
 
   const checkpoint = messages.at(-1).id
   time = { busy: 5, idle: 4 }
+  forms = []
   add("user", { metadata: { voxpane: true } })
   answer("tool commentary")
   messages.at(-1).finish = "tool-calls"
   messages.at(-1).time.completed = messages.length * 1000
+  expect(await update(checkpoint)).toMatchObject({ progressText: "tool commentary", after: checkpoint, answers: [] })
   answer("before background")
   messages.at(-1).finish = "stop"
-  expect((await update(checkpoint)).answers).toEqual([])
+  expect(await update(checkpoint)).toMatchObject({ progressText: "tool commentary", answers: [] })
   stop()
   const live = await update(checkpoint)
-  expect(live).toMatchObject({ busy: true, after: messages.at(-1).id, lastAnswerId: messages.at(-1).id,
+  expect(live).toMatchObject({ busy: true, progressText: null, after: messages.at(-1).id, lastAnswerId: messages.at(-1).id,
     answers: [{ text: "before background", seconds: 3 }] })
   add("synthetic")
   answer("before queued prompt")
@@ -199,6 +201,49 @@ test("voice updates pair completed pages with job activity across idle boundarie
   idle()
   expect((await update(next.after)).answers).toEqual([])
   expect((await update(checkpoint)).answers).toEqual([...live.answers, ...next.answers])
+})
+
+test("only public commentary from the active voice turn appears as progress", async () => {
+  const id = "ses_progress"
+  const time = { busy: 10, idle: 5 }
+  const forms = []
+  const messages = []
+  const client = {
+    session: { get: async () => ({ ...voiceInfo(id), time }), inbox: { list: async () => [] },
+      form: { list: async () => forms } },
+    message: { list: async () => ({ data: messages.toReversed(), cursor: {} }) },
+    experimental: { job: { list: async () => [{ kind: "subagent", sessionID: id }] } },
+  }
+  const add = (type, fields) => messages.push({ type, id: `msg_${messages.length}`, time: { created: 1 }, ...fields })
+  const text = (text, phase) => ({ type: "text", text, native: { phase } })
+  const tool = { type: "tool", state: { output: "tool result" } }
+  const progress = async () => (await readUpdate(client, id, "", context.signal)).progressText
+  add("user", { metadata: { voxpane: true } })
+  add("assistant", { content: [text("still writing")] })
+  expect(await progress()).toBeNull()
+  add("assistant", { content: [text("Checking files", "commentary")] })
+  expect(await progress()).toBe("Checking files")
+  add("assistant", { content: [text("Earlier"), text(" Testing… "), tool] })
+  add("assistant", { content: [{ type: "reasoning", text: "private" }, tool] })
+  add("assistant", { content: [text("final", "final_answer"), tool] })
+  add("assistant", { content: [text("<view title=\"Example\">"), tool] })
+  expect(await progress()).toBe("Testing…")
+  forms.push({ metadata: { kind: "question" }, id: "frm_q", fields: [] })
+  expect(await progress()).toBeNull()
+  forms.pop()
+  time.idle = 11
+  expect(await progress()).toBeNull()
+  time.busy = 12
+  add("idle", { outcome: "interrupted" })
+  add("synthetic")
+  expect(await progress()).toBeNull()
+  add("assistant", { content: [text("Following up"), tool] })
+  expect(await progress()).toBe("Following up")
+  add("user", { metadata: { voxpane: true } })
+  expect(await progress()).toBeNull()
+  add("user")
+  add("assistant", { content: [text("Other conversation"), tool] })
+  expect(await progress()).toBeNull()
 })
 
 test("only complete inline views supply a title", async () => {

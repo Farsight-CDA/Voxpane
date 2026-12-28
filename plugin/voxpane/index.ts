@@ -22,6 +22,7 @@ const status = { id: text, title: string, model: string, lastAnswerId: string,
   question: { anyOf: [question, { type: "null" }] } }
 const update = object({
   ...status, after: string,
+  progressText: { anyOf: [text, { type: "null" }] },
   answers: { type: "array", items: object({ id: text, text: string, model: string, seconds: { type: "number" },
     manifest: { anyOf: [manifest, { type: "null" }] } }) },
 })

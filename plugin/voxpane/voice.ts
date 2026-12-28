@@ -431,10 +431,11 @@ export async function readUpdate(client: OpenCodeClient, sessionID: string, afte
     const inbox = await client.session.inbox.list({ sessionID }, { signal })
     const current = await client.session.get({ sessionID }, { signal })
     if (info.time.idle === current.time.idle && info.time.busy === current.time.busy) {
-      const busy = (current.time.busy ?? 0) > (current.time.idle ?? 0) || owners.length > 0
-        || inbox.some(item => item.type === "user")
+      const running = (current.time.busy ?? 0) > (current.time.idle ?? 0)
+      const busy = running || owners.length > 0 || inbox.some(item => item.type === "user")
       const model = current.model ? modelChoice(current.model) : ""
       const question = busy ? await pendingQuestion(client, sessionID, signal) : null
+      if ("progressText" in result && (!running || question)) result.progressText = null
       return { ...result, title: current.title ?? "", model, busy, owners, question }
     }
     info = current
@@ -450,6 +451,21 @@ async function pendingQuestion(client: OpenCodeClient, sessionID: string, signal
     options: (f.options ?? []).map(o => ({ value: o.value, text: o.description ?? "" })),
   }])
   return { id: form.id, fields }
+}
+
+// A step can spend most of its time waiting for a tool, before finish is set.
+// Never treat an unfinished final response as a progress message.
+function commentary(message: Extract<SessionMessageInfo, { type: "assistant" }>) {
+  if (message.error || (message.finish && message.finish !== "tool-calls")) return
+  const toolStep = message.finish === "tool-calls" || message.content.some(p => p.type === "tool")
+  for (let i = message.content.length - 1; i >= 0; i--) {
+    const part = message.content[i]
+    if (part.type !== "text" || !part.text.trim()) continue
+    const phase = part.native?.phase
+    if (phase === "final_answer" || (!toolStep && phase !== "commentary")) continue
+    const text = part.text.trim()
+    if (!/^<(view|resume)\b/i.test(text)) return text
+  }
 }
 
 async function completed(client: OpenCodeClient, sessionID: string, after: string | undefined, signal: AbortSignal) {
@@ -486,19 +502,25 @@ async function completed(client: OpenCodeClient, sessionID: string, after: strin
 
   const answers = []
   let start: number | undefined
+  let progressText: string | null = null
   for (const m of messages.reverse()) {
     start ??= m.time.created
     if (m.type === "user") {
+      progressText = null
       voice = m.metadata?.voxpane === true
       start = m.time.created
     } else if (stopped(m)) {
+      progressText = null
       after = m.id
       const seconds = Math.max(0, m.time.completed - start) / 1000
       start = undefined
       if (!voice) continue
       const text = m.content.filter(p => p.type === "text").map(p => p.text).join("\n").trim()
       if (text) answers.push({ id: m.id, text, seconds, model: modelChoice(m.model) })
+    } else if (m.type === "assistant" && voice) {
+      progressText = commentary(m) ?? progressText
     } else if (m.type === "idle") {
+      progressText = null
       after = m.id
       if (voice && m.outcome === "failed") answers.push({ id: m.id, text: "", model: "", seconds: 0 })
       start = undefined
@@ -522,7 +544,7 @@ async function completed(client: OpenCodeClient, sessionID: string, after: strin
       return { ...answer, manifest }
     })))
   }
-  return { after, answers: published, lastAnswerId }
+  return { after, answers: published, lastAnswerId, progressText }
 }
 
 const modelPattern = /^([^/#\s]+)\/([^#\s]+)(?:#([^#\s]+))?$/

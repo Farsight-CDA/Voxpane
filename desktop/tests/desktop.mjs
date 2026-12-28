@@ -29,6 +29,7 @@ try {
         if (op === "model") window.choice = value
         if (cmd === "snapshot") return {
           windows: true, session: "ses_demo", model: "test/fast", title: "Test", connected: true,
+          progressText: window.progressText,
           models: [{ id: "test/fast", audio: true, variants: [], name: "Fast" }],
           question: window.pendingQuestion, upload: window.pendingUpload, elapsed: window.working || window.pendingQuestion || window.pendingUpload ? 42000 : null, count: window.noPage ? 0 : 1, scroll: { 0: 260 }, index: 0, listeningModel: "", status: "",
           page: window.noPage ? null : { html: window.answer ?? (shown === 0 ? null : "<p>Example</p>"), title: "Current answer", model: "test/fast", seconds: 1 },
@@ -91,10 +92,25 @@ try {
   await page.locator(".progress.sending").waitFor({ state: "hidden" })
   assert.ok(await page.isVisible("#waiting svg"))
   assert.ok(await page.evaluate(() => layout.height >= layout.top + layout.bottom + 190))
-  await page.evaluate(() => { window.noPage = false; return refresh() })
+  const progress = text => page.evaluate(text => { window.progressText = text; return refresh() }, text)
+  await progress("Checking <b>files</b>")
+  assert.equal(await page.textContent("#waitingProgress"), "Checking <b>files</b>")
+  assert.equal(await page.locator("#waitingProgress b").count(), 0)
+  await progress("Running tests")
+  assert.equal(await page.textContent("#waitingProgress"), "Running tests")
+  assert.ok(await page.isHidden("#followupProgress"))
+  await page.evaluate(() => { window.noPage = false; window.progressText = null; return refresh() })
   await page.locator("#waiting").waitFor({ state: "hidden" })
+  assert.equal(await page.textContent("#waitingProgress"), "")
   assert.ok(await page.isVisible("#time"))
+  const revision = await page.evaluate(() => displayed.revision)
+  await progress("Checking results")
+  assert.ok(await page.isVisible("#followupProgress"))
+  assert.equal(await page.evaluate(() => displayed.revision), revision)
+  assert.ok(await page.evaluate(() => layout.bottom === innerHeight - document.querySelector("#followupProgress").offsetTop))
   await page.evaluate(() => { window.working = false; return refresh() })
+  assert.ok(await page.isHidden("#followupProgress"))
+  await progress(null)
   await page.hover("#talk")
   await page.mouse.down()
   await page.evaluate(() => {

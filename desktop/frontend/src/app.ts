@@ -8,6 +8,7 @@ import { icon } from "./statusIcon"
 import { attachments } from "./attachments"
 import { questions, type Draft } from "./question"
 import { uploads, type Upload } from "./upload"
+import { showProgress } from "./progress"
 
 function $(id: "modifierDelay" | "feedbackDelay" | "feedbackRange" | "link" | "launch" | "newName" | "profileName"): HTMLInputElement
 function $(id: "mic" | "alwaysOnTop"): HTMLSelectElement
@@ -584,7 +585,7 @@ async function cover(force = false) {
   requestAnimationFrame(() => requestAnimationFrame(() => { layout()?.catch(error) }))
 }
 function footerHeight() {
-  return document.querySelector("footer")!.offsetHeight || 4
+  return (document.querySelector("footer")!.offsetHeight || 4) + $("followupProgress").offsetHeight
 }
 function insets() {
   return {
@@ -772,6 +773,7 @@ async function refresh(index: number | null = null, opened = false): Promise<voi
   // answer area visible throughout the upload and the subsequent work.
   const waiting = running && !s.count && !s.question && !s.stopping && !upload.failed
   $("waiting").hidden = !waiting
+  showProgress(running && s.connected && !s.stopping && !s.question && !upload.failed ? s.progressText : null, !s.count)
   $("time").hidden = waiting || s.composing
   document.body.classList.toggle("running", running)
   document.querySelector("footer")!.hidden = !conversation && !running && !upload.failed

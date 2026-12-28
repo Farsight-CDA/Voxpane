@@ -43,6 +43,7 @@ fn main() {
         "ui/picker.html",
         "ui/picker.css",
         "ui/question.css",
+        "ui/progress.css",
         "ui/message.svg",
         "ui/microphone.svg",
         "ui/providers",

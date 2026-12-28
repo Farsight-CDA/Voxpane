@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="attachments.css">
   <link rel="stylesheet" href="picker.css">
   <link rel="stylesheet" href="question.css">
+  <link rel="stylesheet" href="progress.css">
   <link rel="stylesheet" href="upload.css">
   <script defer src="dist/android.js"></script>
 </head>
@@ -152,6 +153,7 @@
       <div id="waiting" class="splash" hidden>
         <svg width="62" height="62" aria-hidden="true"><use href="#mark"/></svg>
         <span id="elapsed" role="timer" aria-label="Waiting for the first answer"></span>
+        <div id="waitingProgress" role="status" dir="auto"></div>
       </div>
       <span id="position" aria-live="polite" hidden></span>
       <div id="start" role="radiogroup" aria-label="Model for this conversation" hidden></div>
@@ -166,6 +168,7 @@
       </button>
       </div>
       </div>
+      <div id="followupProgress" role="status" dir="auto"></div>
       <div id="question" hidden></div>
       <div id="opening" aria-hidden="true">
         <div class="splash"><svg width="62" height="62"><use href="#mark"/></svg></div>
