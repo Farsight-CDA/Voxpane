@@ -49,27 +49,22 @@ function answered(value: unknown) {
   return typeof value === "string" && value ? `\nAnswers your question: ${JSON.stringify(value)}` : ""
 }
 
-export interface VoiceSend { sessionId: string; id?: string; wav?: string; ogg?: string; listener: string; fallbackListener?: string; files: Upload[]; questions?: boolean; question?: string }
+export interface VoiceSend { sessionId: string; id: string; ogg: string; listener: string; fallbackListener?: string; files: Upload[]; question?: string }
 
 function isRecording(name: string | undefined) {
   return name === "question.ogg" || name === "question.wav"
 }
 
 export async function sendVoice(ctx: Plugin.Context, signal: AbortSignal, input: VoiceSend) {
-  const { sessionId, wav, ogg, files, listener, questions, question } = input
-  if ((ogg === undefined) === (wav === undefined)) throw Error("Expected exactly one Ogg or WAV recording.")
-  const format = ogg === undefined ? "wav" : "ogg"
+  const { sessionId, id: messageId, ogg, files, listener, question } = input
   const session = await ctx.session.get({ sessionID: sessionId }, { signal })
   const workspace = session.location.directory
   if (!isVoice(session) || !isScratch(workspace)) throw Error("Expected a Voxpane conversation.")
-  // Older clients don't send a preference for native recordings. In that case
-  // only reuse the model the recording was originally addressed to.
+  // The saved listening model may be unavailable when a native recording is sent.
   const fallback = input.fallbackListener ?? (session.model && modelChoice(session.model))
   // The prompt hook checks the listener. Validate early before writing any files.
   if (files.length && listener) selection((await listModels(ctx, signal, session.location)).models, listener)
-  // OpenCode returns the first message when a client repeats its ID, so a
-  // recording is safe to send again after a lost response.
-  const messageId = input.id ?? `msg_${crypto.randomUUID()}`
+  // Reuse the client's ID for both attachments and prompt across retries.
   return receive({ sessionId, messageId }, workspace, files, async attachments => {
     const paths = attachments.map(file => file.path)
     const regions = paths.filter((_, i) => files[i]?.region === true)
@@ -79,10 +74,9 @@ export async function sendVoice(ctx: Plugin.Context, signal: AbortSignal, input:
         ...(paths.length && { voxpanePaths: paths }),
         ...(regions.length && { voxpaneRegions: regions }),
         ...(listener ? { voxpaneListener: listener } : fallback && { voxpaneFallbackListener: fallback }),
-        ...(questions && { voxpaneQuestions: true }),
         ...(question && { voxpaneQuestion: question }),
       },
-      files: [{ name: `question.${format}`, uri: `data:audio/${format};base64,${ogg ?? wav}` }],
+      files: [{ name: "question.ogg", uri: `data:audio/ogg;base64,${ogg}` }],
     }, { signal })
     return { messageId: queued.id, attachments }
   })
@@ -299,7 +293,7 @@ export async function registerVoice(ctx: Plugin.Context) {
 
   // Check the delivered turn, not a queued prompt or the session's origin.
   await ctx.permission.hook("evaluate", async event => {
-    if (event.effect !== "ask" && event.action !== "question") return
+    if (event.effect !== "ask" || event.action === "question") return
     if (!await voice(event.sessionID)) return
     const messages = await ctx.session.context({ sessionID: event.sessionID })
     let current = messages.findLast(message => message.type === "user" || message.type === "idle")
@@ -312,12 +306,8 @@ export async function registerVoice(ctx: Plugin.Context) {
       }
     }
     if (current?.type !== "user" || current.metadata?.voxpane !== true) return
-    // Older clients never show the question, so the turn would wait forever.
-    if (event.action === "question" && current.metadata.voxpaneQuestions === true) return
     event.effect = "deny"
-    event.message = event.action === "question"
-      ? "Ask for clarification in the popup answer."
-      : "Approval is unavailable during voice requests."
+    event.message = "Approval is unavailable during voice requests."
   })
 }
 

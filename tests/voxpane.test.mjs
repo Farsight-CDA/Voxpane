@@ -434,26 +434,23 @@ test("voice_send delivers audio alone without staging attachments or archiving t
   const rpc = await location({}, { get, prompt: async ({ sessionID, id, files, text, metadata, delivery }) => {
     expect(sessionID).toBe(sessionId)
     expect(delivery).toBe("steer")
-    expect(files).toEqual(id === "msg_ogg" ? [{ name: "question.ogg", uri: "data:audio/ogg;base64,T2dnUw==" }]
-      : [{ name: "question.wav", uri: "data:audio/wav;base64,YQ==" }])
+    expect(files).toEqual([{ name: "question.ogg", uri: "data:audio/ogg;base64,T2dnUw==" }])
     event = { sessionID, messageID: id, prompt: { files, text }, metadata }
     await session.hooks.prompt(event)
     return { id }
   } }, {}, "/root", "default")
   try {
-    const schema = rpc.methods.voice_send.input.properties.files
-    expect(schema.minItems ?? 0).toBe(0)
-    expect(schema.maxItems).toBe(16)
-    const input = { sessionId, id: "msg_audio", listener: "", wav: "YQ==", files: [], questions: true }
+    const schema = rpc.methods.voice_send.input
+    expect(schema.required).toContain("id")
+    expect(schema.required).toContain("ogg")
+    expect(schema.properties.wav).toBeUndefined()
+    expect(schema.properties.questions).toEqual({ type: "boolean" })
+    expect(schema.properties.files.minItems ?? 0).toBe(0)
+    expect(schema.properties.files.maxItems).toBe(16)
+    const input = { sessionId, id: "msg_audio", listener: "", ogg: "T2dnUw==", files: [], questions: true }
     expect(await rpc.handlers.voice_send(input, context)).toEqual({ messageId: input.id, attachments: [] })
     expect(event.prompt.text).toBe("[Voxpane]")
-    expect(event.metadata).toMatchObject({ voxpane: true, voxpaneQuestions: true })
-    expect(event.metadata.voxpanePaths).toBeUndefined()
-    const ogg = { sessionId, id: "msg_ogg", listener: "", ogg: "T2dnUw==", files: [] }
-    expect(await rpc.handlers.voice_send(ogg, context)).toEqual({ messageId: ogg.id, attachments: [] })
-    expect(event.metadata.voxpane).toBe(true)
-    await expect(rpc.handlers.voice_send({ ...ogg, wav: input.wav }, context)).rejects.toThrow("exactly one")
-    await expect(rpc.handlers.voice_send({ ...ogg, ogg: undefined }, context)).rejects.toThrow("exactly one")
+    expect(event.metadata).toEqual({ voxpane: true })
     const reply = { ...input, id: "msg_reply", listener: "test/fast#low", question: "Continue?" }
     expect(await rpc.handlers.voice_send(reply, context)).toEqual({ messageId: reply.id, attachments: [] })
     expect(event.metadata.voxpaneListener).toBe(reply.listener)
@@ -478,7 +475,7 @@ test("region labels follow the final attachment paths in native and listening pr
   try {
     const file = { name: "region-1.png", data: "YQ==" }
     const region = { ...file, region: true }
-    await handlers.voice_send({ sessionId, listener: "", wav: "YQ==", files: [file, region, region] }, context)
+    await handlers.voice_send({ sessionId, id: "msg_regions", listener: "", ogg: "T2dnUw==", files: [file, region, region] }, context)
     const paths = "\nAttachments:\n- attachments/region-1.png" +
       "\n- attachments/region-1-2.png (User-selected region of your response)" +
       "\n- attachments/region-1-3.png (User-selected region of your response)"
@@ -502,7 +499,7 @@ test("input originals precede delivery, survive edits and never replace the work
   const { handlers, hooks, dispose } = await location({}, {
     get: async () => ({ ...voiceInfo(sessionId), location: workspace }),
     prompt: async ({ sessionID, id, files, text, metadata }) => {
-      expect(files).toEqual([{ name: "question.wav", uri: "data:audio/wav;base64,YQ==" }])
+      expect(files).toEqual([{ name: "question.ogg", uri: "data:audio/ogg;base64,T2dnUw==" }])
       expect((await readdir(workspace.directory)).sort()).toEqual(["answer", "attachments"])
       if (prompts && prompts--) return { id }
       expect((await readObject({ sessionId, messageId: id, path: "attachments/a_b.txt" })).toString()).toBe("b")
@@ -513,13 +510,13 @@ test("input originals precede delivery, survive edits and never replace the work
   }, { list: async () => ({ data: [audio] }) }, workspace.directory)
   try {
     const { messageId, attachments } = await handlers.voice_send({
-      sessionId, listener: "test/fast", wav: "YQ==",
+      sessionId, id: "msg_upload", listener: "test/fast", ogg: "T2dnUw==",
       files: [{ name: "../a b.txt", data: "Yg==" }, { name: "a_b.txt", data: "Yw==" }],
     }, context)
     const input = { sessionId, messageId }
     const original = await manifest(input)
     // A client that missed the response sends the same message again.
-    const repeated = { sessionId, id: "msg_again", listener: "test/fast", wav: "YQ==", files: [{ name: "a b.txt", data: "Yg==" }] }
+    const repeated = { sessionId, id: "msg_again", listener: "test/fast", ogg: "T2dnUw==", files: [{ name: "a b.txt", data: "Yg==" }] }
     prompts = 2
     const first = await handlers.voice_send(repeated, context)
     expect(first.messageId).toBe("msg_again")
@@ -545,9 +542,9 @@ test("input originals precede delivery, survive edits and never replace the work
     const { files } = await manifest(after)
     expect(files["attachments/a_b-2.txt"].hash).toBe(original.files["attachments/a_b-2.txt"].hash)
     expect((await readObject({ ...input, path: "attachments/a_b.txt" })).toString()).toBe("b")
-    await hooks.prompt({ sessionID: sessionId, messageID: "msg_wav",
+    await hooks.prompt({ sessionID: sessionId, messageID: "msg_ogg",
       prompt: { text: "[Voxpane]", files: prompt.prompt.files } })
-    await expect(manifest({ sessionId, messageId: "msg_wav" })).rejects.toThrow()
+    await expect(manifest({ sessionId, messageId: "msg_ogg" })).rejects.toThrow()
   } finally { dispose() }
 })
 
@@ -561,7 +558,7 @@ test("inputs and answers serialize by session only, including after a rejected w
     get: async () => ({ ...voiceInfo(sessionId), location: workspace }),
     prompt: async () => { entered.resolve(); await release.promise; throw Error("Rejected") },
   })
-  const sending = handlers.voice_send({ sessionId, listener: "", wav: "YQ==", files: [{ name: "f", data: "" }] }, context)
+  const sending = handlers.voice_send({ sessionId, id: "msg_lock", listener: "", ogg: "T2dnUw==", files: [{ name: "f", data: "" }] }, context)
   try {
     await entered.promise
     const after = { sessionId, messageId: "msg_next" }
@@ -586,7 +583,7 @@ test("the 64 MiB attachment limit is cumulative and excludes the recording", asy
   })
   const data = Buffer.alloc(16 * 1024 * 1024).toString("base64")
   const files = Array.from({ length: 4 }, (_, i) => ({ name: `${i}.bin`, data }))
-  const send = files => handlers.voice_send({ sessionId, listener: "", wav: "YQ==", files }, context)
+  const send = files => handlers.voice_send({ sessionId, id: "msg_limit", listener: "", ogg: "T2dnUw==", files }, context)
   try {
     await expect(send([...files, { name: "extra", data: "Yg==" }])).rejects.toThrow("Upload too large")
     expect(await readdir(workspace.directory)).toEqual([])
@@ -602,7 +599,7 @@ test("uploads refuse linked folders and malformed data before delivery", async (
   const { handlers, dispose } = await location({}, {
     get: async () => ({ ...voiceInfo(sessionId), location: workspace }), prompt,
   })
-  const send = data => handlers.voice_send({ sessionId, listener: "", wav: "YQ==", files: [{ name: "f", data }] }, context)
+  const send = data => handlers.voice_send({ sessionId, id: "msg_invalid", listener: "", ogg: "T2dnUw==", files: [{ name: "f", data }] }, context)
   try {
     await expect(send("bad")).rejects.toThrow("Invalid upload")
     const other = await scratch()
@@ -720,7 +717,6 @@ test("compacted inline answers follow delivered voice prompts across background 
 async function location(options = {}, session = {}, model = {}, directory = "/workspace", projectID = "scratch-test") {
   let handlers
   let methods
-  const emit = mock(async () => {})
   const tools = {}
   const hooks = {}
   const dispose = await plugin.setup({
@@ -728,9 +724,9 @@ async function location(options = {}, session = {}, model = {}, directory = "/wo
     session: { get: async ({ sessionID }) => voiceInfo(sessionID), instructions: { entry: { put: mock(async () => {}) } }, ...session, hook: (name, callback) => { hooks[name] = callback } },
     permission: { hook: (name, callback) => { hooks[name] = callback } },
     tool: { transform: callback => callback({ add: tool => { tools[tool.name] = tool } }) },
-    rpc: { register: (rpc, callbacks) => { methods = rpc.methods; handlers = callbacks; return { events: { emit } } } },
+    rpc: { register: (rpc, callbacks) => { methods = rpc.methods; handlers = callbacks } },
   })
-  return { handlers, methods, emit, tools, hooks, dispose: () => dispose?.() }
+  return { handlers, methods, tools, hooks, dispose: () => dispose?.() }
 }
 
 const capabilities = { input: ["audio"], output: ["text"], tools: true }
@@ -804,7 +800,7 @@ test("only original Voxpane scratch sessions can use voice tools and publish fil
   }
 })
 
-test("voice turns deny approvals and interactive questions without changing manual turns or forks", async () => {
+test("voice turns deny approval prompts and preserve question permissions, manual turns and forks", async () => {
   const get = async ({ sessionID }) => ({ ...voiceInfo("original"), id: sessionID })
   const messages = []
   const context = mock(async () => messages)
@@ -824,10 +820,9 @@ test("voice turns deny approvals and interactive questions without changing manu
     expect(context).not.toHaveBeenCalled()
     expect(await check("ask")).toBe("deny")
     expect(await check("ask", "read")).toBe("deny")
-    expect(await check("allow", "question")).toBe("deny")
-    messages[0].metadata.voxpaneQuestions = true
     expect(await check("allow", "question")).toBe("allow")
-    expect(await check("ask")).toBe("deny")
+    expect(await check("ask", "question")).toBe("ask")
+    expect(await check("deny", "question")).toBe("deny")
     const spoken = { sessionID: "original", prompt: { ...prompt, text: "[Voxpane]" }, metadata: { voxpaneQuestion: 'Push "now"?' } }
     await hooks.prompt(spoken)
     expect(spoken.metadata.voxpane).toBe(true)
@@ -938,10 +933,10 @@ test("list_models names the native audio model used last", async () => {
   }
 })
 
-test.each(["wav", "ogg"])("a live model switch adapts the same %s recording without replaying the prompt or the tools", async format => {
+test("a live model switch adapts the same Ogg recording without replaying the prompt or the tools", async () => {
   const sessionId = "ses_live"
-  const data = format === "ogg" ? "T2dnUw==" : "YQ=="
-  const media = { type: "media", media: `data:audio/${format};base64,${data}`, filename: `question.${format}` }
+  const data = "T2dnUw=="
+  const media = { type: "media", media: `data:audio/ogg;base64,${data}`, filename: "question.ogg" }
   const workspace = await scratch()
   const transcription = mock(async () => ({ text: "Continue." }))
   service.experimental = { generate: { transcription } }
@@ -953,7 +948,7 @@ test.each(["wav", "ogg"])("a live model switch adapts the same %s recording with
     get: async () => ({ ...voiceInfo(sessionId), location: workspace, model: audio }),
     prompt: async ({ sessionID, id, text, metadata, files }) => {
       expect(files).toEqual([{ name: media.filename, uri: media.media }])
-      const prompt = { text, files: [{ name: media.filename, mime: `audio/${format}`, data }] }
+      const prompt = { text, files: [{ name: media.filename, mime: "audio/ogg", data }] }
       const event = { sessionID, messageID: id, metadata, prompt }
       await hooks.prompt(event)
       history.unshift({ type: "user", id, metadata: event.metadata, ...prompt })
@@ -968,7 +963,7 @@ test.each(["wav", "ogg"])("a live model switch adapts the same %s recording with
     return event
   }
   try {
-    const input = { sessionId, [format]: data, files: [], listener: "", fallbackListener: "test/fast#low", question: "Proceed?" }
+    const input = { sessionId, id: "msg_native", ogg: data, files: [], listener: "", fallbackListener: "test/fast#low", question: "Proceed?" }
     await handlers.voice_send(input, context)
     const { id, metadata, text } = history[0]
     const messages = [{ role: "user", id, metadata, content: [{ type: "text", text }, media] }, tool]
@@ -979,7 +974,7 @@ test.each(["wav", "ogg"])("a live model switch adapts the same %s recording with
     expect(get).not.toHaveBeenCalled()
     expect(transcription).toHaveBeenCalledWith({
       model: { providerID: "test", id: "fast", variant: "low" },
-      audio: { name: media.filename, mime: `audio/${format}`, data }, prompt: undefined,
+      audio: { name: media.filename, mime: "audio/ogg", data }, prompt: undefined,
     }, context)
     const checkpoint = [{ role: "user", content: [{ type: "text", text: "Summary" }] }, tool]
     expect((await request(textModel, checkpoint)).messages[0].content.at(-1)).toEqual(switched.messages[0].content[0])
@@ -990,7 +985,7 @@ test.each(["wav", "ogg"])("a live model switch adapts the same %s recording with
     expect(history).toHaveLength(1)
 
     // A turn admitted for a text model can recover the audio after eviction.
-    await handlers.voice_send({ ...input, listener: "test/fast" }, context)
+    await handlers.voice_send({ ...input, id: "msg_text", listener: "test/fast" }, context)
     const second = history[0]
     const native = await request(audio, [{ role: "user", id: second.id, metadata: second.metadata,
       content: [{ type: "text", text: second.text }] }, tool])
@@ -1199,14 +1194,4 @@ test("listen transcribes the requested recording and caches only successful resu
     listMessages.mockReset()
     dispose()
   }
-})
-
-test("legacy desktops still receive their heartbeat without enabling push cards", async () => {
-  const { handlers, methods, emit } = await location()
-  for (let i = 0; i < 2; i++) {
-    expect(await handlers.presence({ client: crypto.randomUUID(), capabilities: ["show_card"] })).toEqual({ ok: true })
-  }
-  expect(emit.mock.calls).toEqual([["pulse", {}], ["pulse", {}]])
-  expect(methods.show_card).toBeUndefined()
-  expect(methods.acknowledge).toBeUndefined()
 })

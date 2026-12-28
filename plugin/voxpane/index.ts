@@ -30,11 +30,13 @@ const rpc = Rpc.define({
   id: "voxpane",
   methods: {
     voice_send: {
-      input: { ...object({ sessionId: text, id: text, wav: text, ogg: text, listener: string, fallbackListener: text, questions: { type: "boolean" }, question: string,
+      input: { ...object({ sessionId: text, id: text, ogg: text, listener: string, fallbackListener: text,
+        // Desktop and Android still send questions: true alongside the optional reply.
+        questions: { type: "boolean" }, question: string,
         files: { type: "array", maxItems: 16, items: {
           ...object({ name: text, data: string, region: { type: "boolean" } }), required: ["name", "data"],
         } } }),
-        required: ["sessionId", "listener", "files"] },
+        required: ["sessionId", "id", "ogg", "listener", "files"] },
       output: object({ messageId: text, attachments: { type: "array", items: file } }),
     },
     voice_update: {
@@ -61,22 +63,15 @@ const rpc = Rpc.define({
       input: object({ location: object({ directory: text }), model: { ...text, maxLength: 512 } }),
       output: object({ sessionId: text }),
     },
-    // Older desktop releases wait for this heartbeat before enabling voice input.
-    presence: {
-      input: object({ client: { type: "string", format: "uuid" }, capabilities: { type: "array", items: text } }),
-      output: object({ ok: { type: "boolean" } }),
-    },
   },
-  events: {
-    pulse: { schema: object({}) },
-  },
+  events: {},
 })
 
 export default Plugin.define({
   id: "voxpane",
   async setup(ctx) {
     await registerVoice(ctx)
-    const registration = await ctx.rpc.register(rpc, {
+    await ctx.rpc.register(rpc, {
       async voice_send(input, { signal }) {
         return sendVoice(ctx, signal, input as VoiceSend)
       },
@@ -95,10 +90,6 @@ export default Plugin.define({
       async create_session(input, { signal }) {
         const { location, model } = input as { location: { directory: string }, model: string }
         return createSession(ctx, signal, location, model)
-      },
-      async presence() {
-        await registration.events.emit("pulse", {})
-        return { ok: true }
       },
     })
   },
