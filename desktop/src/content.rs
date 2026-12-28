@@ -23,6 +23,13 @@ pub struct Content {
     modal: bool,
 }
 
+impl Content {
+    #[cfg(windows)]
+    pub fn covered(&self) -> bool {
+        self.modal
+    }
+}
+
 struct Document {
     id: String,
     index: usize,
@@ -97,19 +104,22 @@ pub fn resize(window: &Window) -> Result<()> {
 
 pub fn insets(window: &Window, value: &Value) -> Result<()> {
     let modal = value["modal"] == true;
-    let was_modal = {
+    let (was_modal, hidden) = {
         let mut s = state(window.app_handle());
-        let content = &mut s.cards.get_mut(window.label()).context("Closed")?.content;
+        let card = s.cards.get_mut(window.label()).context("Closed")?;
+        // WebView2 would render an answer that arrives in a hidden window.
+        let hidden = cfg!(windows) && card.hidden;
+        let content = &mut card.content;
         content.top = value["top"].as_f64().context("Missing header")?;
         content.bottom = value["bottom"].as_f64().context("Missing footer")?;
-        std::mem::replace(&mut content.modal, modal)
+        (std::mem::replace(&mut content.modal, modal), hidden)
     };
-    if modal || was_modal {
+    if modal || was_modal || hidden {
         if let Some(view) = window.get_webview(&format!("answer-{}", window.label())) {
-            if modal {
+            if modal || hidden {
                 view.hide()?;
                 // A hidden view would keep the keyboard, including Escape.
-                if !was_modal && window.is_focused()? {
+                if modal && !was_modal && window.is_focused()? {
                     if let Some(shell) = window.get_webview(window.label()) {
                         shell.set_focus()?;
                     }

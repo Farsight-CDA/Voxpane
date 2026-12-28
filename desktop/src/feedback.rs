@@ -1,3 +1,4 @@
+use crate::windows;
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 pub fn sound(start: bool) {
@@ -33,6 +34,10 @@ pub fn sound(start: bool) {
     });
 }
 
+fn hide(w: &WebviewWindow) {
+    let _ = windows::hide(&w.as_ref().window());
+}
+
 pub struct Indicator(Option<WebviewWindow>);
 impl Indicator {
     // Construct the webview before a mouse press. Creating it during a hold
@@ -56,7 +61,10 @@ impl Indicator {
         {
             builder = builder.transparent(true);
         }
-        builder.build()
+        let window = builder.build()?;
+        // Keep the waves still until the first recording.
+        hide(&window);
+        Ok(window)
     }
 
     pub fn new(app: &AppHandle, label: &str, cancel: bool) -> Self {
@@ -75,7 +83,7 @@ impl Indicator {
                 let y = area.position.y + (12. * m.scale_factor()) as i32;
                 let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
             }
-            let _ = w.show();
+            let _ = windows::show(&w.as_ref().window());
             // GTK needs a mapped native window before setting its input region.
             let _ = w.set_ignore_cursor_events(true);
         }
@@ -90,7 +98,7 @@ impl Indicator {
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(1500));
             if !crate::state(w.app_handle()).recording {
-                let _ = w.hide();
+                hide(&w);
             }
         });
     }
@@ -98,7 +106,7 @@ impl Indicator {
 impl Drop for Indicator {
     fn drop(&mut self) {
         if let Some(w) = self.0.take() {
-            let _ = w.hide();
+            hide(&w);
         }
     }
 }

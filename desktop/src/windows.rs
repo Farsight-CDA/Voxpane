@@ -21,6 +21,38 @@ pub fn all(app: &AppHandle) -> std::collections::HashMap<String, Popup> {
     app.windows()
 }
 
+// Hiding a window doesn't tell WebView2 to stop rendering. Animations would go on
+// at the full frame rate.
+pub fn hide(w: &Popup) -> tauri::Result<()> {
+    w.hide()?;
+    #[cfg(windows)]
+    for view in w.webviews() {
+        view.hide()?;
+    }
+    Ok(())
+}
+
+pub fn show(w: &Popup) -> tauri::Result<()> {
+    #[cfg(windows)]
+    {
+        let app = w.app_handle();
+        if let Some(shell) = app.get_webview(w.label()) {
+            shell.show()?;
+        }
+        if let Some(answer) = app.get_webview(&format!("answer-{}", w.label())) {
+            // A dialog in the shell needs the answer to stay hidden.
+            let covered = state(app)
+                .cards
+                .get(w.label())
+                .is_some_and(|c| c.content.covered());
+            if !covered {
+                answer.show()?;
+            }
+        }
+    }
+    w.show()
+}
+
 pub fn forget_card(app: &AppHandle, label: &str) {
     let mut s = state(app);
     if let Some(id) = s.cards.get(label).and_then(|c| c.session.clone()) {
@@ -59,7 +91,7 @@ fn hide_running(app: &AppHandle, label: &str) -> bool {
     forget_card(app, label);
     let _ = picker::close(app, label);
     if let Some(w) = get(app, label) {
-        let _ = w.hide();
+        let _ = hide(&w);
     }
     true
 }
@@ -73,7 +105,7 @@ pub fn reveal(app: &AppHandle, label: &str) {
         }
     }
     if let Some(w) = get(app, label) {
-        let _ = w.show();
+        let _ = show(&w);
     }
 }
 
@@ -606,7 +638,7 @@ async fn load_session(app: &AppHandle, id: &str, startup: bool) -> Result<()> {
             c.hidden = false
         }
         state(app).connection.sessions.set_open(id, true);
-        w.show()?;
+        show(&w)?;
         w.unminimize()?;
         w.set_focus()?;
         return Ok(());

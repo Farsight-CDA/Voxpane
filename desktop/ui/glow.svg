@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="164" height="164" viewBox="-54 -54 164 164">
+  <filter id="blur" filterUnits="userSpaceOnUse" x="-54" y="-54" width="164" height="164" color-interpolation-filters="sRGB">
+    <feGaussianBlur stdDeviation="18"/>
+  </filter>
+  <g filter="url(#blur)" opacity=".4"><path fill="#b987ff" transform="scale(.56)" d="M12 21H34L49 54.5 64 21H88L61 78H38Z"/></g>
+</svg>

@@ -195,17 +195,25 @@ body:not(.running) #time {
   pointer-events: none;
 }
 #waiting[hidden] { opacity: 0 }
+.mark { position: relative; height: 56px }
+.mark img { position: absolute; inset: -54px; opacity: 0 }
+.mark svg { position: relative; display: block }
+/* Animate only transforms and opacity, so that the page isn't painted again for every frame. */
 @media (prefers-reduced-motion: no-preference) {
   #waiting { transition: opacity .18s, display .18s allow-discrete }
-  #waiting svg { animation: breathe 3s ease-in-out infinite }
+  .mark { animation: breathe 3s ease-in-out infinite }
+  .mark img { animation: glow 3s ease-in-out infinite }
 }
 @keyframes breathe {
   0%, 100% { transform: scale(.94); opacity: .8 }
-  50% { transform: scale(1.09); filter: drop-shadow(0 0 18px #b987ff66) }
+  50% { transform: scale(1.09) }
+}
+@keyframes glow {
+  50% { opacity: 1 }
 }
 @keyframes progress {
   to {
-    left: 75%;
+    transform: translateX(300%);
   }
 }
 #uploadNote {

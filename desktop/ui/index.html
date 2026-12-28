@@ -171,11 +171,14 @@
 </main>
 <div id="compose" role="radiogroup" aria-label="Model for this conversation" hidden></div>
 <div id="waiting" hidden>
-  <svg width="56" height="56" viewBox="0 0 100 100" aria-hidden="true">
-    <path fill="#b987ff" d="M12 21H34L59 78H38Z"/>
-    <path fill="#ff805c" d="M38 78L64 21H88L61 78Z"/>
-    <path fill="#ffd597" d="M64 21L88 21L76 46H53Z"/>
-  </svg>
+  <div class="mark" aria-hidden="true">
+    <img src="glow.svg" alt="" />
+    <svg width="56" height="56" viewBox="0 0 100 100">
+      <path fill="#b987ff" d="M12 21H34L59 78H38Z"/>
+      <path fill="#ff805c" d="M38 78L64 21H88L61 78Z"/>
+      <path fill="#ffd597" d="M64 21L88 21L76 46H53Z"/>
+    </svg>
+  </div>
   <span id="elapsed" role="timer" aria-label="Waiting for the answer"></span>
   <div id="waitingProgress" role="status" dir="auto"></div>
   <div id="turnError" role="alert" hidden>OpenCode didn’t finish this request.</div>
