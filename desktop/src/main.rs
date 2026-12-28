@@ -697,7 +697,10 @@ impl Trigger {
                     return Ok(Some(end));
                 }
                 match rx.recv_timeout(Duration::from_millis(16)) {
-                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                    // Only the mouse button ends this take, not the global shortcut.
+                    Ok(Input::Release | Input::Tap) | Err(mpsc::RecvTimeoutError::Timeout) => {
+                        continue
+                    }
                     input => return input.map(Some).map_err(|_| mpsc::RecvError),
                 }
             }
@@ -852,7 +855,7 @@ fn record(
                     });
                 }
             }
-            Input::Release | Input::Tap if button => continue,
+            Input::Release | Input::Tap if matches!(trigger, Trigger::Button(_)) => continue,
             Input::Tap => break Ok(Input::Cancel),
             Input::Press(..) | Input::Open(_) => continue,
             event => break Ok(event),
