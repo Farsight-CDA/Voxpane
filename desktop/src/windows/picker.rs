@@ -236,7 +236,7 @@ pub fn action(popup: &Popup, label: &str, op: &str, value: Value) -> Result<()> 
             // model on this card, separately for answering and listening.
             {
                 let mut s = state(app);
-                let listener = s.listening_choice();
+                let listener = s.listener();
                 let card = s.cards.get_mut(label).context("Card closed")?;
                 let previous = if listening { &listener } else { &card.model };
                 let selected = value.as_str().context("Missing model")?;

@@ -1,4 +1,4 @@
-use super::{Client, Model};
+use super::{Catalog, Client};
 use crate::conversation::reconnect_delay;
 use serde::Serialize;
 use std::time::Duration;
@@ -25,21 +25,21 @@ impl Client {
     // The vault has already authenticated the user. Only repeat the read-only
     // RPC, never the unlock, the one-time pairing request or a voice prompt.
     #[cfg(any(target_os = "android", test))]
-    pub async fn startup_models(&self) -> Result<Vec<Model>, ModelFailure> {
+    pub async fn startup_models(&self) -> Result<Catalog, ModelFailure> {
         self.load_models(|_| {}).await
     }
 
     pub async fn load_models(
         &self,
         waiting: impl Fn(Option<Duration>),
-    ) -> Result<Vec<Model>, ModelFailure> {
+    ) -> Result<Catalog, ModelFailure> {
         let start = Instant::now();
         let deadline = start + Duration::from_secs(10);
         let mut attempts = 0;
         loop {
             attempts += 1;
             let (status, detail, retry) = match timeout_at(deadline, self.models()).await {
-                Ok(Ok(models)) => return Ok(models),
+                Ok(Ok(catalog)) => return Ok(catalog),
                 Err(_) => (None, "Request timed out".into(), true),
                 Ok(Err(error)) => match error.downcast_ref::<reqwest::Error>() {
                     Some(e) if e.is_status() => {
@@ -90,7 +90,7 @@ mod tests {
                 let mut lines = reader.by_ref().lines();
                 assert_eq!(
                     lines.next().unwrap()?,
-                    "POST /api/rpc/voxpane/list_models HTTP/1.1"
+                    "POST /api/rpc/voxpane/models HTTP/1.1"
                 );
                 let mut len = 0;
                 for line in lines {
@@ -103,7 +103,7 @@ mod tests {
                     }
                 }
                 reader.read_exact(&mut vec![0; len])?;
-                let body = r#"{"output":{"models":[{"id":"a","name":"A","variants":[]}]}}"#;
+                let body = r#"{"output":{"models":[{"id":"a","name":"A","variants":[],"audio":true}],"recent":[]}}"#;
                 write!(
                     socket,
                     "HTTP/1.1 {code} Test\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
@@ -112,7 +112,7 @@ mod tests {
             }
             Ok(())
         });
-        assert_eq!(api.startup_models().await.unwrap()[0].id, "a");
+        assert_eq!(api.startup_models().await.unwrap().models[0].id, "a");
         for code in [401, 403, 400] {
             let failure = api.startup_models().await.err().unwrap();
             assert_eq!(failure.status, Some(code));

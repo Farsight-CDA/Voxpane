@@ -6,13 +6,14 @@ opening a conversation and when receiving new answers. Status summaries omit
 manifests. The native client keeps each manifest with its answer in memory.
 It resolves relative paths against that manifest to obtain the object directory,
 original SHA-256 and length. A path missing from the manifest is rejected.
-When the manifest itself is unavailable (for example with an older plugin),
-the client uses `artifact_download` to resolve individual paths.
+An answer without files has no manifest. The plugin holds an answer back until
+its files are archived, which OpenCode confirms by adding the next message.
+If the server stops in between, the answer appears after 30 seconds.
 
 On a cache miss the native client streams the object from the same authenticated
 OpenCode server via `GET /api/fs/read/{prefix}/{hash}` with the object
 directory as `location[directory]`. Proxies must allow this route and query.
-The RPC requires `encoding: "zstd"`. The client decompresses the stream,
+Manifests require `encoding: "zstd"`. The client decompresses the stream,
 checks the original length and SHA-256, and caches verified bytes.
 File requests use `Accept-Encoding: identity`. Explicit downloads wait
 until the user chooses a destination. Desktop clients rename
@@ -103,29 +104,15 @@ The server stores files under `voxpane/artifacts-v2/` in
 on Windows and `~/Library/Application Support` on macOS. Use a private
 local filesystem supporting hard links. Back up `objects/` and `snapshots/`
 together. Never edit stored files in place. Only answers with a published
-manifest can serve files. All objects use Zstd level 3. Each version 2 manifest
-entry records the compressed length in `zstdSize`. The archive starts empty.
+manifest can serve files. All objects use Zstd level 3. The archive starts empty.
 Files from earlier archives remain on disk and cannot be opened through old answers.
 
-Each message manifest lists relative paths, SHA-256 hashes, lengths and
-metadata for change detection. `latest.json` is a disposable cache link.
-Windows servers rehash files because open writers can delay timestamp updates.
+Each message manifest lists relative paths, SHA-256 hashes and lengths.
+Every answer hashes the whole workspace again; unchanged files share one object.
+Manifests written up to 0.9.1 contain additional metadata, and their folders a
+`latest.json` link. Both are ignored.
 Keep the workspace stable during publication: file and directory checks
 can detect many concurrent changes but cannot freeze a whole filesystem.
 
-## Maintenance
-
-Stop publication before running either command from the repository root
-as the server user with the same environment:
-
-```sh
-bun plugin/voxpane/collect.ts
-bun plugin/voxpane/collect.ts --delete
-```
-
-The first command reports counts. The second removes unreferenced objects
-and leftover temporary files. Both refuse to run alongside active writers,
-and new publications fail during collection. If a crash leaves `collecting`
-or `writer-*` marker directories, stop all server and collector processes
-before removing those empty directories. Collection preserves all message
-manifests, even after a conversation is deleted in OpenCode.
+There is no cleanup. Message manifests and objects remain after a conversation
+is deleted in OpenCode, and a crash can leave a temporary file behind.

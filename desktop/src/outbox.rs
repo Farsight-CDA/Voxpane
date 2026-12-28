@@ -13,9 +13,8 @@ pub struct Recording {
     // OpenCode accepts each message ID once, so sending again cannot duplicate a prompt.
     pub id: String,
     pub ogg: Vec<u8>,
-    pub listener: Option<String>,
-    // Used only if a later model call cannot accept the original audio.
-    pub fallback_listener: Option<String>,
+    // Transcribes the recording for models without audio input.
+    pub listener: String,
     pub files: Arc<Vec<Upload>>,
     // A model to select before delivery.
     pub model: Option<String>,
@@ -24,12 +23,11 @@ pub struct Recording {
 }
 
 impl Recording {
-    pub fn new(ogg: Vec<u8>, listener: Option<String>, files: Arc<Vec<Upload>>) -> Self {
+    pub fn new(ogg: Vec<u8>, listener: String, files: Arc<Vec<Upload>>) -> Self {
         Self {
             id: format!("msg_{}", uuid::Uuid::new_v4()),
             ogg,
             listener,
-            fallback_listener: None,
             files,
             model: None,
             reply: None,
@@ -437,7 +435,6 @@ mod tests {
         let input = &body["input"];
         assert_eq!(input["sessionId"], "ses_a");
         assert_eq!(input["files"], json!([]));
-        assert_eq!(input["questions"], true);
         assert!(input.get("wav").is_none());
         assert!(input["ogg"].as_str().unwrap().starts_with("T2dnUw"));
         input["id"].clone()
@@ -448,14 +445,10 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let server = format!("http://{}", listener.local_addr().unwrap());
         let api = Client::authenticated(server, "test", true).unwrap();
-        let take = Recording::new(
-            b"OggS".to_vec(),
-            Some("test/audio".into()),
-            Default::default(),
-        );
+        let take = Recording::new(b"OggS".to_vec(), "test/audio".into(), Default::default());
         let expected = json!({"input": {
             "sessionId": "ses_a", "id": take.id, "ogg": "T2dnUw==", "files": [],
-            "listener": "test/audio", "questions": true, "question": "Continue?"
+            "listener": "test/audio", "question": "Continue?"
         }});
         let worker = std::thread::spawn(move || {
             for kind in [Some("rpc.unavailable"), None, Some("rpc.invalid_input")] {
@@ -499,7 +492,7 @@ mod tests {
             events: Mutex::new(events),
             progress: Default::default(),
         });
-        let recording = || Recording::new(b"OggS".to_vec(), None, Default::default());
+        let recording = || Recording::new(b"OggS".to_vec(), String::new(), Default::default());
         let next = || seen.recv_timeout(Duration::from_secs(5)).unwrap();
         let prompt = || received.recv_timeout(Duration::from_secs(5)).unwrap();
 
@@ -568,7 +561,7 @@ mod tests {
         takes.hold(
             "frm_a",
             "a",
-            Recording::new(b"OggS".to_vec(), None, Default::default()),
+            Recording::new(b"OggS".to_vec(), String::new(), Default::default()),
         );
         for id in [1, 2] {
             let files = uploads(json!([{"localId":id,"name":"a","data":"YQ=="}])).unwrap();
@@ -593,7 +586,7 @@ mod tests {
     fn retry_only_answers_the_original_question() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let server = format!("http://{}", listener.local_addr().unwrap());
-        let mut item = Recording::new(b"OggS".to_vec(), None, Default::default());
+        let mut item = Recording::new(b"OggS".to_vec(), String::new(), Default::default());
         item.reply = Some(VoiceReply {
             id: "frm_original".into(),
             answer: json!({"q0":"Spoken"}),
@@ -656,7 +649,7 @@ mod tests {
         });
         let recording = |seconds: usize| {
             let take = encode(&vec![500; 16000 * seconds], 16000).unwrap().unwrap();
-            Recording::new(take, None, Default::default())
+            Recording::new(take, String::new(), Default::default())
         };
         let next = || seen.recv_timeout(Duration::from_secs(20)).unwrap();
         let id = || received.recv_timeout(Duration::from_secs(20)).unwrap();

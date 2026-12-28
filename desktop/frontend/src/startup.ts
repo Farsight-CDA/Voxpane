@@ -43,7 +43,7 @@ export function connectionFailed(target: Target | undefined, failure: ModelFailu
   }
   if (target?.server) row("Server", target.server.replace(/^https:\/\//, ""))
   if (models) {
-    row("Request", "list_models")
+    row("Request", "models")
     row("Response", failure.detail)
     row("Attempts", `${failure.attempts} in ${(failure.elapsedMs / 1000).toFixed(1)} s`)
   }

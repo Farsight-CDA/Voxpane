@@ -21,7 +21,6 @@ from PIL import Image
 
 events = queue.Queue()
 calls = []
-artifacts = []
 updates = []
 objects = {}
 model_choices = queue.Queue()
@@ -43,15 +42,27 @@ session = "ses_test"
 model = "test/audio"
 
 
-class API(BaseHTTPRequestHandler):
-    def artifact(self, content):
-        digest = hashlib.sha256(content).hexdigest()
-        objects[digest] = subprocess.check_output(
-            ["node", "-e", "process.stdout.write(require('node:zlib').zstdCompressSync(require('node:fs').readFileSync(0)))"],
-            input=content,
-        )
-        self.reply(output={"size": len(content), "hash": digest, "directory": "/objects", "encoding": "zstd"})
+files = {
+    "index.html": b'<link rel="stylesheet" href="demo.css"><h1>Follow-up</h1>'
+                  b'<a href="sub/detail.html"><div>Artifact loaded</div></a>'
+                  b'<script>document.body.replaceChildren()</script>',
+    "sub/detail.html": b'<link rel="stylesheet" href="../demo.css"><a href="../index.html">'
+                       b'<section class="detail dark:bg-[#ff7134]">Back</section></a>'
+                       b'<a href="../sample.pdf#page=3"><div style="background:#22cc66">PDF</div></a>',
+    "demo.css": b"div { background:#2185ef; height:70px } .detail{height:70px}",
+    "sample.pdf": Path("sample.pdf").read_bytes(),
+}
+manifest = {"directory": "/objects", "encoding": "zstd", "files": []}
+for path, content in files.items():
+    digest = hashlib.sha256(content).hexdigest()
+    objects[digest] = subprocess.check_output(
+        ["node", "-e", "process.stdout.write(require('node:zlib').zstdCompressSync(require('node:fs').readFileSync(0)))"],
+        input=content,
+    )
+    manifest["files"].append({"path": path, "hash": digest, "size": len(content)})
 
+
+class API(BaseHTTPRequestHandler):
     def reply(self, **data):
         body = json.dumps(data).encode()
         self.send_response(200)
@@ -115,15 +126,13 @@ class API(BaseHTTPRequestHandler):
         data = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or "{}")
         op = self.path.split("/")[-1]
         calls.append(op)
-        if op == "list_models":
+        if op == "models":
             self.reply(output={"models": [
-                {"id": model, "name": "Test", "variants": ["high"]},
-                {"id": "test/other", "name": "Very long model display name", "variants": ["extended-reasoning"]},
-                {"id": "voice/demo", "name": "Demo", "variants": []},
-            ], "externalModels": [{"id": "test/text", "name": "Text agent", "variants": []}],
-                "liveModelSwitch": True})
-        elif op == "recent_models":
-            self.reply(output={"models": ["test/audio#high", "test/text", "voice/demo", "test/other"]})
+                {"id": model, "name": "Test", "variants": ["high"], "audio": True},
+                {"id": "test/text", "name": "Text agent", "variants": [], "audio": False},
+                {"id": "test/other", "name": "Very long model display name", "variants": ["extended-reasoning"], "audio": True},
+                {"id": "voice/demo", "name": "Demo", "variants": [], "audio": True},
+            ], "recent": ["test/audio#high", "test/text", "voice/demo", "test/other"]})
         elif op == "model":
             assert self.path == f"/api/session/{session}/model"
             model_choices.put(data["model"])
@@ -136,7 +145,7 @@ class API(BaseHTTPRequestHandler):
         elif op == "voice_send":
             assert self.path == "/api/rpc/voxpane/voice_send"
             data = data["input"]
-            assert data["sessionId"] == session and data["questions"] is True
+            assert data["sessionId"] == session
             if len(turns) == 1 and not data.get("question"):
                 region, = data["files"]
                 assert region["name"] == "region-1.png" and region["region"] is True
@@ -165,13 +174,7 @@ class API(BaseHTTPRequestHandler):
                 spoken.append(part)
                 return self.reply(output=output)
             n = len(turns)
-            if n in (1, 2):
-                assert data["listener"] == "test/audio#high"
-                assert "fallbackListener" not in data
-            else:
-                assert data["listener"] == ""
-                if not n:
-                    assert data["fallbackListener"] == "test/audio"
+            assert data["listener"] == ("test/audio#high" if n else "test/audio"), data["listener"]
             result = ('<view title="Demo" size="large"><h1>Voxpane</h1>'
                       '<div style="background:#17b890;height:70px">Audio received</div></view>'
                       if not n else '<view title="Old">Superseded</view>' if n == 1 else
@@ -212,28 +215,13 @@ class API(BaseHTTPRequestHandler):
                     assert background_reply.wait(10)
                     items.insert(1, "<view title='Demo'><a href='sub/detail.html'><div style='height:80px;background:#1278ab'>Background</div></a>"
                                     "<a download href='missing.json'><div style='height:40px;background:#aa8855'>Download</div></a></view>")
-            answers = [dict(id=f"msg_a{i}", text=text, model=model, seconds=1)
+            answers = [dict(id=f"msg_a{i}", text=text, model=model, seconds=1, manifest=manifest)
                        for i, text in enumerate(items) if i >= int(request.get("after") or 0)]
             self.reply(output={"sessions": [dict(id=request["id"], title="Yesterday" if request["id"] == "ses_previous" else "Demo", model=model,
                 lastAnswerId=f"msg_a{len(items)-1}" if items else "",
                 after=str(len(items)), busy=busy or bool(pending), answers=answers, owners=[],
                 question=dict(id=pending[0]["id"], fields=[dict(key=f["key"], title="Demo", text=f"Continue {f['key']}?", multiple=False,
                     options=[dict(value=v, text="") for v in ("Yes", "No")]) for f in pending[0]["fields"]]) if pending else None)]})
-        elif op == "artifact_download":
-            path = data["input"]["path"]
-            artifacts.append((data["input"]["messageId"], path))
-            if path == "missing.json":
-                return self.send_error(404)
-            if path == "sample.pdf":
-                return self.artifact(Path("sample.pdf").read_bytes())
-            html = (b'<link rel="stylesheet" href="demo.css"><h1>Follow-up</h1>'
-                    b'<a href="sub/detail.html"><div>Artifact loaded</div></a>'
-                    b'<script>document.body.replaceChildren()</script>')
-            detail = (b'<link rel="stylesheet" href="../demo.css"><a href="../index.html">'
-                      b'<section class="detail dark:bg-[#ff7134]">Back</section></a>'
-                      b'<a href="../sample.pdf#page=3"><div style="background:#22cc66">PDF</div></a>')
-            content = {"index.html": html, "sub/detail.html": detail, "demo.css": b"div { background:#2185ef; height:70px } .detail{height:70px}"}[path]
-            self.artifact(content)
         else:
             self.send_error(404)
 
@@ -329,12 +317,13 @@ try:
     assert version() == "1"
     time.sleep(3)
     config = home / ".config/de.farsight-cda.voxpane/settings.json"
-    assert "list_models" in calls and "history" not in calls, calls
+    loads = calls.count("models")
+    assert loads and "history" not in calls, calls
     # Opening and configuring a conversation is local until the first take.
     double_press()
     composer = run("xdotool", "getactivewindow")
     assert run("xdotool", "getwindowname", composer) == "OpenCode"
-    assert calls.count("recent_models") == 1
+    assert calls.count("models") == loads + 1
     assert int(geometry(composer)["HEIGHT"]) > 340
     screenshot("new-conversation")
     double_press()
@@ -604,7 +593,7 @@ try:
     run("xdotool", "mouseup", "1")
     time.sleep(2)
     assert not subprocess.run(indicator, capture_output=True).stdout
-    assert calls.count("voice_send")==2 and "artifact_manifest" not in calls, calls
+    assert calls.count("voice_send")==2, calls
     # A manual override should not survive restoration into a new window.
     toggle_pin(window)
     assert not pinned(window)
@@ -622,7 +611,7 @@ try:
     history_ready.set()
     time.sleep(2)
     assert updates[reads:] == [session], updates
-    assert calls.count("list_models")>=2, calls
+    assert calls.count("models")>loads + 1, calls
     assert calls.count("restore_session")==1,calls
     image = screenshot("followup")
     x,y=color_region(image,(33,133,239))
@@ -640,15 +629,11 @@ try:
     color_region(screenshot("return"), (33,133,239))
     assert calls.count("create_session") == 1 and calls.count("voice_send") == 3, calls
     navigate(window,False)
-    assert not any(msg == "msg_a1" for msg, _ in artifacts), artifacts
     activate(*color_region(screenshot("restored-background"), (170,136,85)))
-    assert ("msg_a1","missing.json") in artifacts, artifacts
     x,y=color_region(screenshot("after-missing-download"), (18,120,171))
     activate(x,y)
     time.sleep(.6)
     color_region(screenshot("inline-detail"), (255,113,52))
-    assert ("msg_a1","sub/detail.html") in artifacts and ("msg_a1","demo.css") in artifacts, artifacts
-    assert "artifact_manifest" not in calls, calls
     navigate(window,False)
     color_region(screenshot("back"), (23,184,144))
     navigate(window,True)

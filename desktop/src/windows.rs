@@ -216,17 +216,16 @@ fn layout(w: &Popup, v: &Value) -> Result<()> {
 async fn download(w: &Popup, value: &Value) -> Result<()> {
     let path = value["path"].as_str().context("Missing path")?.to_owned();
     let index = value["index"].as_u64().context("Missing page")? as usize;
-    let (api, session, snapshot) = {
+    let (api, snapshot) = {
         let s = state(w.app_handle());
         let c = s.cards.get(w.label()).context("Card closed")?;
         let p = c.pages.get(index).context("Unknown answer")?;
         (
             s.client.clone().context("Disconnected")?,
-            c.session.clone().context("Missing session")?,
             p.snapshot.clone(),
         )
     };
-    let download = api.download(&session, &snapshot, &path).await?;
+    let download = api.download(&snapshot, &path)?;
     let name = path.rsplit('/').next().unwrap().to_owned();
     let parent = w.clone();
     let destination = tauri::async_runtime::spawn_blocking(move || {
@@ -660,9 +659,9 @@ pub fn snapshot(
         let card = s.cards.get(owner).ok_or("Card closed")?;
         return Ok(json!({
             "session": card.session.as_deref().unwrap_or(owner),
-            "models": s.models,
+            "models": s.catalog.models,
             "model": card.model,
-            "listeningModel": s.listening_choice(),
+            "listeningModel": s.listener(),
             "levels": card.view.levels,
         }));
     }
@@ -683,9 +682,9 @@ pub fn snapshot(
     if window.label() == "settings" {
         let page = s.settings_page.take();
         return Ok(
-            json!({"settings":s.prefs,"windows":cfg!(windows),"status":s.shortcut_error.as_ref().or(s.notice.as_ref()).map_or("",String::as_str),"models":s.models,"connected":s.client.is_some(),
+            json!({"settings":s.prefs,"windows":cfg!(windows),"status":s.shortcut_error.as_ref().or(s.notice.as_ref()).map_or("",String::as_str),"models":s.catalog.models,"connected":s.client.is_some(),
                 "tray":crate::tray::status(&s),"settingsPage":page,
-                "profiles":s.profiles,"connectionId":s.connection.id,"listeningModel":s.listening_choice(),
+                "profiles":s.profiles,"connectionId":s.connection.id,"listeningModel":s.listener(),
                 "local":s.connection.local,"sessionOnly":s.connection.session_only,
                 "server":s.connection.server,"saved":s.connection.saved,"active":s.connection.active}),
         );
@@ -713,11 +712,11 @@ pub fn snapshot(
     });
     Ok(
         json!({"title":card.title,"status":card.status,"busy":card.busy,"model":card.model,"windows":cfg!(windows),
-        "pinned":card.view.pinned,"listeningModel":s.listening_choice(),
+        "pinned":card.view.pinned,"listeningModel":s.listener(),
         "composing":card.composing(),
         "progressText":card.voice.progress_text,
         "elapsed":card.started.map(|t|t.elapsed().as_millis()),"stopping":card.stopping,
-        "session":card.session,"question":card.voice.question,"upload":card.outbox.status(),"connected":s.client.is_some(),"models":s.models,"count":card.pages.len(),"index":index,"scroll":card.view.scroll,"page":page}),
+        "session":card.session,"question":card.voice.question,"upload":card.outbox.status(),"connected":s.client.is_some(),"models":s.catalog.models,"count":card.pages.len(),"index":index,"scroll":card.view.scroll,"page":page}),
     )
 }
 
@@ -732,7 +731,7 @@ pub async fn asset(
         return Err("Shell only".into());
     }
     let app = window.app_handle();
-    let (api, session, snapshot) = {
+    let (api, snapshot) = {
         let s = state(app);
         let card = s.cards.get(window.label()).ok_or("Unknown window")?;
         let page = card.pages.get(index).ok_or("Unknown answer")?;
@@ -741,11 +740,10 @@ pub async fn asset(
         }
         (
             s.client.clone().ok_or("Disconnected")?,
-            card.session.clone().ok_or("Missing session")?,
             page.snapshot.clone(),
         )
     };
-    api.file(&session, &snapshot, &path)
+    api.file(&snapshot, &path)
         .await
         .map(|data| STANDARD.encode(data))
         .map_err(|e| e.to_string())
@@ -788,7 +786,7 @@ fn save(app: &AppHandle, prefs: Preferences) -> Result<()> {
         ensure!(
             prefs.model.is_empty()
                 || prefs.model == s.prefs.model
-                || s.models.iter().any(|m| m.supports(&prefs.model)),
+                || s.catalog.models.iter().any(|m| m.supports(&prefs.model)),
             "Select an available model"
         );
         s.prefs.clone()
@@ -1018,8 +1016,8 @@ async fn run(window: &Popup, op: &str, value: Value) -> Result<Value> {
             "devices" => return Ok(json!(audio::devices()?)),
             "save" => save(app, serde_json::from_value(value)?)?,
             "refresh" => {
-                let models = connected(app)?.models().await?;
-                state(app).models = models;
+                let catalog = connected(app)?.models().await?;
+                state(app).catalog = catalog;
             }
             _ => bail!("Unknown setting"),
         }
@@ -1029,7 +1027,7 @@ async fn run(window: &Popup, op: &str, value: Value) -> Result<Value> {
         let selection = value.as_str().context("Missing model")?;
         let session = {
             let mut s = state(app);
-            s.listener_for(selection)?;
+            s.check(selection)?;
             let card = s.cards.get_mut(label).context("Card closed")?;
             if card.composing() {
                 card.outbox.set_model(selection);

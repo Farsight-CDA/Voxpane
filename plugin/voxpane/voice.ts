@@ -4,12 +4,13 @@ import { lstat, readdir } from "node:fs/promises"
 import { homedir } from "node:os"
 import { basename, join } from "node:path"
 import { answerManifest, createSnapshot, receive, validPath } from "./artifacts.ts"
-import type { CreateSession, ModelInfo, UpdateRequest, VoiceSend } from "./rpc.ts"
+import type { Catalog, CreateSession, ModelInfo, UpdateRequest, VoiceSend } from "./rpc.ts"
 import { viewTitle } from "./response.ts"
 
 const marker = "[Voxpane]"
 const defaultTitle = "Voxpane voice question"
 const maxAnswerBytes = 1024 * 1024
+const publishTimeout = 30_000
 // History scans and publication only need text and metadata. Keep audio reads inline.
 const mediaRefs = { headers: { "x-opencode-capabilities": "experimental-media-uri" } }
 
@@ -55,14 +56,18 @@ function isRecording(name: string | undefined) {
 }
 
 export async function sendVoice(ctx: Plugin.Context, signal: AbortSignal, input: VoiceSend) {
-  const { sessionId, id: messageId, ogg, files, listener, question } = input
+  const { sessionId, id: messageId, ogg, files, question } = input
   const session = await ctx.session.get({ sessionID: sessionId }, { signal })
   const workspace = session.location.directory
   if (!isVoice(session) || !isScratch(workspace)) throw Error("Expected a Voxpane conversation.")
-  // The saved listening model may be unavailable when a native recording is sent.
-  const fallback = input.fallbackListener ?? (session.model && modelChoice(session.model))
-  // The prompt hook checks the listener. Validate early before writing any files.
-  if (files.length && listener) selection((await listModels(ctx, signal, session.location)).models, listener)
+  const { model } = session
+  const models = await listModels(ctx, signal, session.location)
+  const listener = input.listener || input.fallbackListener || ""
+  const listens = audioChoice(models, listener)
+  const textOnly = models.some(m => !m.audio && m.id === `${model?.providerID}/${model?.id}`)
+  if (textOnly && !listens) throw Error("Unavailable listening model.")
+  // A native recording needs a listener only if a later model call cannot accept audio.
+  const fallback = listens ? listener : model && modelChoice(model)
   // Reuse the client's ID for both attachments and prompt across retries.
   return receive({ sessionId, messageId }, workspace, files, async attachments => {
     const paths = attachments.map(file => file.path)
@@ -72,7 +77,7 @@ export async function sendVoice(ctx: Plugin.Context, signal: AbortSignal, input:
       metadata: {
         ...(paths.length && { voxpanePaths: paths }),
         ...(regions.length && { voxpaneRegions: regions }),
-        ...(listener ? { voxpaneListener: listener } : fallback && { voxpaneFallbackListener: fallback }),
+        ...(textOnly ? { voxpaneListener: listener } : fallback && { voxpaneFallbackListener: fallback }),
         ...(question && { voxpaneQuestion: question }),
       },
       files: [{ name: "question.ogg", uri: `data:audio/ogg;base64,${ogg}` }],
@@ -88,16 +93,9 @@ function stopped(message: SessionMessageInfo): message is FinishedAnswer {
     && message.time.completed !== undefined && !message.error
 }
 
-// Updates can be served from a different plugin location while the session
-// hook is still archiving the files referenced by a newly visible answer.
-const host = globalThis as typeof globalThis & { voxpanePublishing?: Map<string, Promise<void>> }
-const publishing = host.voxpanePublishing ??= new Map()
-
 export async function registerVoice(ctx: Plugin.Context) {
   if (!ctx.location.project.id.startsWith("scratch-")) return
   const voice = async (sessionID: string) => isVoice(await ctx.session.get({ sessionID }))
-  // Keep only successful transcriptions, scoped to this plugin location.
-  const transcripts = new Map<string, string>()
 
   await ctx.tool.transform(editor => {
     editor.add({
@@ -125,18 +123,13 @@ export async function registerVoice(ctx: Plugin.Context) {
         if (!request) throw new Error("Unknown voice input.")
         const file = recording(request)
         if (!file) throw new Error("Recording unavailable.")
-        const { models } = await listModels(ctx, signal)
-        const model = selection(models, choice)
-        const key = JSON.stringify([sessionID, request.id, choice, context])
-        const cached = transcripts.get(key)
-        if (cached) return { content: cached }
+        const model = audioChoice(await listModels(ctx, signal), choice)
+        if (!model) throw new Error("Unavailable listening model.")
         const result = await client.experimental.generate.transcription({
           model, audio: { name: file.name, mime: file.mime, data: file.data }, prompt: context,
         }, { signal })
         const text = result.text.trim()
         if (!text) throw new Error("No speech recognized. Ask the user to repeat the request without guessing its content.")
-        if (transcripts.size >= 16) transcripts.delete(transcripts.keys().next().value!)
-        transcripts.set(key, text)
         return { content: text }
       },
     })
@@ -231,11 +224,7 @@ export async function registerVoice(ctx: Plugin.Context) {
       await ctx.session.instructions.entry.put({ sessionID, key: "voxpane", value: instructions })
       refreshed.add(sessionID)
     }
-    if (event.metadata.voxpaneListener) {
-      const { models } = await listModels(ctx)
-      selection(models, event.metadata.voxpaneListener)
-      prompt.text = voiceNotice(event.messageID)
-    }
+    if (event.metadata.voxpaneListener) prompt.text = voiceNotice(event.messageID)
     prompt.text += voiceDetails(event.metadata)
   })
 
@@ -247,13 +236,6 @@ export async function registerVoice(ctx: Plugin.Context) {
   await ctx.session.hook("experimental.idle", ({ sessionID }) => publish(sessionID))
 
   async function publish(sessionID: string) {
-    const pending = publishAnswer(sessionID)
-    publishing.set(sessionID, pending)
-    try { await pending }
-    finally { if (publishing.get(sessionID) === pending) publishing.delete(sessionID) }
-  }
-
-  async function publishAnswer(sessionID: string) {
     if (!await voice(sessionID)) return
     let client, title, messageId
     try {
@@ -374,7 +356,8 @@ export async function voiceUpdate(requests: readonly UpdateRequest[], signal: Ab
       return { id, ...await readUpdate(client, id, after, signal) }
     } catch (error) {
       signal.throwIfAborted()
-      return { id, error: error instanceof Error && error.message || "Session unavailable." }
+      const { _tag, message } = error as { _tag?: string, message?: string }
+      return { id, error: message || "Session unavailable.", ...(_tag === "SessionNotFoundError" && { deleted: true }) }
     }
   }
   // Bound concurrent history scans while preserving request order.
@@ -392,14 +375,14 @@ export async function readUpdate(client: OpenCodeClient, sessionID: string, afte
   // with the new answer, or the new idle flag with the previous page.
   for (;;) {
     signal.throwIfAborted()
-    const result = await completed(client, sessionID, after, signal)
+    const { publishing, ...result } = await completed(client, sessionID, after, signal)
     const jobs = await client.experimental.job.list({ sessionID, descendants: true, status: "running" }, { signal })
     const owners = [...new Set(jobs.filter(j => j.kind !== "shell" || !j.persistent).map(j => j.sessionID))]
     const inbox = await client.session.inbox.list({ sessionID }, { signal })
     const current = await client.session.get({ sessionID }, { signal })
     if (info.time.idle === current.time.idle && info.time.busy === current.time.busy) {
       const running = (current.time.busy ?? 0) > (current.time.idle ?? 0)
-      const busy = running || owners.length > 0 || inbox.some(item => item.type === "user")
+      const busy = running || publishing || owners.length > 0 || inbox.some(item => item.type === "user")
       const model = current.model ? modelChoice(current.model) : ""
       const question = busy ? await pendingQuestion(client, sessionID, signal) : null
       if ("progressText" in result && (!running || question)) result.progressText = null
@@ -441,9 +424,19 @@ async function completed(client: OpenCodeClient, sessionID: string, after: strin
   let voice: boolean | undefined
   let candidate = ""
   let lastAnswerId = ""
+  let newest = true
+  let publishing = false
   // Scan newest first. Even a status-only read needs the user marker behind
   // the latest successful answer, which may follow several synthetic turns.
   for await (const message of history(client, sessionID, 12, signal)) {
+    // OpenCode adds the next message only after the hooks have archived the files of
+    // an answer. Hold it back until then, but not forever if the server was stopped.
+    if (newest && message.id !== after && stopped(message) && Date.now() - message.time.completed < publishTimeout) {
+      publishing = true
+      newest = false
+      continue
+    }
+    newest = false
     if (message.id === after) collecting = false
     if (collecting) messages.push(message)
     if (!candidate && stopped(message)
@@ -458,7 +451,7 @@ async function completed(client: OpenCodeClient, sessionID: string, after: strin
     candidate = ""
   }
   if (after && collecting) throw new Error("Conversation checkpoint missing.")
-  if (after === undefined) return { lastAnswerId }
+  if (after === undefined) return { publishing, lastAnswerId }
 
   const answers = []
   let start: number | undefined
@@ -486,7 +479,6 @@ async function completed(client: OpenCodeClient, sessionID: string, after: strin
       start = undefined
     }
   }
-  if (answers.length) await publishing.get(sessionID)
   // Only returned answers need manifests. Bound file reads when opening a long history.
   const published = []
   for (let i = 0; i < answers.length; i += 8) {
@@ -504,7 +496,7 @@ async function completed(client: OpenCodeClient, sessionID: string, after: strin
       return { ...answer, manifest }
     })))
   }
-  return { after, answers: published, lastAnswerId, progressText }
+  return { publishing, after, answers: published, lastAnswerId, progressText }
 }
 
 const modelPattern = /^([^/#\s]+)\/([^#\s]+)(?:#([^#\s]+))?$/
@@ -537,23 +529,30 @@ function selection(models: ModelInfo[], value: unknown) {
   return { providerID, id, variant }
 }
 
-export async function listModels(ctx: Plugin.Context, signal?: AbortSignal, location: { directory: string } = ctx.location) {
-  const { data } = await ctx.model.list({ location, types: ["chat"] }, { signal })
-  const models = [], externalModels = []
-  for (const m of data) {
-    if (!m.enabled || m.status === "deprecated" || (m.type && m.type !== "chat")
-      || !m.capabilities.tools || !m.capabilities.output.includes("text")) continue
-    const entry = { id: `${m.providerID}/${m.id}`, name: m.name, variants: m.variants.map(v => v.id) }
-    if (m.capabilities.input.includes("audio")) models.push(entry)
-    else if (m.capabilities.input.includes("text")) externalModels.push(entry)
-  }
-  // Older clients only read models and must continue to get native audio choices.
-  return { models, externalModels }
+function audioChoice(models: ModelInfo[], choice: unknown) {
+  try { return selection(models.filter(m => m.audio), choice) } catch { return }
 }
 
-// The given models in the order voice conversations last used them, each with its latest reasoning level.
-async function* lastUsed(ctx: Plugin.Context, signal: AbortSignal, models: ModelInfo[]) {
-  const unseen = new Map(models.map(m => [m.id, m.variants]))
+async function listModels(ctx: Plugin.Context, signal?: AbortSignal, location: { directory: string } = ctx.location) {
+  const { data } = await ctx.model.list({ location, types: ["chat"] }, { signal })
+  const models: ModelInfo[] = []
+  for (const m of data) {
+    const { input, output, tools } = m.capabilities
+    const audio = input.includes("audio")
+    if (!m.enabled || m.status === "deprecated" || (m.type && m.type !== "chat")
+      || !tools || !output.includes("text") || !(audio || input.includes("text"))) continue
+    models.push({ id: `${m.providerID}/${m.id}`, name: m.name, variants: m.variants.map(v => v.id), audio })
+  }
+  return models
+}
+
+// Recent models come in the order voice conversations last used them, each with its latest reasoning level.
+// The latest one with audio input listens for text models until the user chooses another one.
+export async function modelCatalog(ctx: Plugin.Context, signal: AbortSignal): Promise<Catalog> {
+  const models = await listModels(ctx, signal)
+  const unseen = new Map(models.map(m => [m.id, m]))
+  const recent: string[] = []
+  let audio = false
   let cursor: string | undefined
   // Do not read an endless history for someone who uses fewer models.
   for (let page = 0; page < 5; page++) {
@@ -561,31 +560,17 @@ async function* lastUsed(ctx: Plugin.Context, signal: AbortSignal, models: Model
     for (const session of result.data) {
       if (!session.model || !isVoice(session)) continue
       const { providerID, id, variant } = session.model
-      const model = `${providerID}/${id}`
-      const variants = unseen.get(model)
-      if (!variants) continue
-      unseen.delete(model)
-      yield { model, choice: variant && variants.includes(variant) ? `${model}#${variant}` : model }
+      const model = unseen.get(`${providerID}/${id}`)
+      if (!model) continue
+      unseen.delete(model.id)
+      recent.push(variant && model.variants.includes(variant) ? `${model.id}#${variant}` : model.id)
+      audio ||= model.audio
+      if (recent.length >= 4 && audio) return { models, recent }
     }
     cursor = result.cursor.next ?? undefined
-    if (!cursor) return
+    if (!cursor) break
   }
-}
-
-export async function recentModels(ctx: Plugin.Context, signal: AbortSignal) {
-  const { models, externalModels } = await listModels(ctx, signal)
-  const recent: string[] = []
-  for await (const { choice } of lastUsed(ctx, signal, models.concat(externalModels))) {
-    if (recent.push(choice) === 4) break
-  }
-  return { models: recent }
-}
-
-// The last native audio model listens for text models until the user chooses another one.
-export async function modelCatalog(ctx: Plugin.Context, signal: AbortSignal) {
-  const catalog = await listModels(ctx, signal)
-  const last = await lastUsed(ctx, signal, catalog.models).next()
-  return { ...catalog, lastAudioModel: last.value?.model ?? "", liveModelSwitch: true }
+  return { models, recent }
 }
 
 function isScratch(directory: string) {
@@ -600,8 +585,8 @@ export async function createSession(ctx: Plugin.Context, signal: AbortSignal, { 
       || !(await lstat(directory)).isDirectory() || (await readdir(directory)).length) {
     throw new Error("Expected an empty OpenCode scratch directory.")
   }
-  const { models, externalModels } = await listModels(ctx, signal, location)
-  const selected = selection(models.length ? models.concat(externalModels) : [], model)
+  const models = await listModels(ctx, signal, location)
+  const selected = selection(models.some(m => m.audio) ? models : [], model)
   const sessionID = `ses_${crypto.randomUUID()}`
   signal.throwIfAborted()
   await session.create({

@@ -26,8 +26,7 @@ process.env.XDG_DATA_HOME = data
 const plugin = (await import("../plugin/voxpane/index.ts")).default
 const { rpc } = await import("../plugin/voxpane/rpc.ts")
 const { viewTitle } = await import("../plugin/voxpane/response.ts")
-const { createSnapshot, download } = await import("../plugin/voxpane/artifacts.ts")
-const { collect } = await import("../plugin/voxpane/collect.ts")
+const { answerManifest, createSnapshot } = await import("../plugin/voxpane/artifacts.ts")
 const { readUpdate } = await import("../plugin/voxpane/voice.ts")
 if (original === undefined) delete process.env.XDG_DATA_HOME
 else process.env.XDG_DATA_HOME = original
@@ -62,7 +61,10 @@ test("voice_update mixes status, history and isolated errors in request order", 
   const { handlers, dispose } = await location()
   const model = { providerID: "test", id: "audio", variant: "high" }
   service.session = {
-    get: async ({ sessionID }) => ({ ...voiceInfo(sessionID), model, title: sessionID, time: {} }),
+    get: async ({ sessionID }) => {
+      if (sessionID === "ses_gone") throw { _tag: "SessionNotFoundError", message: "Session not found: ses_gone" }
+      return { ...voiceInfo(sessionID), model, title: sessionID, time: {} }
+    },
     inbox: { list: async () => [] },
   }
   service.experimental = { job: { list: async () => [] } }
@@ -74,14 +76,14 @@ test("voice_update mixes status, history and isolated errors in request order", 
   try {
     const { sessions } = await handlers.voice_update({ sessions: [
       { id: "ses_a" }, { id: "ses_b", after: "missing" }, { id: "ses_c", after: "" },
-      { id: "ses_d", after: "msg_done" }, { id: "ses_e" },
+      { id: "ses_d", after: "msg_done" }, { id: "ses_gone" },
     ] }, context)
     expect(sessions[0]).toEqual({ id: "ses_a", title: "ses_a", model: "test/audio#high",
       busy: false, owners: [], question: null, lastAnswerId: "msg_answer" })
     expect(sessions[1]).toEqual({ id: "ses_b", error: "Conversation checkpoint missing." })
     expect(sessions[2]).toMatchObject({ id: "ses_c", after: "msg_done", answers: [{ text: "Hello" }] })
     expect(sessions[3]).toMatchObject({ id: "ses_d", answers: [], lastAnswerId: "msg_answer" })
-    expect(sessions[4].id).toBe("ses_e")
+    expect(sessions[4]).toEqual({ id: "ses_gone", error: "Session not found: ses_gone", deleted: true })
     // A malformed full update must not silently become a status-only response.
     const output = rpc.methods.voice_update.output
     const manifest = { directory: "/objects", encoding: "zstd", files: [{ path: "a", hash: "abc", size: 0 }] }
@@ -121,6 +123,35 @@ test("status scans request media references and stop at the owner of the last an
   })
   await expect(readUpdate(client, sessionID, undefined, controller.signal)).rejects.toThrow("cancelled")
   expect(list).toHaveBeenCalledTimes(3)
+})
+
+test("an answer appears once its files are archived, or later if the server stopped before", async () => {
+  const sessionID = "ses_publishing"
+  const { directory } = await scratch()
+  await writeFile(join(directory, "image.png"), "image")
+  const model = { providerID: "test", id: "audio" }
+  const answer = { type: "assistant", id: "msg_answer", model, finish: "stop", content: [{ type: "text", text: "Hello" }],
+    time: { created: Date.now() - 1000, completed: Date.now() } }
+  const messages = [answer, { type: "user", id: "msg_user", metadata: { voxpane: true }, time: { created: Date.now() - 2000 } }]
+  const client = {
+    session: { get: async () => ({ ...voiceInfo(sessionID), model, time: {} }), inbox: { list: async () => [] },
+      form: { list: async () => [] } },
+    message: { list: async () => ({ data: messages, cursor: {} }) },
+    experimental: { job: { list: async () => [] } },
+  }
+  const update = after => readUpdate(client, sessionID, after, context.signal)
+  // The client keeps reading a busy conversation, even without another event.
+  expect(await update("")).toMatchObject({ busy: true, answers: [], lastAnswerId: "" })
+  expect(await update()).toMatchObject({ busy: true, lastAnswerId: "" })
+  expect(await update(answer.id)).toMatchObject({ busy: false, answers: [] })
+  await createSnapshot({ sessionId: sessionID, messageId: answer.id }, directory)
+  messages.unshift({ type: "idle", id: "msg_idle", outcome: "succeeded", time: { created: Date.now() } })
+  const done = await update("")
+  expect(done).toMatchObject({ busy: false, after: "msg_idle", lastAnswerId: answer.id })
+  expect(done.answers[0].manifest.files.map(f => f.path)).toEqual(["image.png"])
+  messages.shift()
+  answer.time.completed -= 60_000
+  expect(await update("")).toMatchObject({ busy: false, after: answer.id, answers: [{ text: "Hello" }] })
 })
 
 test("voice updates omit the default variant from model choices", async () => {
@@ -309,17 +340,24 @@ const store = join(data, "voxpane/artifacts-v2")
 const manifest = ({ sessionId, messageId }) =>
   Bun.file(join(store, "snapshots", sessionId, messageId + ".json")).json()
 
-async function readObject(input, resolve = download) {
-  const { directory, hash, size, encoding } = await resolve(input)
+async function entry({ path, ...answer }) {
+  const { directory, encoding, files } = await answerManifest(answer)
   expect(encoding).toBe("zstd")
   expect(directory).toBe(join(store, "objects"))
-  const bytes = Buffer.from(await Bun.zstdDecompress(await Bun.file(join(directory, hash.slice(0, 2), hash)).bytes()))
+  const file = files.find(f => f.path === path)
+  if (!file) throw Error("File not in snapshot")
+  return { ...file, object: join(directory, file.hash.slice(0, 2), file.hash) }
+}
+
+async function readObject(input) {
+  const { object, hash, size } = await entry(input)
+  const bytes = Buffer.from(await Bun.zstdDecompress(await Bun.file(object).bytes()))
   expect(bytes.length).toBe(size)
   expect(new Bun.CryptoHasher("sha256").update(bytes).digest("hex")).toBe(hash)
   return bytes
 }
 
-test("CAS manifests survive edits, deletion, duplicate delivery and cache loss", async () => {
+test("CAS manifests survive edits, deletion and duplicate delivery", async () => {
   const { directory } = await scratch()
   const a = { sessionId: "ses_cas", messageId: "msg_a" }
   const b = { ...a, messageId: "msg_b" }
@@ -334,18 +372,14 @@ test("CAS manifests survive edits, deletion, duplicate delivery and cache loss",
   const hash = new Bun.CryptoHasher("sha256").update("first").digest("hex")
   expect(original.files[path].hash).toBe(hash)
   expect(original.files.__proto__.hash).toBe(hash)
-  expect((await stat(join(store, "objects", hash.slice(0, 2), hash))).size).toBe(original.files[path].zstdSize)
-  expect(original.files[path].zstdSize).toBeGreaterThan(5)
+  expect((await readdir(join(store, "snapshots", a.sessionId)))).toEqual(["msg_a.json"])
   expect(await readObject({ ...a, path: "empty" })).toEqual(Buffer.alloc(0))
   await writeFile(file, "other")
   await createSnapshot(b, directory)
   expect((await manifest(b)).files[path].hash).not.toBe(hash)
-  await rm(join(store, "snapshots", a.sessionId, "latest.json"))
-  await createSnapshot({ ...b, messageId: "msg_c" }, directory)
   await rm(directory, { recursive: true })
   expect((await readObject({ ...a, path })).toString()).toBe("first")
   expect((await readObject({ ...b, path })).toString()).toBe("other")
-  await expect(download({ ...b, path: "constructor" })).rejects.toThrow()
 })
 
 test("history and live updates include only the returned answers' immutable file metadata", async () => {
@@ -376,29 +410,27 @@ test("history and live updates include only the returned answers' immutable file
   expect((await update("")).answers.map(a => a.manifest)).toEqual([null, expected[1]])
 })
 
-test("every file gets one storage layer and incomplete manifests are rejected", async () => {
+test("every file gets one storage layer and manifests of earlier releases stay readable", async () => {
   const { directory } = await scratch()
-  const id = { sessionId: "ses_zstd", messageId: "msg_a", path: "file.zst" }
+  const id = { sessionId: "ses_zstd", messageId: "msg_a" }
+  const path = "file.zst"
   const bytes = Buffer.from(await Bun.zstdCompress(Buffer.from("already compressed")))
-  await writeFile(join(directory, id.path), bytes)
+  await writeFile(join(directory, path), bytes)
   await createSnapshot(id, directory)
-  expect(await readObject(id)).toEqual(bytes)
-  const { directory: objects, hash } = await download(id)
-  const invalid = { ...id, messageId: "msg_invalid" }
-  const path = join(store, "snapshots", id.sessionId, "msg_invalid.json")
+  expect(await readObject({ ...id, path })).toEqual(bytes)
+  const file = message => join(store, "snapshots", id.sessionId, message + ".json")
   const snapshot = await manifest(id)
-  try {
-    await writeFile(path, JSON.stringify({ ...snapshot, version: 1 }))
-    await expect(download(invalid)).rejects.toThrow("Unsupported artifact manifest")
-    delete snapshot.files[id.path].zstdSize
-    await writeFile(path, JSON.stringify(snapshot))
-    await expect(download(invalid)).rejects.toThrow("Invalid artifact size")
-  } finally { await rm(path, { force: true }) }
-  await truncate(join(objects, hash.slice(0, 2), hash), 1)
-  await expect(download(id)).rejects.toThrow("Damaged artifact")
+  await writeFile(file("msg_invalid"), JSON.stringify({ ...snapshot, version: 1 }))
+  await expect(answerManifest({ ...id, messageId: "msg_invalid" })).rejects.toThrow("Unsupported artifact manifest")
+  Object.assign(snapshot.files[path], { zstdSize: 1, stamp: "1:2:3" })
+  await writeFile(file("msg_old"), JSON.stringify(snapshot))
+  expect(await answerManifest({ ...id, messageId: "msg_old" })).toEqual(await answerManifest(id))
+  // Never reference a damaged object again.
+  await truncate((await entry({ ...id, path })).object, 0)
+  await expect(createSnapshot({ ...id, messageId: "msg_b" }, directory)).rejects.toThrow("Damaged artifact")
 })
 
-test("large downloads resolve to immutable objects within the snapshot budget", async () => {
+test("large files are stored as immutable objects within the snapshot budget", async () => {
   const { directory } = await scratch()
   const id = { sessionId: "ses_range", messageId: "msg_a" }
   const path = "large.bin"
@@ -407,56 +439,24 @@ test("large downloads resolve to immutable objects within the snapshot budget", 
   for (let i = 0; i < bytes.length; i += MiB) bytes[i] = i / MiB
   await writeFile(join(directory, path), bytes)
   await createSnapshot(id, directory)
-  const { handlers, dispose } = await location()
-  try {
-    const meta = await handlers.artifact_download({ ...id, path })
-    expect(meta.size).toBe(bytes.length)
-    expect(meta.hash).toBe(new Bun.CryptoHasher("sha256").update(bytes).digest("hex"))
-    expect(meta.directory).toBe(join(store, "objects"))
-    expect(meta.encoding).toBe("zstd")
-    const object = Bun.file(join(meta.directory, meta.hash.slice(0, 2), meta.hash))
-    expect(object.size).toBeLessThan(MiB)
-    expect(Buffer.from(await Bun.zstdDecompress(await object.bytes())).equals(bytes)).toBe(true)
-    for (const path of ["../outside", "missing", "constructor"]) await expect(download({ ...id, path })).rejects.toThrow()
-    await truncate(join(directory, path), 512 * MiB + 1)
-    const next = { ...id, messageId: "msg_b" }
-    await expect(createSnapshot(next, directory)).rejects.toThrow("512 MiB")
-    await expect(manifest(next)).rejects.toThrow()
-    await truncate(join(directory, path), 1)
-    await link(join(directory, path), join(directory, "alias"))
-    await expect(createSnapshot(next, directory)).rejects.toThrow("Linked")
-    await expect(manifest(next)).rejects.toThrow()
-  } finally { dispose() }
-})
-
-test("collection protects published files and refuses to race with writers", async () => {
-  const { directory } = await scratch()
-  const id = { sessionId: "ses_gc", messageId: "msg_keep" }
-  await writeFile(join(directory, "keep"), "keep")
-  await createSnapshot(id, directory)
-  await writeFile(join(directory, "lost"), "orphan")
-  await createSnapshot({ ...id, messageId: "msg_orphan" }, directory)
-  await rm(join(store, "snapshots", id.sessionId, "msg_orphan.json"))
-  const marker = join(store, "writer-test")
-  await mkdir(marker)
-  await expect(collect(true)).rejects.toThrow("writer")
-  await rm(marker, { recursive: true })
-  expect((await collect()).orphaned).toBeGreaterThan(0)
-  expect((await collect(true)).removed).toBeGreaterThan(0)
-  expect((await collect()).orphaned).toBe(0)
-  expect((await readObject({ ...id, path: "keep" })).toString()).toBe("keep")
-})
-
-test("downloads require a published manifest", async () => {
-  const input = { sessionId: "ses_missing", messageId: "msg_missing", path: "answer.txt" }
-  await expect(download(input)).rejects.toThrow("Snapshot not found")
+  expect((await readObject({ ...id, path })).equals(bytes)).toBe(true)
+  expect(Bun.file((await entry({ ...id, path })).object).size).toBeLessThan(MiB)
+  await truncate(join(directory, path), 512 * MiB + 1)
+  const next = { ...id, messageId: "msg_b" }
+  await expect(createSnapshot(next, directory)).rejects.toThrow("512 MiB")
+  await expect(manifest(next)).rejects.toThrow()
+  await truncate(join(directory, path), 1)
+  await link(join(directory, path), join(directory, "alias"))
+  await expect(createSnapshot(next, directory)).rejects.toThrow("Linked")
+  await expect(manifest(next)).rejects.toThrow()
 })
 
 test("voice_send delivers audio alone without staging attachments or archiving the recording", async () => {
   const workspace = await scratch()
   const sessionId = "ses_audio"
-  const get = async () => ({ ...voiceInfo(sessionId), location: workspace })
-  const session = await location({}, { get }, { list: async () => ({ data: [audio] }) }, workspace.directory)
+  let model = audio
+  const get = async () => ({ ...voiceInfo(sessionId), location: workspace, model })
+  const session = await location({}, { get }, models, workspace.directory)
   let event
   const rpc = await location({}, { get, prompt: async ({ sessionID, id, files, text, metadata, delivery }) => {
     expect(sessionID).toBe(sessionId)
@@ -465,13 +465,25 @@ test("voice_send delivers audio alone without staging attachments or archiving t
     event = { sessionID, messageID: id, prompt: { files, text }, metadata }
     await session.hooks.prompt(event)
     return { id }
-  } }, {}, "/root", "default")
+  } }, models, "/root", "default")
   try {
-    const input = { sessionId, id: "msg_audio", listener: "", ogg: "T2dnUw==", files: [], questions: true }
+    const input = { sessionId, id: "msg_audio", listener: "test/fast#low", ogg: "T2dnUw==", files: [] }
     expect(await rpc.handlers.voice_send(input, context)).toEqual({ messageId: input.id, attachments: [] })
     expect(event.prompt.text).toBe("[Voxpane]")
-    expect(event.metadata).toEqual({ voxpane: true })
-    const reply = { ...input, id: "msg_reply", listener: "test/fast#low", question: "Continue?" }
+    expect(event.metadata).toEqual({ voxpane: true, voxpaneFallbackListener: "test/fast#low" })
+    // Clients up to 0.9.1 decide which field to fill. An unavailable listener does not stop native audio.
+    for (const [change, fallback] of [[{ listener: "", questions: true }, "test/fast"],
+      [{ listener: "", fallbackListener: "test/fast#low", questions: true }, "test/fast#low"], [{ listener: "test/gone" }, "test/fast"]]) {
+      await rpc.handlers.voice_send({ ...input, ...change }, context)
+      expect(event.metadata).toEqual({ voxpane: true, voxpaneFallbackListener: fallback })
+    }
+    model = textModel
+    event = undefined
+    for (const listener of ["", "test/gone", "test/text", "test/fast#max"]) {
+      await expect(rpc.handlers.voice_send({ ...input, listener }, context)).rejects.toThrow("Unavailable listening model")
+    }
+    expect(event).toBeUndefined()
+    const reply = { ...input, id: "msg_reply", question: "Continue?" }
     expect(await rpc.handlers.voice_send(reply, context)).toEqual({ messageId: reply.id, attachments: [] })
     expect(event.metadata.voxpaneListener).toBe(reply.listener)
     expect(event.prompt.text).toBe(`[Voxpane] Listen to ${reply.id}.\nAnswers your question: "Continue?"`)
@@ -508,7 +520,7 @@ test("region labels follow the final attachment paths in native and listening pr
   } finally { dispose() }
 })
 
-test("input originals precede delivery, survive edits and never replace the workspace cache", async () => {
+test("input originals precede delivery and survive edits", async () => {
   const workspace = await scratch()
   const sessionId = "ses_upload"
   const output = { sessionId, messageId: "msg_before" }
@@ -517,7 +529,7 @@ test("input originals precede delivery, survive edits and never replace the work
   let prompt
   let prompts = 0
   const { handlers, hooks, dispose } = await location({}, {
-    get: async () => ({ ...voiceInfo(sessionId), location: workspace }),
+    get: async () => ({ ...voiceInfo(sessionId), location: workspace, model: textModel }),
     prompt: async ({ sessionID, id, files, text, metadata }) => {
       expect(files).toEqual([{ name: "question.ogg", uri: "data:audio/ogg;base64,T2dnUw==" }])
       expect((await readdir(workspace.directory)).sort()).toEqual(["answer", "attachments"])
@@ -527,7 +539,7 @@ test("input originals precede delivery, survive edits and never replace the work
       await hooks.prompt(prompt)
       return { id }
     },
-  }, { list: async () => ({ data: [audio] }) }, workspace.directory)
+  }, models, workspace.directory)
   try {
     const { messageId, attachments } = await handlers.voice_send({
       sessionId, id: "msg_upload", listener: "test/fast", ogg: "T2dnUw==",
@@ -546,7 +558,6 @@ test("input originals precede delivery, survive edits and never replace the work
       path, hash: original.files[path].hash, size: 1,
     })))
     expect(Object.keys(original.files)).toEqual(["attachments/a_b.txt", "attachments/a_b-2.txt"])
-    expect(await manifest({ sessionId, messageId: "latest" })).toEqual(await manifest(output))
     const paths = "\nAttachments:\n- attachments/a_b.txt\n- attachments/a_b-2.txt"
     expect(prompt.prompt.text.endsWith(paths)).toBe(true)
     const event = { sessionID: sessionId, model: textModel, tools: {}, messages: [{ role: "user", id: messageId, metadata: prompt.metadata }] }
@@ -586,7 +597,6 @@ test("inputs and answers serialize by session only, including after a rejected w
     await writeFile(join(other.directory, "f"), "a")
     await createSnapshot({ sessionId: "ses_other", messageId: "msg_other" }, other.directory)
     await expect(manifest(after)).rejects.toThrow()
-    await expect(collect(true)).rejects.toThrow("writer")
     release.resolve()
     await expect(sending).rejects.toThrow("Rejected")
     await pending
@@ -646,7 +656,7 @@ test("idle publishes immutable voice artifacts and confines reads to the request
   const { hooks, handlers, dispose } = await location({}, { context: async () => messages, get: async () => info }, {}, workspace)
   const idle = () => hooks["experimental.idle"]({ sessionID: sessionId })
   const read = (path, messageId = snapshot.messageId) =>
-    readObject({ sessionId, messageId, path }, handlers.artifact_download)
+    readObject({ sessionId, messageId, path })
   try {
     await mkdir(join(workspace, "assets"), { recursive: true })
     await writeFile(join(data, "private.txt"), "private")
@@ -678,7 +688,6 @@ test("idle publishes immutable voice artifacts and confines reads to the request
     await idle()
     expect(rename).toHaveBeenCalledTimes(2)
     expect(await read("assets/image.png")).toEqual(Buffer.from([0, 255, 1]))
-    expect(handlers.artifact_manifest).toBeUndefined()
     expect((await read("notes.txt")).toString()).toBe("also published")
     await expect(read("../private.txt")).rejects.toThrow()
     await expect(read("private.txt")).rejects.toThrow()
@@ -702,7 +711,7 @@ test("compacted inline answers follow delivered voice prompts across background 
   const messages = [{ type: "compaction" }, assistant]
   const { hooks, handlers, dispose } = await location({}, { context: async () => messages }, {}, directory)
   const idle = () => hooks["experimental.idle"]({ sessionID: sessionId })
-  const file = (path = "logo.svg") => readObject({ sessionId, messageId: assistant.id, path }, handlers.artifact_download)
+  const file = (path = "logo.svg") => readObject({ sessionId, messageId: assistant.id, path })
   listMessages.mockReset()
   let users = [{ type: "user", metadata: { voxpane: true } }]
   listMessages.mockImplementation(async ({ type }) => ({ data: type === "user" ? users : [messages.at(-1)] }))
@@ -734,7 +743,7 @@ test("compacted inline answers follow delivered voice prompts across background 
 })
 
 // Each location loads the plugin independently, as in OpenCode.
-async function location(options = {}, session = {}, model = {}, directory = "/workspace", projectID = "scratch-test") {
+async function location(options = {}, session = {}, model = models, directory = "/workspace", projectID = "scratch-test") {
   const handlers = {}
   const tools = {}
   const hooks = {}
@@ -761,6 +770,7 @@ const audio = {
   package: "@opencode/ai/providers/openai-compatible", capabilities,
 }
 const textModel = { ...audio, id: "text", capabilities: { ...capabilities, input: ["text"] } }
+const models = { list: async () => ({ data: [audio, textModel] }) }
 
 test("create_session inherits OpenCode permissions and scopes popup instructions to marked turns", async () => {
   const put = mock(async () => {})
@@ -880,7 +890,7 @@ test("voice turns deny approval prompts and preserve question permissions, manua
   }
 })
 
-test("native and external models are separate for older desktops and validated at session creation", async () => {
+test("models name their audio support and are validated at session creation", async () => {
   const workspace = await scratch()
   const session = {
     create: mock(async ({ id }) => ({ id })),
@@ -897,9 +907,16 @@ test("native and external models are separate for older desktops and validated a
   ] }))
   const { handlers, dispose } = await location({}, session, { list })
   try {
-    expect(await handlers.list_models({}, context)).toEqual({ models: [
-      { id: "test/fast", name: "Fast", variants: ["low"] }, { id: "test/new", name: "Fast", variants: [] },
-    ], externalModels: [{ id: "test/default", name: "Fast", variants: ["low"] }], lastAudioModel: "", liveModelSwitch: true })
+    const fast = { id: "test/fast", name: "Fast", variants: ["low"] }
+    const native = { id: "test/new", name: "Fast", variants: [] }
+    const text = { id: "test/default", name: "Fast", variants: ["low"] }
+    expect(await handlers.models({}, context)).toEqual({ recent: [], models: [
+      { ...fast, audio: true }, { ...text, audio: false }, { ...native, audio: true },
+    ] })
+    // Clients up to 0.9.1 expect separate lists.
+    expect(await handlers.list_models({}, context)).toEqual({
+      models: [fast, native], externalModels: [text], lastAudioModel: "", liveModelSwitch: true,
+    })
     expect(list).toHaveBeenCalledWith({ location: expect.objectContaining({ directory: "/workspace" }), types: ["chat"] }, context)
     for (const model of [undefined, "", "bad", "test/fast#max", "test/default#max", "test/disabled", "test/image", "test/old", "test/no-tools", "test/no-text", "other/unknown"]) {
       await expect(handlers.create_session({ location: workspace, model }, context)).rejects.toThrow()
@@ -915,45 +932,36 @@ test("native and external models are separate for older desktops and validated a
   }
 })
 
-test("recent_models finds the latest four models of voice conversations across pages", async () => {
+test("recent models of voice conversations are found across pages, including one with audio input", async () => {
   const chat = id => ({ ...audio, id })
+  const text = id => ({ ...textModel, id })
   const voice = (id, model, variant) => ({ ...voiceInfo(id), model: { providerID: "test", id: model, variant } })
   const pages = {
     first: { data: [
       { ...voice("ses_0", "e", "low"), projectID: "project" }, { ...voice("ses_1", "e", "low"), parentID: "ses_0" },
       voiceInfo("ses_2"), voice("ses_3", "a", "low"), voice("ses_4", "a"), voice("ses_5", "gone", "low"), voice("ses_6", "b", "default"),
     ], cursor: { next: "second" } },
-    second: { data: [voice("ses_7", "c", "low"), voice("ses_8", "d"), voice("ses_9", "e", "low")], cursor: { next: "third" } },
+    second: { data: [voice("ses_7", "c", "low"), voice("ses_8", "d"), voice("ses_9", "e", "low"), voice("ses_10", "f")], cursor: { next: "third" } },
   }
   const list = mock(async ({ cursor = "first" }) => pages[cursor])
-  const { handlers, dispose } = await location({}, { list }, { list: async () => ({ data: ["a", "b", "c", "d", "e"].map(chat) }) })
+  let available = ["a", "b", "c", "d", "e", "f"].map(chat)
+  const { handlers, dispose } = await location({}, { list }, { list: async () => ({ data: available }) })
+  const recent = async () => (await handlers.models({}, context)).recent
   try {
-    expect(await handlers.recent_models({}, context)).toEqual({ models: ["test/a#low", "test/b", "test/c#low", "test/d"] })
+    expect(await recent()).toEqual(["test/a#low", "test/b", "test/c#low", "test/d"])
     expect(list.mock.calls.map(([input]) => input)).toEqual([{ limit: 200, order: "desc" }, { limit: 200, cursor: "second" }])
+    // The search continues until it finds a model that can listen for the others.
+    available = [...["a", "b", "c", "d"].map(text), chat("e"), chat("f")]
+    expect(await recent()).toEqual(["test/a#low", "test/b", "test/c#low", "test/d", "test/e#low"])
+    expect(await handlers.recent_models({}, context)).toEqual({ models: ["test/a#low", "test/b", "test/c#low", "test/d"] })
+    expect((await handlers.list_models({}, context)).lastAudioModel).toBe("test/e")
     // With fewer models the search ends with the history, or after a fixed number of pages.
     pages.second = { data: [], cursor: {} }
-    expect((await handlers.recent_models({}, context)).models).toEqual(["test/a#low", "test/b"])
+    expect(await recent()).toEqual(["test/a#low", "test/b"])
     pages.second = { data: [], cursor: { next: "second" } }
     list.mockClear()
-    expect((await handlers.recent_models({}, context)).models).toEqual(["test/a#low", "test/b"])
+    expect(await recent()).toEqual(["test/a#low", "test/b"])
     expect(list).toHaveBeenCalledTimes(5)
-  } finally {
-    dispose()
-  }
-})
-
-test("list_models names the native audio model used last", async () => {
-  const voice = (id, model) => ({ ...voiceInfo(id), model: { providerID: "test", id: model, variant: "low" } })
-  const text = { ...audio, id: "text", capabilities: { ...capabilities, input: ["text"] } }
-  const pages = {
-    first: { data: [voice("ses_1", "text"), voice("ses_2", "gone")], cursor: { next: "second" } },
-    second: { data: [voice("ses_3", "b"), voice("ses_4", "a")], cursor: { next: "third" } },
-  }
-  const list = mock(async ({ cursor = "first" }) => pages[cursor])
-  const { handlers, dispose } = await location({}, { list }, { list: async () => ({ data: [text, { ...audio, id: "a" }, { ...audio, id: "b" }] }) })
-  try {
-    expect((await handlers.list_models({}, context)).lastAudioModel).toBe("test/b")
-    expect(list).toHaveBeenCalledTimes(2)
   } finally {
     dispose()
   }
@@ -964,6 +972,7 @@ test("a live model switch adapts the same Ogg recording without replaying the pr
   const data = "T2dnUw=="
   const media = { type: "media", media: `data:audio/ogg;base64,${data}`, filename: "question.ogg" }
   const workspace = await scratch()
+  let model = audio
   const transcription = mock(async () => ({ text: "Continue." }))
   service.experimental = { generate: { transcription } }
   const history = []
@@ -971,7 +980,7 @@ test("a live model switch adapts the same Ogg recording without replaying the pr
   service.session = { message: { get } }
   listMessages.mockResolvedValue({ data: history, cursor: {} })
   const { handlers, hooks, tools, dispose } = await location({}, {
-    get: async () => ({ ...voiceInfo(sessionId), location: workspace, model: audio }),
+    get: async () => ({ ...voiceInfo(sessionId), location: workspace, model }),
     prompt: async ({ sessionID, id, text, metadata, files }) => {
       expect(files).toEqual([{ name: media.filename, uri: media.media }])
       const prompt = { text, files: [{ name: media.filename, mime: "audio/ogg", data }] }
@@ -989,7 +998,7 @@ test("a live model switch adapts the same Ogg recording without replaying the pr
     return event
   }
   try {
-    const input = { sessionId, id: "msg_native", ogg: data, files: [], listener: "", fallbackListener: "test/fast#low", question: "Proceed?" }
+    const input = { sessionId, id: "msg_native", ogg: data, files: [], listener: "test/fast#low", question: "Proceed?" }
     await handlers.voice_send(input, context)
     const { id, metadata, text } = history[0]
     const messages = [{ role: "user", id, metadata, content: [{ type: "text", text }, media] }, tool]
@@ -1011,8 +1020,10 @@ test("a live model switch adapts the same Ogg recording without replaying the pr
     expect(history).toHaveLength(1)
 
     // A turn admitted for a text model can recover the audio after eviction.
-    await handlers.voice_send({ ...input, id: "msg_text", listener: "test/fast" }, context)
+    model = textModel
+    await handlers.voice_send({ ...input, id: "msg_text" }, context)
     const second = history[0]
+    expect(second.metadata.voxpaneListener).toBe("test/fast#low")
     const native = await request(audio, [{ role: "user", id: second.id, metadata: second.metadata,
       content: [{ type: "text", text: second.text }] }, tool])
     expect(get.mock.calls[1][0]).toEqual({ sessionID: sessionId, messageID: second.id })
@@ -1119,7 +1130,7 @@ test("follow-up recordings leave the previous listening prompt and transcript un
   } finally { dispose() }
 })
 
-test("listen transcribes the requested recording and caches only successful results per hint", async () => {
+test("listen transcribes the requested recording again on every call", async () => {
   const sessionID = "voice"
   const history = []
   const transcription = mock(async () => ({ text: " transcript\n" }))
@@ -1148,7 +1159,6 @@ test("listen transcribes the requested recording and caches only successful resu
   }
   const listen = id => tools.listen.execute({ id, context: "Voxpane" }, { sessionID, ...context })
   try {
-    await expect(record("YQ==", "test/fast#missing")).rejects.toThrow("Unavailable")
     const first = await record("YQ==", undefined)
     const second = await record("Yg==", "test/fast#low")
     expect(history.at(-1).text).toBe(`[Voxpane] Listen to ${second}.`)
@@ -1181,11 +1191,11 @@ test("listen transcribes the requested recording and caches only successful resu
     await expect(listen(first)).rejects.toThrow("Recording unavailable")
     history[1].files = files
     expect(await listen(first)).toEqual({ content: "transcript" })
-    expect(transcription).toHaveBeenCalledTimes(3)
+    expect(transcription).toHaveBeenCalledTimes(4)
     transcription.mockResolvedValueOnce({ text: " " })
     await expect(tools.listen.execute({ id: first }, { sessionID, ...context })).rejects.toThrow("No speech recognized")
     expect(await tools.listen.execute({ id: first }, { sessionID, ...context })).toEqual({ content: "transcript" })
-    expect(transcription).toHaveBeenCalledTimes(5)
+    expect(transcription).toHaveBeenCalledTimes(6)
     expect(hooks.generate).toBeUndefined()
     await record("Yw==", undefined)
     const native = await request()
@@ -1202,6 +1212,9 @@ test("listen transcribes the requested recording and caches only successful resu
     expect(restored.messages[0].content.at(-1)).toEqual({ type: "media", filename: "question.wav", media: "data:audio/wav;base64,Yw==" })
     expect(restored.messages.slice(1)).toEqual(compacted().slice(1))
     const last = await record("YQ==", "test/fast#low")
+    history.at(-1).metadata.voxpaneListener = "test/fast#missing"
+    await expect(listen(last)).rejects.toThrow("Unavailable listening model")
+    history.at(-1).metadata.voxpaneListener = "test/fast#low"
     const absorbed = await request(compacted())
     expect(absorbed.tools.listen).toBeDefined()
     expect(absorbed.messages).toEqual(compacted())

@@ -11,7 +11,7 @@ mod sessions;
 
 use anyhow::{ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
-use client::{Client, Model, Question, VoiceTarget};
+use client::{Catalog, Client, Question, VoiceTarget};
 use conversation::Signal;
 use futures_util::StreamExt;
 use outbox::{Outbox, Recording};
@@ -30,7 +30,7 @@ struct Connection {
     api: Option<Client>,
     profile: String,
     server: String,
-    models: Vec<Model>,
+    catalog: Catalog,
     listening_model: String,
     // The open conversation, and others whose recordings are not delivered yet.
     outbox: Outbox,
@@ -55,22 +55,21 @@ async fn resource(
     path: String,
 ) -> Result<tauri::http::Response<Vec<u8>>> {
     ensure!(label == "main", "Unknown view");
-    let (api, session, snapshot, id, pdf) = {
+    let (api, snapshot, id, pdf) = {
         let state = app.state::<Mutex<Connection>>();
         let c = state.lock().await;
         let (id, index, pdf) = c.document.clone().context("No document")?;
         (
             c.api.clone().context("Disconnected")?,
-            c.outbox.session().context("No session")?,
             c.snapshots.get(index).context("Unknown page")?.clone(),
             id,
             pdf,
         )
     };
     if let Some(file) = pdf {
-        return resources::serve_pdf(&app, &api, &session, &snapshot, &id, &file, &path).await;
+        return resources::serve_pdf(&app, &api, &snapshot, &id, &file, &path).await;
     }
-    resources::serve(&api, &session, &snapshot, &id, &path).await
+    resources::serve(&api, &snapshot, &id, &path).await
 }
 
 struct Feed(tauri::async_runtime::JoinHandle<()>);
@@ -362,9 +361,9 @@ impl Connection {
                     (id.to_owned(), server.to_owned(), api, catalog, token)
                 };
                 // Keep the previous connection intact until the destination is usable.
-                let models = if self.api.is_none() {
+                let available = if self.api.is_none() {
                     match api.startup_models().await {
-                        Ok(models) => models,
+                        Ok(available) => available,
                         Err(failure) => {
                             return Ok(json!({
                                 "failure": failure, "id": profile, "profiles": catalog["profiles"]
@@ -377,10 +376,8 @@ impl Connection {
                 let mut settings: Value = native
                     .run_mobile_plugin_async("loadSettings", json!({"server":profile}))
                     .await?;
-                let listening_model = client::listening_choice(
-                    &models,
-                    settings["listeningModel"].as_str().unwrap_or_default(),
-                );
+                let listening_model =
+                    available.listener(settings["listeningModel"].as_str().unwrap_or_default());
                 settings["listeningModel"] = json!(listening_model);
                 let saved = catalog["profiles"]
                     .as_array()
@@ -403,13 +400,13 @@ impl Connection {
                     api: Some(api),
                     server,
                     profile,
-                    models,
+                    catalog: available,
                     listening_model,
                     feed: Some(feed),
                     ..Self::default()
                 };
                 return Ok(
-                    json!({"server":self.server,"models":self.models,"settings":settings,
+                    json!({"server":self.server,"models":self.catalog.models,"settings":settings,
                     "id":self.profile,"profiles":catalog["profiles"],"warning":catalog["warning"]}),
                 );
             }
@@ -432,7 +429,8 @@ impl Connection {
                 let listener = op == "saveListener";
                 let model = input["model"].as_str().context("Missing model")?;
                 ensure!(
-                    self.models
+                    self.catalog
+                        .models
                         .iter()
                         .any(|m| (!listener || m.audio) && m.supports(model)),
                     "Invalid model"
@@ -486,21 +484,19 @@ impl Connection {
                 Ok(json!(url.as_str()))
             }
             "page" => {
-                let session = &self.outbox.session().context("No conversation")?;
                 let index = input["index"].as_u64().context("Missing page")? as usize;
                 let snapshot = self.snapshots.get(index).context("Unknown page")?;
                 let path = input["path"].as_str().context("Missing file")?;
                 ensure!(path.ends_with(".html"), "Expected an HTML page");
-                let html = String::from_utf8(api.file(session, snapshot, path).await?)?;
+                let html = String::from_utf8(api.file(snapshot, path).await?)?;
                 Ok(Value::String(html))
             }
             "download" => {
-                let session = &self.outbox.session().context("No conversation")?;
                 let index = input["index"].as_u64().context("Missing page")? as usize;
                 let snapshot = self.snapshots.get(index).context("Unknown page")?;
                 let path = input["path"].as_str().context("Missing file")?;
                 use std::os::fd::FromRawFd;
-                let download = api.download(session, snapshot, path).await?;
+                let download = api.download(snapshot, path)?;
                 let picked: Value = native
                     .run_mobile_plugin_async("saveFile", json!({"name":path.rsplit('/').next()}))
                     .await?;
@@ -527,11 +523,9 @@ impl Connection {
             "sessionModel" => {
                 let id = input["id"].as_str().context("Missing session ID")?;
                 let model = input["model"].as_str().context("Missing model")?;
-                client::listener_for(&self.models, model, &self.listening_model)?;
+                self.catalog.check(model, &self.listening_model)?;
+                ensure!(response::id(id, "ses_"), "Invalid session ID");
                 let active = self.outbox.session().as_deref() == Some(id);
-                if !active {
-                    ensure!(api.exists(id).await?, "Not a voice conversation");
-                }
                 tokio::time::timeout(Duration::from_secs(10), api.set_model(id, model)).await??;
                 if active {
                     self.selected = model.to_owned();
@@ -579,13 +573,8 @@ impl Connection {
                     return Ok(Value::Null);
                 };
                 let model = input["model"].as_str().context("Select a model")?;
-                let listener = client::listener_for(&self.models, model, &self.listening_model)
-                    .unwrap_or_else(|_| self.models.iter().find(|m| m.audio).map(|m| m.id.clone()));
-                let mut recording = Recording::new(audio, listener, Default::default());
-                if recording.listener.is_none() {
-                    recording.fallback_listener =
-                        client::fallback_listener(&self.models, &self.listening_model);
-                }
+                let mut recording =
+                    Recording::new(audio, self.listening_model.clone(), Default::default());
                 let mut held =
                     (input["keep"] == true || finished.is_err()).then_some("Interrupted");
                 match Question::target(self.voice.question.as_ref(), &input["draft"]) {
@@ -790,19 +779,10 @@ async fn voice(
     if op == "sessionStatuses" {
         let requests = status_requests(&input).map_err(|e| e.to_string())?;
         let api = connection.lock().await.api.clone().ok_or("Connect first")?;
-        let mut items = api
+        let items = api
             .voice_updates(&requests)
             .await
             .map_err(|e| e.to_string())?;
-        for item in &mut items {
-            if item["error"].is_string() {
-                if let Some(id) = item["id"].as_str() {
-                    if matches!(api.exists(id).await, Ok(false)) {
-                        item["deleted"] = json!(true);
-                    }
-                }
-            }
-        }
         connection.lock().await.track_others(&items);
         return Ok(Value::Array(items));
     }
@@ -812,7 +792,8 @@ async fn voice(
         if op == "start" {
             // Check before the user speaks, not afterwards.
             if let (Ok(c), Some(model)) = (connection.try_lock(), input["model"].as_str()) {
-                client::listener_for(&c.models, model, &c.listening_model)
+                c.catalog
+                    .check(model, &c.listening_model)
                     .map_err(|e| e.to_string())?;
             }
         }

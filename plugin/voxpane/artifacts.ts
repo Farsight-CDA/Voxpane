@@ -1,20 +1,20 @@
 import { randomUUID } from "node:crypto"
-import { constants, type BigIntStats } from "node:fs"
-import { link, lstat, mkdir, mkdtemp, open, readdir, readFile, rename, rm, rmdir, unlink, writeFile, type FileHandle } from "node:fs/promises"
+import { constants } from "node:fs"
+import { link, lstat, mkdir, mkdtemp, open, readdir, readFile, rm, unlink, writeFile, type FileHandle } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { pipeline } from "node:stream/promises"
 import { constants as zstd, createZstdCompress } from "node:zlib"
-import type { Artifact, FileInfo, Snapshot, Upload } from "./rpc.ts"
+import type { FileInfo, Snapshot, Upload } from "./rpc.ts"
 
-interface Entry { hash: string; size: number; zstdSize: number; stamp: string }
+interface Entry { hash: string; size: number }
 interface Manifest { version: 2; files: Record<string, Entry> }
 
 const xdg = process.env.XDG_DATA_HOME || join(homedir(), ".local/share")
 const base = process.env.XDG_DATA_HOME || (process.platform === "win32" ? process.env.LOCALAPPDATA || xdg :
   process.platform === "darwin" ? join(homedir(), "Library/Application Support") : xdg)
-export const root = join(base, "voxpane", "artifacts-v2")
-export const objects = join(root, "objects")
+const root = join(base, "voxpane", "artifacts-v2")
+const objects = join(root, "objects")
 const host = globalThis as typeof globalThis & { voxpaneSessions?: Map<string, Promise<void>> }
 const sessions = host.voxpaneSessions ??= new Map()
 const MiB = 1024 * 1024
@@ -50,18 +50,13 @@ function objectPath(hash: string) {
   return join(objects, hash.slice(0, 2), hash)
 }
 
-export async function manifest(path: string): Promise<Manifest | undefined> {
+async function manifest(path: string): Promise<Manifest | undefined> {
   let text
   try { text = await readFile(path, "utf8") }
   catch (e) { if (missing(e)) return; throw e }
   const parsed: Manifest = JSON.parse(text)
   if (parsed.version !== 2 || !parsed.files || typeof parsed.files !== "object" || Array.isArray(parsed.files))
     throw Error("Unsupported artifact manifest")
-  for (const { size, zstdSize } of Object.values(parsed.files)) {
-    if (!Number.isSafeInteger(size) || size < 0 || size > budget ||
-        !Number.isSafeInteger(zstdSize) || zstdSize <= 0 || zstdSize > size + Math.floor(size / 64) + MiB)
-      throw Error("Invalid artifact size")
-  }
   return parsed
 }
 
@@ -76,14 +71,8 @@ async function syncDirectory(path: string) {
 async function publishTemp(temp: string, dest: string) {
   try { await link(temp, dest) }
   catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "EEXIST") return false
-    throw e
+    if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e
   }
-  return true
-}
-
-function stamp(s: BigIntStats) {
-  return [s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs].join(":")
 }
 
 async function* chunks(file: FileHandle, remaining: number) {
@@ -96,21 +85,7 @@ async function* chunks(file: FileHandle, remaining: number) {
   }
 }
 
-async function archive(file: FileHandle, info: BigIntStats, previous: Entry | undefined): Promise<Entry> {
-  const size = Number(info.size)
-  const key = stamp(info)
-  // Windows timestamps may not reflect an open writer. On coarse filesystems
-  // prefer a cache miss to accidentally reusing a previous file's contents.
-  if (process.platform !== "win32" && info.ino && info.ctimeNs % 1_000_000n !== 0n &&
-      previous?.stamp === key && previous.size === size) {
-    const stored = await lstat(objectPath(previous.hash)).catch(e => { if (!missing(e)) throw e })
-    if (stored?.isFile() && stored.size === previous.zstdSize) return previous
-  }
-
-  return store(size, key, chunks(file, size))
-}
-
-async function store(size: number, key: string, source: AsyncIterable<Buffer> | Buffer[]): Promise<Entry> {
+async function store(size: number, source: AsyncIterable<Buffer> | Buffer[]): Promise<Entry> {
   const temp = join(objects, randomUUID())
   const output = await open(temp, "wx", 0o600)
   try {
@@ -142,7 +117,7 @@ async function store(size: number, key: string, source: AsyncIterable<Buffer> | 
     }
     const stored = await lstat(dest)
     if (!stored.isFile() || !stored.size) throw Error("Damaged artifact")
-    return { hash: id, size, stamp: key, zstdSize: stored.size }
+    return { hash: id, size }
   } finally {
     await output.close()
     await unlink(temp)
@@ -161,8 +136,6 @@ async function publish(snapshot: Snapshot, workspace: string) {
   const dir = directory(snapshot)
   const dest = join(dir, snapshot.messageId + ".json")
   if (await exists(dest)) return
-  const latest = join(dir, "latest.json")
-  const previous = await manifest(latest)
   const files: Record<string, Entry> = Object.create(null)
   let count = 0
   let bytes = 0
@@ -180,20 +153,19 @@ async function publish(snapshot: Snapshot, workspace: string) {
       const source = join(workspace, path)
       const file = await open(source, flags)
       try {
-        const info = await file.stat({ bigint: true })
-        if (!info.isFile() || info.nlink !== 1n) throw Error("Linked artifact")
-        if ((bytes += Number(info.size)) > budget) throw Error(`Snapshot exceeds ${budget / MiB} MiB`)
-        const old = previous && Object.hasOwn(previous.files, path) ? previous.files[path] : undefined
+        const info = await file.stat()
+        if (!info.isFile() || info.nlink !== 1) throw Error("Linked artifact")
+        if ((bytes += info.size) > budget) throw Error(`Snapshot exceeds ${budget / MiB} MiB`)
         // Best effort: the model can still edit the workspace during traversal.
-        files[path] = await archive(file, info, old)
+        files[path] = await store(info.size, chunks(file, info.size))
       } finally { await file.close() }
     }
   }
   await tree("")
-  if (count) await publishManifest(dir, dest, files, latest)
+  if (count) await publishManifest(dir, dest, files)
 }
 
-async function publishManifest(dir: string, dest: string, files: Manifest["files"], latest?: string) {
+async function publishManifest(dir: string, dest: string, files: Manifest["files"]) {
   const temp = join(dir, randomUUID())
   const output = await open(temp, "wx", 0o600)
   try {
@@ -201,28 +173,14 @@ async function publishManifest(dir: string, dest: string, files: Manifest["files
       await output.writeFile(JSON.stringify({ version: 2, files }))
       await output.sync()
     } finally { await output.close() }
-    if (await publishTemp(temp, dest)) {
-      // latest is a cache only. Never edit its contents in place.
-      if (latest) await rename(temp, latest)
-      await syncDirectory(dir)
-    }
-  } finally {
-    await unlink(temp).catch(e => { if (!missing(e)) throw e })
-  }
+    await publishTemp(temp, dest)
+    await syncDirectory(dir)
+  } finally { await unlink(temp) }
 }
 
 // Shared across plugin locations. A failed operation must not block the next turn.
 async function writeSession<T>(sessionId: string, run: () => Promise<T>) {
-  const write = (sessions.get(sessionId) ?? Promise.resolve()).then(async () => {
-    // Announce writers before checking the collector's marker and vice versa.
-    await mkdir(root, { recursive: true, mode: 0o700 })
-    const marker = join(root, `writer-${randomUUID()}`)
-    await mkdir(marker)
-    try {
-      if (await exists(join(root, "collecting"))) throw Error("Artifact maintenance in progress")
-      return await run()
-    } finally { await rmdir(marker) }
-  })
+  const write = (sessions.get(sessionId) ?? Promise.resolve()).then(run)
   const tail = write.then(() => {}, () => {})
   sessions.set(sessionId, tail)
   try { return await write }
@@ -261,9 +219,7 @@ async function install(temp: string, folder: string, name: string) {
   throw Error("Too many attachments with the same name")
 }
 
-// Input manifests contain just this message's originals. They must never
-// replace latest.json, the incremental cache for whole-workspace snapshots.
-// A repeated delivery keeps the files of the first one.
+// Input manifests contain just this message's originals. A repeated delivery keeps the files of the first one.
 export async function receive<T>(snapshot: Snapshot, workspace: string, uploads: readonly Upload[],
   accept: (attachments: FileInfo[]) => Promise<T>) {
   // OpenCode owns the recording. Only additional files need a snapshot.
@@ -295,7 +251,7 @@ export async function receive<T>(snapshot: Snapshot, workspace: string, uploads:
       const files: Manifest["files"] = Object.create(null)
       const attachments = []
       for (const { name, temp, bytes } of pending) {
-        const entry = await store(bytes.length, "", [bytes])
+        const entry = await store(bytes.length, [bytes])
         const path = await install(temp, folder, name)
         files[path] = entry
         attachments.push({ path, hash: entry.hash, size: entry.size })
@@ -306,7 +262,7 @@ export async function receive<T>(snapshot: Snapshot, workspace: string, uploads:
   } finally { await rm(stage, { recursive: true, force: true }) }
 }
 
-// Publish only the lookup data the client needs. File stamps stay on the server.
+// Older manifests also contain metadata the client does not need.
 export async function answerManifest(input: Snapshot) {
   const snapshot = await manifest(join(directory(input), input.messageId + ".json"))
   if (!snapshot) return null
@@ -316,17 +272,4 @@ export async function answerManifest(input: Snapshot) {
     return { path, hash, size }
   })
   return { directory: objects, encoding: "zstd" as const, files }
-}
-
-export async function download(input: Artifact) {
-  const { messageId, path } = input
-  validate(path)
-  const dir = directory(input)
-  const snapshot = await manifest(join(dir, messageId + ".json"))
-  if (!snapshot) throw Error("Snapshot not found")
-  if (!Object.hasOwn(snapshot.files, path)) throw Error("File not in snapshot")
-  const { hash, size, zstdSize } = snapshot.files[path]
-  const info = await lstat(objectPath(hash))
-  if (!info.isFile() || info.size !== zstdSize) throw Error("Damaged artifact")
-  return { directory: objects, hash, size, encoding: "zstd" as const }
 }

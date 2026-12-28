@@ -64,7 +64,6 @@ fn pdf_asset<'a>(id: &str, path: &'a str) -> Result<&'a str> {
 pub async fn serve_pdf(
     app: &AppHandle,
     api: &Client,
-    session: &str,
     snapshot: &Snapshot,
     id: &str,
     file: &str,
@@ -76,7 +75,7 @@ pub async fn serve_pdf(
             "text/html; charset=utf-8",
             include_bytes!("../frontend/pdf.html").to_vec(),
         ),
-        "document.pdf" => ("application/pdf", api.file(session, snapshot, file).await?),
+        "document.pdf" => ("application/pdf", api.file(snapshot, file).await?),
         _ => {
             let asset = app
                 .asset_resolver()
@@ -142,13 +141,12 @@ fn resolve<'a>(id: &str, path: &'a str) -> Result<(&'a str, &'static str)> {
 
 pub async fn serve(
     api: &Client,
-    session: &str,
     snapshot: &Snapshot,
     id: &str,
     path: &str,
 ) -> Result<Response<Vec<u8>>> {
     let (file, kind) = resolve(id, path)?;
-    let data = api.file(session, snapshot, file).await?;
+    let data = api.file(snapshot, file).await?;
     let policy = if cfg!(target_os = "android") && kind.starts_with("image/") {
         "private, max-age=300, immutable"
     } else {

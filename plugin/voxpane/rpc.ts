@@ -11,19 +11,20 @@ function strict<T extends S.ConstraintDecoder<unknown>>(schema: T) {
 const text = S.NonEmptyString
 const empty = strict(S.Record(S.String, S.Never))
 const snapshot = S.Struct({ sessionId: text, messageId: text })
-const artifact = S.Struct({ ...snapshot.fields, path: text })
 const size = S.Finite.check(S.isGreaterThanOrEqualTo(0))
 const file = S.Struct({ path: text, hash: text, size })
-const archive = { directory: text, encoding: S.Literal("zstd") }
-const manifest = S.Struct({ ...archive, files: S.Array(file) })
-const modelInfo = S.Struct({ id: text, name: text, variants: S.Array(text) })
+const manifest = S.Struct({ directory: text, encoding: S.Literal("zstd"), files: S.Array(file) })
+const legacyModel = S.Struct({ id: text, name: text, variants: S.Array(text) })
+const modelInfo = S.Struct({ ...legacyModel.fields, audio: S.Boolean })
+// Newest first, until the list holds four models including one with audio input.
+const catalog = S.Struct({ models: S.Array(modelInfo), recent: S.Array(text) })
 
 const upload = S.Struct({ name: text, data: S.String, region: S.optionalKey(S.Boolean) })
 const voiceSend = S.Struct({
-  sessionId: text, id: text, ogg: text, listener: S.String, fallbackListener: S.optionalKey(text),
-  // Desktop and Android still send questions: true alongside the optional reply.
-  questions: S.optionalKey(S.Boolean), question: S.optionalKey(S.String),
+  sessionId: text, id: text, ogg: text, listener: S.String, question: S.optionalKey(S.String),
   files: S.Array(upload).check(S.isMaxLength(16)),
+  // Sent by clients up to 0.9.1.
+  fallbackListener: S.optionalKey(text), questions: S.optionalKey(S.Boolean),
 })
 const updateRequest = S.Struct({ id: text, after: S.optionalKey(S.String) })
 const question = S.Struct({
@@ -43,12 +44,13 @@ const update = S.Struct({
     id: text, text: S.String, model: S.String, seconds: S.Finite, manifest: S.NullOr(manifest),
   })),
 })
+const failure = S.Struct({ id: text, error: text, deleted: S.optionalKey(S.Boolean) })
 const createSession = S.Struct({ location: S.Struct({ directory: text }), model: text.check(S.isMaxLength(512)) })
 
 export type Snapshot = typeof snapshot.Type
-export type Artifact = typeof artifact.Type
 export type FileInfo = typeof file.Type
 export type ModelInfo = typeof modelInfo.Type
+export type Catalog = typeof catalog.Type
 export type Upload = typeof upload.Type
 export type VoiceSend = typeof voiceSend.Type
 export type UpdateRequest = typeof updateRequest.Type
@@ -63,16 +65,14 @@ export const rpc = Rpc.define({
     },
     voice_update: {
       input: strict(S.Struct({ sessions: S.Array(updateRequest).check(S.isBetweenLength(1, 64)) })),
-      output: strict(S.Struct({ sessions: S.Array(S.Union([update, status, S.Struct({ id: text, error: text })])) })),
+      output: strict(S.Struct({ sessions: S.Array(S.Union([update, status, failure])) })),
     },
-    artifact_download: {
-      input: strict(artifact),
-      output: strict(S.Struct({ ...archive, hash: text, size })),
-    },
+    models: { input: empty, output: strict(catalog) },
+    // Clients up to 0.9.1 call list_models and recent_models.
     list_models: {
       input: empty,
       output: strict(S.Struct({
-        models: S.Array(modelInfo), externalModels: S.Array(modelInfo), lastAudioModel: S.String, liveModelSwitch: S.Boolean,
+        models: S.Array(legacyModel), externalModels: S.Array(legacyModel), lastAudioModel: S.String, liveModelSwitch: S.Boolean,
       })),
     },
     recent_models: { input: empty, output: strict(S.Struct({ models: S.Array(text) })) },

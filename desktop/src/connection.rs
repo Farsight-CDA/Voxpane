@@ -152,7 +152,10 @@ pub fn save_model(app: &AppHandle, model: &str, listening: bool) -> Result<()> {
     if listening {
         ensure!(!s.recording, "Finish recording first");
         ensure!(
-            s.models.iter().any(|m| m.audio && m.supports(model)),
+            s.catalog
+                .models
+                .iter()
+                .any(|m| m.audio && m.supports(model)),
             "Select an available listening model"
         );
     }
@@ -517,7 +520,7 @@ pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<()> {
             };
             // Do not cancel a passkey dialog, a redeemed link, or a switch after
             // committing the selection. Only saved profiles have a cancel action.
-            let models = if op == "select" {
+            let catalog = if op == "select" {
                 let (tx, rx) = tokio::sync::oneshot::channel();
                 if let Some(p) = &mut state(app).progress.pending {
                     p.cancel = Some(tx);
@@ -542,7 +545,7 @@ pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<()> {
                 op != "pair",
             )?;
             Ok(Some((
-                (api, models),
+                (api, catalog),
                 Session {
                     id: profile,
                     sessions,
@@ -600,7 +603,7 @@ pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<()> {
             },
             ..Default::default()
         };
-        s.models.clear();
+        s.catalog = Default::default();
         s.notice = None;
         s.listening_model = target
             .as_ref()
@@ -616,11 +619,11 @@ pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<()> {
             let _ = w.destroy();
         }
     }
-    if let Some((api, models)) = api {
+    if let Some((api, catalog)) = api {
         state(app).listener = Some(tauri::async_runtime::spawn(crate::network(
             app.clone(),
             api,
-            Some(models),
+            Some(catalog),
         )));
     }
     Ok(())
@@ -647,7 +650,7 @@ pub fn disconnected(app: &AppHandle, error: &anyhow::Error) {
     offline(app);
     let profile = {
         let mut s = state(app);
-        s.models.clear();
+        s.catalog = Default::default();
         s.connection.active = false;
         s.progress.failure = Some(Failure::new(
             s.connection.id.clone(),

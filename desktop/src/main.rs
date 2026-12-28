@@ -27,7 +27,7 @@ mod win_input;
 mod windows;
 
 use anyhow::{ensure, Context, Result};
-use client::{Client, Model, Page, Question, VoiceTarget};
+use client::{Catalog, Client, Page, Question, VoiceTarget};
 use conversation::Signal;
 use futures_util::StreamExt;
 use outbox::{Outbox, Recording};
@@ -128,7 +128,7 @@ struct State {
     switching: bool,
     listener: Option<tauri::async_runtime::JoinHandle<()>>,
     client: Option<Client>,
-    models: Vec<Model>,
+    catalog: Catalog,
     listening_model: String,
     prefs: Preferences,
     cards: HashMap<String, Card>,
@@ -168,15 +168,15 @@ fn notice(app: &AppHandle, message: &str) {
         tray::refresh(&app);
     });
 }
-async fn listen(app: &AppHandle, api: &Client, models: &mut Option<Vec<Model>>) -> Result<()> {
+async fn listen(app: &AppHandle, api: &Client, catalog: &mut Option<Catalog>) -> Result<()> {
     let mut stream = api.subscribe().await?;
-    let models = match models.take() {
-        Some(models) => models,
+    let catalog = match catalog.take() {
+        Some(catalog) => catalog,
         None => timeout(Duration::from_secs(5), api.models()).await??,
     };
     {
         let mut s = state(app);
-        s.models = models;
+        s.catalog = catalog;
         s.client = Some(api.clone());
         s.progress.retry = None;
     }
@@ -231,9 +231,9 @@ async fn listen(app: &AppHandle, api: &Client, models: &mut Option<Vec<Model>>) 
 }
 
 // Connecting has already loaded the models. Load them again only after a reconnect.
-async fn network(app: AppHandle, connection: Client, mut models: Option<Vec<Model>>) {
+async fn network(app: AppHandle, connection: Client, mut catalog: Option<Catalog>) {
     let mut attempt = 0;
-    while let Err(e) = listen(&app, &connection, &mut models).await {
+    while let Err(e) = listen(&app, &connection, &mut catalog).await {
         if conversation::permanent(&e) {
             connection::disconnected(&app, &e);
             break;
@@ -298,7 +298,13 @@ impl Card {
 impl State {
     fn default_model(&self) -> Result<String> {
         if self.prefs.model.is_empty() {
-            Ok(self.models.first().context("No audio models")?.id.clone())
+            Ok(self
+                .catalog
+                .models
+                .first()
+                .context("No audio models")?
+                .id
+                .clone())
         } else {
             Ok(self.prefs.model.clone())
         }
@@ -323,12 +329,12 @@ impl State {
         std::mem::take(&mut self.recording_canceled)
     }
 
-    fn listening_choice(&self) -> String {
-        client::listening_choice(&self.models, &self.listening_model)
+    fn listener(&self) -> String {
+        self.catalog.listener(&self.listening_model)
     }
 
-    fn listener_for(&self, choice: &str) -> Result<Option<String>> {
-        client::listener_for(&self.models, choice, &self.listening_model)
+    fn check(&self, choice: &str) -> Result<()> {
+        self.catalog.check(choice, &self.listening_model)
     }
 }
 
@@ -552,24 +558,13 @@ fn submit(
     app: &AppHandle,
     target: Option<String>,
     model: String,
-    listener: Option<String>,
+    listener: String,
     ogg: Vec<u8>,
     interrupted: bool,
     draft: Value,
 ) -> Result<()> {
     let mut recording = Recording::new(ogg, listener, Default::default());
     let mut held = interrupted.then_some("Interrupted");
-    {
-        let s = state(app);
-        if let Some(card) = target.as_ref().and_then(|label| s.cards.get(label)) {
-            if let Ok(listener) = s.listener_for(&card.model) {
-                recording.listener = listener;
-            }
-        }
-        if recording.listener.is_none() {
-            recording.fallback_listener = client::fallback_listener(&s.models, &s.listening_model);
-        }
-    }
     let label = if let Some(label) = target {
         let mut s = state(app);
         let card = s.cards.get_mut(&label).context("Card closed")?;
@@ -748,7 +743,7 @@ fn record(
         let listener = if card.is_some_and(|c| c.stopping || (c.busy && c.started.is_none())) {
             Err(anyhow::anyhow!("Finishing the current answer"))
         } else {
-            s.listener_for(&model)
+            s.check(&model).map(|()| s.listener())
         };
         // The global shortcut follows the expanded dialog on the focused card.
         let draft = match &trigger {

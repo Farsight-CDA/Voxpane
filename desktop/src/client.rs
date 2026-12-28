@@ -156,54 +156,48 @@ pub struct Model {
     pub id: String,
     pub name: String,
     pub variants: Vec<String>,
-    #[serde(skip_deserializing)]
     pub audio: bool,
-    #[serde(skip)]
-    pub last_used: bool,
-    #[serde(skip)]
-    live_switch: bool,
 }
-// Without a choice, the audio model used last listens. Low reasoning keeps the transcription fast.
-pub fn listening_choice(models: &[Model], saved: &str) -> String {
-    let mut audio = models.iter().filter(|m| m.audio);
-    let last = audio.clone().find(|m| m.last_used).or_else(|| audio.next());
-    match last {
-        Some(model) if saved.is_empty() => {
-            let low = format!("{}#low", model.id);
-            if model.supports(&low) {
-                low
-            } else {
-                model.id.clone()
-            }
+
+#[derive(Clone, Default, Deserialize)]
+pub struct Catalog {
+    pub models: Vec<Model>,
+    // Latest first, each with its reasoning level.
+    pub recent: Vec<String>,
+}
+
+impl Catalog {
+    // Without a choice, the audio model used last listens. Low reasoning keeps the transcription fast.
+    pub fn listener(&self, saved: &str) -> String {
+        if !saved.is_empty() {
+            return saved.to_owned();
         }
-        _ => saved.to_owned(),
+        let audio = |choice: &String| self.models.iter().find(|m| m.audio && m.supports(choice));
+        let last = self.recent.iter().find_map(audio);
+        let Some(model) = last.or_else(|| self.models.iter().find(|m| m.audio)) else {
+            return String::new();
+        };
+        let low = format!("{}#low", model.id);
+        if model.supports(&low) {
+            low
+        } else {
+            model.id.clone()
+        }
     }
-}
 
-pub fn listener_for(models: &[Model], choice: &str, saved: &str) -> Result<Option<String>> {
-    let model = models
-        .iter()
-        .find(|m| m.supports(choice))
-        .context("Select an available model")?;
-    if model.audio {
-        return Ok(None);
+    // Check before the user speaks. The plugin decides whether a recording needs the listening model.
+    pub fn check(&self, choice: &str, saved: &str) -> Result<()> {
+        let model = self.models.iter().find(|m| m.supports(choice));
+        if model.context("Select an available model")?.audio {
+            return Ok(());
+        }
+        let listener = self.listener(saved);
+        ensure!(
+            self.models.iter().any(|m| m.audio && m.supports(&listener)),
+            "Choose an available listening model in the model picker"
+        );
+        Ok(())
     }
-    let listener = listening_choice(models, saved);
-    ensure!(
-        models.iter().any(|m| m.audio && m.supports(&listener)),
-        "Choose an available listening model in the model picker"
-    );
-    Ok(Some(listener))
-}
-
-// Older plugins reject unrecognized voice_send fields. Native recordings
-// still work with them, even if a saved listening model is no longer available.
-pub fn fallback_listener(models: &[Model], saved: &str) -> Option<String> {
-    let choice = listening_choice(models, saved);
-    models
-        .iter()
-        .any(|m| m.live_switch && m.audio && m.supports(&choice))
-        .then_some(choice)
 }
 
 #[test]
@@ -213,35 +207,33 @@ fn listener_selection() {
         name: id.into(),
         audio,
         variants: vec!["low".into()],
-        last_used: false,
-        live_switch: false,
     };
-    let mut models = [
-        model("text", false),
-        model("voice", true),
-        model("last", true),
-    ];
-    assert_eq!(listener_for(&models, "voice", "missing").unwrap(), None);
-    let automatic = |models: &[Model]| listener_for(models, "text", "").unwrap().unwrap();
-    assert_eq!(automatic(&models), "voice#low");
-    assert_eq!(fallback_listener(&models, ""), None);
-    models[1].live_switch = true;
-    assert_eq!(fallback_listener(&models, "").as_deref(), Some("voice#low"));
-    assert_eq!(fallback_listener(&models, "missing"), None);
-    models[2].last_used = true;
-    assert_eq!(automatic(&models), "last#low");
-    models[2].variants.clear();
-    assert_eq!(automatic(&models), "last");
-    assert_eq!(
-        listener_for(&models, "text", "voice#low")
-            .unwrap()
-            .as_deref(),
-        Some("voice#low")
-    );
-    assert!(listener_for(&models[..1], "text", "").is_err());
-    for bad in ["missing", "voice#bad", "text"] {
-        assert!(listener_for(&models, "text", bad).is_err());
+    let mut catalog = Catalog {
+        models: vec![
+            model("text", false),
+            model("voice", true),
+            model("last", true),
+        ],
+        recent: vec![],
+    };
+    assert!(catalog.check("voice", "missing").is_ok());
+    assert_eq!(catalog.listener(""), "voice#low");
+    catalog.recent = ["text", "last", "voice"].map(String::from).into();
+    assert_eq!(catalog.listener(""), "last#low");
+    catalog.models[2].variants.clear();
+    assert_eq!(catalog.listener(""), "last");
+    assert_eq!(catalog.listener("voice#low"), "voice#low");
+    for (saved, usable) in [
+        ("", true),
+        ("voice#low", true),
+        ("missing", false),
+        ("voice#bad", false),
+        ("text", false),
+    ] {
+        assert_eq!(catalog.check("text", saved).is_ok(), usable, "{saved}");
     }
+    catalog.models.truncate(1);
+    assert!(catalog.check("text", "").is_err());
 }
 
 impl Model {
@@ -275,6 +267,8 @@ pub struct Page {
 // manifest even when the user has already moved on to another answer.
 #[derive(Clone, Default)]
 pub struct Snapshot {
+    // Names cached resources on Android.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     pub message: String,
     manifest: Option<Arc<Manifest>>,
 }
@@ -653,30 +647,26 @@ impl Client {
             .await?
             .error_for_status()?)
     }
-    pub async fn models(&self) -> Result<Vec<Model>> {
-        let mut result = self.rpc("list_models", json!({})).await?;
-        let mut models: Vec<Model> = serde_json::from_value(result["models"].take())?;
-        ensure!(!models.is_empty(), "No audio models available");
-        for model in &mut models {
-            model.audio = true;
-            model.last_used = result["lastAudioModel"] == model.id.as_str();
-            model.live_switch = result["liveModelSwitch"] == true;
-        }
-        if let Some(external) = result.get_mut("externalModels") {
-            models.extend(serde_json::from_value::<Vec<Model>>(external.take())?);
-        }
-        models.sort_by(|a, b| {
+    pub async fn models(&self) -> Result<Catalog> {
+        let mut catalog: Catalog = serde_json::from_value(self.rpc("models", json!({})).await?)?;
+        ensure!(
+            catalog.models.iter().any(|m| m.audio),
+            "No audio models available"
+        );
+        catalog.models.sort_by(|a, b| {
             (!a.audio, a.id.split('/').next(), &a.name).cmp(&(
                 !b.audio,
                 b.id.split('/').next(),
                 &b.name,
             ))
         });
-        Ok(models)
+        Ok(catalog)
     }
+    // Other clients may have used different models since connecting.
     pub async fn recent_models(&self) -> Result<Value> {
-        let mut result = self.rpc("recent_models", json!({})).await?;
-        Ok(result["models"].take())
+        let mut recent = self.models().await?.recent;
+        recent.truncate(4);
+        Ok(json!(recent))
     }
     pub async fn create(&self, model: &str) -> Result<String> {
         let location = self
@@ -791,9 +781,6 @@ impl Client {
             ogg: String,
             listener: &'a str,
             #[serde(skip_serializing_if = "Option::is_none")]
-            fallback_listener: Option<&'a str>,
-            questions: bool,
-            #[serde(skip_serializing_if = "Option::is_none")]
             question: Option<&'a str>,
             files: &'a [Upload],
         }
@@ -801,9 +788,7 @@ impl Client {
             session_id: session,
             id,
             ogg: STANDARD.encode(ogg),
-            listener: listener.as_deref().unwrap_or_default(),
-            fallback_listener: recording.fallback_listener.as_deref(),
-            questions: true,
+            listener,
             question,
             files,
         };
@@ -905,22 +890,6 @@ impl Client {
         }
         Ok(serde_json::from_value(item)?)
     }
-    pub async fn exists(&self, session: &str) -> Result<bool> {
-        ensure!(response::id(session, "ses_"), "Invalid session ID");
-        let response = self
-            .http
-            .get(format!("{}/api/session/{session}", self.server))
-            .timeout(Duration::from_secs(10))
-            .send()
-            .await?;
-        if response.status() == reqwest::StatusCode::NOT_FOUND {
-            return Ok(false);
-        }
-        let info = response.error_for_status()?.json::<Value>().await?["data"].take();
-        ensure!(is_voice(&info, session), "Not a voice conversation");
-        Ok(true)
-    }
-
     // The first update holds the whole conversation. None means that it was deleted.
     pub async fn load(&self, session: &str, others: Vec<Value>) -> Result<Option<Loaded>> {
         let missed = self.loads.begin(session);
@@ -928,10 +897,10 @@ impl Client {
         requests.extend(others);
         let mut others = self.voice_updates(&requests).await?;
         let item = others.remove(0);
+        if item["deleted"] == true {
+            return Ok(None);
+        }
         if let Some(error) = item["error"].as_str() {
-            if matches!(self.exists(session).await, Ok(false)) {
-                return Ok(None);
-            }
             anyhow::bail!("{error}");
         }
         let mut update = serde_json::from_value(item)?;
@@ -967,9 +936,9 @@ impl Client {
         );
         Ok(pages)
     }
-    pub async fn file(&self, session: &str, snapshot: &Snapshot, path: &str) -> Result<Vec<u8>> {
+    pub async fn file(&self, snapshot: &Snapshot, path: &str) -> Result<Vec<u8>> {
         const INLINE_LIMIT: u64 = 16 * 1024 * 1024;
-        let download = self.download(session, snapshot, path).await?;
+        let download = self.download(snapshot, path)?;
         ensure!(
             download.size <= INLINE_LIMIT,
             "Resource exceeds 16 MiB. Use a download link."
@@ -982,45 +951,18 @@ impl Client {
         Ok(data)
     }
 
-    // Resolve metadata before opening the picker. No file bytes are requested
+    // Check metadata before opening the picker. No file bytes are requested
     // until the user has selected a destination.
-    pub async fn download(
-        &self,
-        session: &str,
-        snapshot: &Snapshot,
-        path: &str,
-    ) -> Result<Download> {
+    pub fn download(&self, snapshot: &Snapshot, path: &str) -> Result<Download> {
         ensure!(response::path(path), "Invalid artifact path");
-        if let Some(manifest) = &snapshot.manifest {
-            // A published manifest is authoritative, including for absent paths.
-            let file = manifest
-                .files
-                .iter()
-                .find(|f| f.path == path)
-                .context("File not in snapshot")?;
-            ensure!(manifest.encoding == "zstd", "Expected Zstd artifact");
-            return self.object(path, &manifest.directory, &file.hash, file.size);
-        }
-        // Older plugins, or an answer that became visible before publication.
-        let meta = self
-            .rpc(
-                "artifact_download",
-                json!({
-                    "sessionId":session,"messageId":snapshot.message,"path":path
-                }),
-            )
-            .await
-            .with_context(|| format!("Could not download {path}"))?;
-        let size = meta["size"].as_u64().context("Missing download size")?;
-        ensure!(meta["encoding"] == "zstd", "Expected Zstd artifact");
-        let directory = meta["directory"]
-            .as_str()
-            .context("Missing object directory")?;
-        let hash = meta["hash"].as_str().context("Missing object hash")?;
-        self.object(path, directory, hash, size)
-    }
-
-    fn object(&self, path: &str, directory: &str, hash: &str, size: u64) -> Result<Download> {
+        let manifest = snapshot.manifest.as_ref().context("Answer has no files")?;
+        let Artifact { hash, size, .. } = manifest
+            .files
+            .iter()
+            .find(|f| f.path == path)
+            .context("File not in snapshot")?;
+        let (directory, size) = (&manifest.directory, *size);
+        ensure!(manifest.encoding == "zstd", "Expected Zstd artifact");
         ensure!(
             size <= 512 * 1024 * 1024
                 && !directory.is_empty()
@@ -1151,15 +1093,6 @@ fn spoken(multiple: bool) -> Value {
     }
 }
 
-fn is_voice(info: &Value, session: &str) -> bool {
-    info["projectID"]
-        .as_str()
-        .is_some_and(|id| id.starts_with("scratch-"))
-        && info["metadata"]["voxpane"]["voiceSessionID"] == session
-        && info["parentID"].is_null()
-        && info["fork"].is_null()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1204,7 +1137,7 @@ mod tests {
     fn discarded_question_parts_are_not_rescued() {
         let mut takes = Takes::default();
         let outbox = Outbox::default();
-        let recording = || Recording::new(b"OggS".to_vec(), None, Default::default());
+        let recording = || Recording::new(b"OggS".to_vec(), String::new(), Default::default());
         takes.hold("frm_a", "q0", recording());
         takes.hold("frm_a", "q1", recording());
         takes.discard(&json!({"id":"frm_b","key":"q1"})).unwrap();
@@ -1267,41 +1200,47 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn only_missing_session_metadata_means_deleted() -> Result<()> {
-        use std::io::{BufRead, BufReader, Write};
+    async fn only_the_plugin_reports_a_conversation_as_deleted() -> Result<()> {
+        use std::io::{BufRead, BufReader, Read, Write};
         let server = std::net::TcpListener::bind("127.0.0.1:0")?;
         let api = Client::authenticated(format!("http://{}", server.local_addr()?), "test", true)?;
         let worker = std::thread::spawn(move || {
-            for status in [
-                "404 Not Found",
-                "503 Unavailable",
-                "403 Forbidden",
-                "200 OK",
+            for item in [
+                json!({"id":"ses_a","error":"Session not found: ses_a","deleted":true}),
+                json!({"id":"ses_a","error":"Session unavailable."}),
             ] {
                 let (mut socket, _) = server.accept().unwrap();
-                for line in BufReader::new(&socket).lines() {
-                    if line.unwrap().is_empty() {
+                let mut reader = BufReader::new(&socket);
+                let mut length = 0;
+                for line in reader.by_ref().lines() {
+                    let line = line.unwrap().to_ascii_lowercase();
+                    if line.is_empty() {
                         break;
                     }
+                    if let Some(value) = line.strip_prefix("content-length: ") {
+                        length = value.parse().unwrap();
+                    }
                 }
+                reader.read_exact(&mut vec![0; length]).unwrap();
+                let body = json!({"output":{"sessions":[item]}}).to_string();
                 write!(
                     socket,
-                    "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: 2\r\n\r\n{{}}"
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
                 )
                 .unwrap();
             }
         });
-        assert!(!api.exists("ses_a").await?);
-        for _ in 0..3 {
-            assert!(api.exists("ses_a").await.is_err());
-        }
+        assert!(api.load("ses_a", vec![]).await?.is_none());
+        let error = api.load("ses_a", vec![]).await.err().unwrap();
+        assert_eq!(error.to_string(), "Session unavailable.");
         worker.join().unwrap();
         Ok(())
     }
 
     #[tokio::test]
     async fn download_streams_verified_objects_only_after_picking() -> Result<()> {
-        use std::io::{BufRead, BufReader, Read};
+        use std::io::{BufRead, BufReader};
         let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
         let api =
             Client::authenticated(format!("http://{}", listener.local_addr()?), "test", true)?;
@@ -1312,142 +1251,96 @@ mod tests {
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect::<String>();
+        let digest = hash.clone();
         let server = std::thread::spawn(move || -> Result<()> {
             enum Reply {
-                Metadata(usize),
-                MissingEncoding,
                 Original,
                 Short,
                 Corrupt,
                 TruncatedFrame,
             }
             use Reply::*;
-            let limit = 512 * 1024 * 1024;
-            let size = data.len();
-            let replies = [
-                Metadata(limit), // picker cancelled
-                Metadata(size),
-                Original,
-                Metadata(size),
-                Short,
-                Metadata(size),
-                Corrupt,
-                Metadata(limit + 1),
-                Metadata(size),
-                TruncatedFrame,
-                Metadata(size - 1),
-                Original,
-                MissingEncoding,
-            ];
-            for reply in replies {
+            for reply in [Original, Short, Corrupt, TruncatedFrame, Original] {
                 let (mut socket, _) = listener.accept()?;
-                let mut reader = BufReader::new(&socket);
-                let mut lines = reader.by_ref().lines();
-                let request = lines.next().unwrap()?;
-                let mut len = 0;
+                let mut lines = BufReader::new(&socket).lines();
+                assert_eq!(
+                    lines.next().unwrap()?,
+                    format!(
+                        "GET /api/fs/read/{}/{digest}?location%5Bdirectory%5D=%2Fobjects+dir HTTP/1.1",
+                        &digest[..2]
+                    )
+                );
                 let mut authenticated = false;
                 for line in lines {
                     let header = line?.to_ascii_lowercase();
                     if header.is_empty() {
                         break;
                     }
-                    if let Some(value) = header.strip_prefix("content-length: ") {
-                        len = value.parse()?
-                    }
                     authenticated |= header.starts_with("authorization: basic ");
                 }
                 assert!(authenticated);
-                if !matches!(reply, Metadata(_) | MissingEncoding) {
-                    assert_eq!(
-                        request,
-                        format!(
-                            "GET /api/fs/read/{}/{hash}?location%5Bdirectory%5D=%2Fobjects+dir HTTP/1.1",
-                            &hash[..2]
-                        )
-                    );
-                    let mut payload = data.clone();
-                    if matches!(reply, Short) {
-                        payload.pop();
-                    }
-                    if matches!(reply, Corrupt) {
-                        payload[0] = 0;
-                    }
-                    let mut frames = zstd::bulk::compress(&payload[..1_000_000], 3)?;
-                    frames.extend(zstd::bulk::compress(&payload[1_000_000..], 3)?);
-                    if matches!(reply, TruncatedFrame) {
-                        // An unfinished frame after all expected bytes is still invalid.
-                        frames.extend_from_slice(&[0x28, 0xb5]);
-                    }
-                    write!(
-                        socket,
-                        "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
-                        frames.len()
-                    )?;
-                    socket.write_all(&frames)?;
-                    continue;
+                let mut payload = data.clone();
+                if matches!(reply, Short) {
+                    payload.pop();
                 }
-                assert_eq!(request, "POST /api/rpc/voxpane/artifact_download HTTP/1.1");
-                let mut body = vec![0; len];
-                reader.read_exact(&mut body)?;
-                let request: Value = serde_json::from_slice(&body)?;
-                assert_eq!(request["input"]["path"], "large.bin");
-                let mut meta = json!({"size":size,"hash":hash,"directory":"/objects dir"});
-                if let Metadata(n) = reply {
-                    meta["size"] = json!(n);
-                    meta["encoding"] = json!("zstd");
+                if matches!(reply, Corrupt) {
+                    payload[0] = 0;
                 }
-                let body = json!({"output":meta}).to_string();
+                let mut frames = zstd::bulk::compress(&payload[..1_000_000], 3)?;
+                frames.extend(zstd::bulk::compress(&payload[1_000_000..], 3)?);
+                if matches!(reply, TruncatedFrame) {
+                    // An unfinished frame after all expected bytes is still invalid.
+                    frames.extend_from_slice(&[0x28, 0xb5]);
+                }
                 write!(
                     socket,
-                    "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
-                    body.len(),
-                    body
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
+                    frames.len()
                 )?;
+                socket.write_all(&frames)?;
             }
             Ok(())
         });
-        let snapshot = Snapshot {
+        let snapshot = |size: usize, encoding: &str| Snapshot {
             message: "msg_a".into(),
-            manifest: None,
+            manifest: Some(Arc::new(Manifest {
+                directory: "/objects dir".into(),
+                encoding: encoding.into(),
+                files: vec![Artifact {
+                    path: "large.bin".into(),
+                    hash: hash.clone(),
+                    size: size as u64,
+                }],
+            })),
         };
-        let download = || api.download("ses_a", &snapshot, "large.bin");
-        drop(download().await?);
+        let size = expected.len();
+        let download = |size| api.download(&snapshot(size, "zstd"), "large.bin");
+        // Nothing is requested until the user has picked a destination.
+        let limit = 512 * 1024 * 1024;
+        drop(download(limit)?);
+        assert!(download(limit + 1).is_err());
+        for (snapshot, path) in [
+            (snapshot(size, "gzip"), "large.bin"),
+            (snapshot(size, "zstd"), "missing.bin"),
+            (snapshot(size, "zstd"), "../large.bin"),
+            (Snapshot::default(), "large.bin"),
+        ] {
+            assert!(api.download(&snapshot, path).is_err());
+        }
         let mut out = Vec::new();
-        download().await?.save(&mut out).await?;
+        download(size)?.save(&mut out).await?;
         assert_eq!(out, expected);
-        for error in ["Incomplete download", "Download checksum mismatch"] {
-            assert_eq!(
-                download()
-                    .await?
-                    .save(&mut std::io::sink())
-                    .await
-                    .unwrap_err()
-                    .to_string(),
-                error
-            );
-        }
-        assert!(download().await.is_err());
-        for error in ["Incomplete Zstd frame", "Oversized download"] {
+        for (size, error) in [
+            (size, "Incomplete download"),
+            (size, "Download checksum mismatch"),
+            (size, "Incomplete Zstd frame"),
+            (size - 1, "Oversized download"),
+        ] {
             let mut out = Vec::new();
-            let err = download().await?.save(&mut out).await.unwrap_err();
-            assert_eq!(err.to_string(), error);
-            if error == "Oversized download" {
-                assert!(out.len() < expected.len());
-            }
+            let result = download(size)?.save(&mut out).await;
+            assert_eq!(result.unwrap_err().to_string(), error);
+            assert!(out.len() <= size);
         }
-        assert!(download().await.is_err());
         server.join().unwrap()
-    }
-    #[test]
-    fn history_ownership() {
-        let mut info =
-            json!({"projectID":"scratch-1","metadata":{"voxpane":{"voiceSessionID":"ses_a"}}});
-        assert!(is_voice(&info, "ses_a"));
-        assert!(!is_voice(&info, "ses_b"));
-        info["parentID"] = Value::Null;
-        info["fork"] = Value::Null;
-        assert!(is_voice(&info, "ses_a"));
-        info["fork"] = json!({});
-        assert!(!is_voice(&info, "ses_a"));
     }
 }

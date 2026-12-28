@@ -35,7 +35,7 @@ struct Document {
 }
 
 pub async fn resource(app: AppHandle, label: String, path: String) -> Result<Response<Vec<u8>>> {
-    let (api, session, snapshot, id, pdf) = {
+    let (api, snapshot, id, pdf) = {
         let s = state(&app);
         let card = s
             .cards
@@ -53,16 +53,15 @@ pub async fn resource(app: AppHandle, label: String, path: String) -> Result<Res
         let page = card.pages.get(doc.index).context("Missing answer")?;
         (
             s.client.clone().context("Disconnected")?,
-            card.session.clone().context("No session")?,
             page.snapshot.clone(),
             doc.id.clone(),
             doc.pdf.clone(),
         )
     };
     if let Some(file) = pdf {
-        return resources::serve_pdf(&app, &api, &session, &snapshot, &id, &file, &path).await;
+        return resources::serve_pdf(&app, &api, &snapshot, &id, &file, &path).await;
     }
-    resources::serve(&api, &session, &snapshot, &id, &path).await
+    resources::serve(&api, &snapshot, &id, &path).await
 }
 
 pub fn resize(window: &Window) -> Result<()> {

@@ -546,7 +546,7 @@ mod tests {
         });
         let files = Arc::new(uploads(json!([{"name":"a","data":"YWJj"}]))?);
         let take = crate::recording::encode(&[500; 9600], 48000)?.unwrap();
-        let recording = crate::outbox::Recording::new(take, None, files.clone());
+        let recording = crate::outbox::Recording::new(take, String::new(), files.clone());
         api.send("ses_a", &recording, None, &|_| {}).await?;
         assert_eq!(fs::read_dir(dir.path())?.count(), 1);
         let object = dir
@@ -555,27 +555,21 @@ mod tests {
         let pages = api.load("ses_a", vec![]).await?.unwrap().pages;
         let snapshot = &pages[0].snapshot;
         assert!(json!(pages[0]).get("snapshot").is_none());
-        assert!(api
-            .file("ses_a", &pages[1].snapshot, "image.png")
-            .await
-            .is_err());
-        assert!(api.file("ses_a", snapshot, "invalid.png").await.is_err());
-        assert!(api.file("ses_a", snapshot, "large.png").await.is_err());
-        assert_eq!(api.file("ses_a", snapshot, "image.png").await?, b"abc");
+        assert!(api.file(&pages[1].snapshot, "image.png").await.is_err());
+        assert!(api.file(snapshot, "invalid.png").await.is_err());
+        assert!(api.file(snapshot, "large.png").await.is_err());
+        assert_eq!(api.file(snapshot, "image.png").await?, b"abc");
         fs::remove_file(&object)?;
-        assert_eq!(api.file("ses_a", snapshot, "image.png").await?, b"abc");
+        assert_eq!(api.file(snapshot, "image.png").await?, b"abc");
         let mut out = Vec::new();
-        api.download("ses_a", snapshot, "file.bin")
-            .await?
-            .save(&mut out)
-            .await?;
+        api.download(snapshot, "file.bin")?.save(&mut out).await?;
         assert_eq!(out, b"abc");
         fs::write(&object, b"bad")?;
-        assert_eq!(api.file("ses_a", snapshot, "image.png").await?, b"abc");
+        assert_eq!(api.file(snapshot, "image.png").await?, b"abc");
         assert_eq!(fs::read(object)?, b"abc");
         server.join().unwrap()?;
         // Reopening the answer still works with the server completely gone.
-        assert_eq!(api.file("ses_a", snapshot, "image.png").await?, b"abc");
+        assert_eq!(api.file(snapshot, "image.png").await?, b"abc");
         Ok(())
     }
 }
