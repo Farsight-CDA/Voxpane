@@ -297,22 +297,51 @@ aside small {
   color: var(--secondary);
   margin: 6px 0 24px;
 }
-#sessionPicker {
-  position: fixed;
-  z-index: 4;
-  bottom: 52px;
-  left: 50%;
-  transform: translateX(-50%);
-  width: min(398px, 100% - 16px);
-  max-height: min(240px, 100vh - 58px);
-  overflow: auto;
-  background: var(--paper);
-  padding: 12px;
-  border: 1px solid;
-  border-radius: 12px;
-  box-shadow: 0 8px 26px #0005;
-  border-color: #465269;
+.pickerWindow {
+  color-scheme: normal;
+  background: transparent;
+  overflow: hidden;
 }
+.pickerWindow body {
+  color-scheme: dark;
+  height: auto;
+  box-shadow: none;
+}
+#sessionPicker {
+  --paper: #1e2430;
+  --shadow: 0 2px 5px #0006, 0 1px 2px #0004;
+  margin: 6px;
+  gap: 0;
+  flex: none;
+}
+#sessionPicker .modelCards { gap: 6px }
+#sessionPicker .modelCard,
+#sessionPicker:has(.modelTools:not([hidden])) {
+  border: 1px solid #566e91;
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+}
+#sessionPicker .modelCard:focus { outline: none }
+#sessionPicker .modelCard:focus-visible { border-color: var(--accent) }
+#sessionPicker:has(.modelTools:not([hidden])) {
+  background: var(--paper);
+  overflow: hidden;
+}
+#sessionPicker .modelTools { padding: 8px 10px }
+#sessionPicker .modelPicker {
+  height: 165px;
+  min-height: 90px;
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+}
+/* X11 without a compositor cannot display transparent corners or shadows. */
+.opaque #sessionPicker, .opaque #sessionPicker .modelCard {
+  margin: 0;
+  border-radius: 0;
+  --shadow: none;
+}
+.opaque #sessionPicker .modelCards { gap: 0 }
 .modelPicker {
   display: grid;
   grid-template-columns: 58% 42%;
@@ -332,9 +361,6 @@ aside small {
 #defaultPicker .modelTools input { flex: none }
 #sessionPicker .groupTitle { font-size: 11px; gap: 4px; padding-inline: 2px }
 #modelPanel:has(.modelTools:not([hidden])) > :is(h2, p) { display: none }
-#sessionPicker .modelPicker { height: 165px; min-height: 90px }
-#pickerTitle { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: none }
-#sessionPicker:has(.modelTools:not([hidden])) #pickerTitle { display: none }
 .modelPicker [role="radiogroup"] {
   position: relative;
   overflow: auto;

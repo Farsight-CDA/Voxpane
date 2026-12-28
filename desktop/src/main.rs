@@ -113,6 +113,8 @@ struct Card {
 
 #[derive(Default)]
 struct View {
+    picker: Option<windows::picker::Anchor>,
+    levels: [HashMap<String, String>; 2],
     fixed_pin: Option<bool>,
     pinned: bool,
     index: usize,

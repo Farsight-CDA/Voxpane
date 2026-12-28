@@ -8,6 +8,8 @@ use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_global_shortcut::GlobalShortcutExt;
 use uuid::Uuid;
 
+pub mod picker;
+
 // Tauri excludes windows with more than one view from webview_windows().
 pub use tauri::Window as Popup;
 
@@ -55,6 +57,7 @@ fn hide_running(app: &AppHandle, label: &str) -> bool {
         }
     }
     forget_card(app, label);
+    let _ = picker::close(app, label);
     if let Some(w) = get(app, label) {
         let _ = w.hide();
     }
@@ -175,6 +178,7 @@ fn layout(w: &Popup, v: &Value) -> Result<()> {
                     && k != "settings"
                     && k != "recording"
                     && k != "tray"
+                    && !k.starts_with("picker-")
                     && other.is_visible().unwrap_or(false)
             })
             .filter_map(|(_, other)| Some((other.outer_position().ok()?, other.outer_size().ok()?)))
@@ -258,7 +262,7 @@ pub fn focused(app: &AppHandle) -> Option<String> {
                     if let Ok(h) = w.window_handle() {
                         if matches!(h.as_raw(), RawWindowHandle::Xlib(x) if x.window == std::ffi::c_ulong::from(xid))
                         {
-                            return Some(id.clone());
+                            return Some(id.strip_prefix("picker-").unwrap_or(id).to_owned());
                         }
                     }
                 }
@@ -273,11 +277,16 @@ pub fn focused(app: &AppHandle) -> Option<String> {
     windows
         .into_iter()
         .find(|(_, w)| w.is_focused().unwrap_or(false))
-        .map(|(id, _)| id)
+        .map(|(id, _)| id.strip_prefix("picker-").unwrap_or(&id).to_owned())
 }
 
 // The shell and answer are separate webviews sharing one native focus state.
 pub fn set_card_focus(view: &tauri::Webview, focused: bool) {
+    let focused = focused
+        || state(view.app_handle())
+            .cards
+            .get(view.window().label())
+            .is_some_and(|c| c.view.picker.is_some());
     let _ = view.eval(format!(
         "document.documentElement.toggleAttribute('data-voxpane-focused', {focused})"
     ));
@@ -297,8 +306,12 @@ pub fn emit(app: &AppHandle, label: &str, event: &str, detail: &Value) {
     }
 }
 
-fn builder<'a>(app: &'a AppHandle, label: &str) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
-    WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
+fn builder<'a>(
+    app: &'a AppHandle,
+    label: &str,
+    page: &str,
+) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
+    WebviewWindowBuilder::new(app, label, WebviewUrl::App(page.into()))
         // WebKitGTK loses Tauri's custom protocol on subsequent private contexts.
         .incognito(cfg!(windows))
         .on_navigation(|url| {
@@ -322,7 +335,7 @@ pub fn settings_page(app: &AppHandle, page: &'static str) {
             let _ = w.unminimize();
             let _ = w.set_focus();
             let _ = w.eval("window.refresh?.(null,true)");
-        } else if let Err(e) = builder(&app, "settings")
+        } else if let Err(e) = builder(&app, "settings", "index.html")
             .title("Voxpane — Settings")
             .decorations(false)
             .resizable(false)
@@ -374,7 +387,7 @@ pub fn open(app: &AppHandle, mut card: Card) -> Result<String> {
         .and_then(|p| app.monitor_from_point(p.x, p.y))
         .ok()
         .flatten();
-    let mut b = builder(app, &label)
+    let mut b = builder(app, &label, "index.html")
         .on_page_load(|view, load| {
             if load.event() == tauri::webview::PageLoadEvent::Finished {
                 set_card_focus(view.as_ref(), view.is_focused().unwrap_or(false));
@@ -448,10 +461,15 @@ pub fn open(app: &AppHandle, mut card: Card) -> Result<String> {
         }
         if matches!(
             event,
-            tauri::WindowEvent::Resized(_) | tauri::WindowEvent::ScaleFactorChanged { .. }
+            tauri::WindowEvent::Moved(_)
+                | tauri::WindowEvent::Resized(_)
+                | tauri::WindowEvent::ScaleFactorChanged { .. }
         ) {
             if let Some(window) = handle.get_window(&key) {
-                let _ = crate::content::resize(&window);
+                if !matches!(event, tauri::WindowEvent::Moved(_)) {
+                    let _ = crate::content::resize(&window);
+                }
+                let _ = picker::position(&window);
             }
         }
         if let tauri::WindowEvent::CloseRequested { api, .. } = event {
@@ -461,6 +479,7 @@ pub fn open(app: &AppHandle, mut card: Card) -> Result<String> {
             }
         }
         if matches!(event, tauri::WindowEvent::Destroyed) {
+            let _ = picker::close(&handle, &key);
             #[cfg(windows)]
             handle.state::<crate::win_input::Hooks>().track(hwnd, None);
             let mut s = state(&handle);
@@ -631,6 +650,16 @@ pub fn snapshot(
         return Err("Shell only".into());
     }
     let mut s = state(window.app_handle());
+    if let Some(owner) = window.label().strip_prefix("picker-") {
+        let card = s.cards.get(owner).ok_or("Card closed")?;
+        return Ok(json!({
+            "session": card.session,
+            "models": s.models,
+            "model": card.model,
+            "listeningModel": s.listening_choice(),
+            "levels": card.view.levels,
+        }));
+    }
     if window.label() == "tray" {
         let entries = s
             .profiles
@@ -817,6 +846,14 @@ fn clipboard_attachment() -> Result<Value> {
 async fn run(window: &Popup, op: &str, value: Value) -> Result<Value> {
     let app = window.app_handle();
     let label = window.label();
+    if let Some(owner) = label.strip_prefix("picker-") {
+        picker::action(window, owner, op, value)?;
+        return Ok(Value::Null);
+    }
+    if op == "closePicker" {
+        picker::close(app, label)?;
+        return Ok(Value::Null);
+    }
     if label == "tray" {
         let id = value.as_str().unwrap_or_default();
         window.destroy()?;
@@ -971,6 +1008,8 @@ async fn run(window: &Popup, op: &str, value: Value) -> Result<Value> {
             }
             _ => bail!("Unknown setting"),
         }
+    } else if matches!(op, "openPicker" | "refreshPicker") {
+        picker::anchor(window, serde_json::from_value(value)?, op == "openPicker").await?;
     } else if op == "pin" {
         let pinned = value.as_bool().context("Missing pin state")?;
         window.set_always_on_top(pinned)?;

@@ -7,6 +7,7 @@ import json
 import math
 import os
 import queue
+import shutil
 import signal
 import struct
 import subprocess
@@ -31,6 +32,7 @@ replies = []
 spoken = []
 dismissed = []
 background_done = threading.Event()
+background_reply = threading.Event()
 first_read = threading.Event()
 history_ready = threading.Event()
 fail_restore = threading.Event()
@@ -202,6 +204,7 @@ class API(BaseHTTPRequestHandler):
                     first_read.set()
                     items = []
                 if background_done.is_set():
+                    assert background_reply.wait(10)
                     items.insert(1, "<view title='Demo'><a href='sub/detail.html'><div style='height:80px;background:#1278ab'>Background</div></a>"
                                     "<a download href='missing.json'><div style='height:40px;background:#aa8855'>Download</div></a></view>")
             answers = [dict(id=f"msg_a{i}", text=text, model=model, seconds=1)
@@ -305,6 +308,8 @@ try:
                 pid=os.getpid(), version="2.6.4")
     registration.write_text(json.dumps(info))
     children.append(subprocess.Popen(["openbox"]))
+    if shutil.which("xcompmgr"):
+        children.append(subprocess.Popen(["xcompmgr", "-n"]))
     children.append(subprocess.Popen(["stalonetray"]))
     run("pulseaudio", "--start", "--exit-idle-time=-1")
     run("pactl", "load-module", "module-null-sink", "sink_name=test")
@@ -365,12 +370,48 @@ try:
     # Change reasoning while the first turn is still busy. A model change
     # must not mark the answer as finished (which would pin the window).
     geo = geometry(window)
-    activate(int(geo["X"]) + 70, int(geo["Y"]) + int(geo["HEIGHT"]) - 24)
+    def open_picker(offset):
+        card = geometry(window)
+        activate(int(card["X"]) + offset, int(card["Y"]) + int(card["HEIGHT"]) - 24)
+        picker = subprocess.check_output(["xdotool", "search", "--sync", "--onlyvisible",
+                                          "--name", "^Voxpane .* Model$"], timeout=4).decode().strip()
+        assert run("xdotool", "getactivewindow") == picker
+        return picker
+    picker = open_picker(70)
+    image = screenshot("picker-open")
+    assert geometry(window) == geo
+    assert image.getpixel((left + 650, y)) == (23, 184, 144)
+    bounds = geometry(picker)
+    assert left < int(bounds["X"]) < left + 70
+    shadow = 6 if shutil.which("xcompmgr") else 0
+    assert int(bounds["WIDTH"]) == 372 + 2 * shadow
+    assert int(bounds["X"]) + shadow == left + 16
+    assert int(bounds["HEIGHT"]) < 90
+    assert int(bounds["Y"]) + int(bounds["HEIGHT"]) < int(geo["Y"]) + int(geo["HEIGHT"]) - 24
+    # Clicking the uncovered part of the live answer dismisses the popover.
+    assert activate(left + 650, y) == window
+    assert not subprocess.run(["xdotool", "search", "--onlyvisible", "--name", "^Voxpane .* Model$"], capture_output=True).stdout
+    # Clicking the same trigger again must close it, even when blur arrives first.
+    open_picker(70)
+    assert activate(left + 70, int(geo["Y"]) + int(geo["HEIGHT"]) - 24) == window
+    assert not subprocess.run(["xdotool", "search", "--onlyvisible", "--name", "^Voxpane .* Model$"], capture_output=True).stdout
+    picker = open_picker(70)
     run("xdotool", "key", "--delay", "120", "Return", "Tab", "Tab", "Tab", "Down")
+    detail = screenshot("picker-detail")
+    assert geometry(window) == geo
+    expanded = geometry(picker)
+    assert int(expanded["HEIGHT"]) > int(bounds["HEIGHT"])
+    if shadow:
+        # Both views must let the answer show through the transparent margin.
+        for shot, frame in [(image, bounds), (detail, expanded)]:
+            right = int(frame["X"]) + int(frame["WIDTH"])
+            assert shot.getpixel((right - 1, y + 16))[1] >= 180
+            assert shot.getpixel((right - shadow, y + 16))[1] < 180
     assert model_choices.get(timeout=3) == {"providerID": "test", "id": "audio", "variant": "high"}
     run("xdotool", "key", "--delay", "120", "Up", "Escape", "Escape")
     assert model_choices.get(timeout=3) == {"providerID": "test", "id": "audio"}
     time.sleep(.5)
+    assert run("xdotool", "getactivewindow") == window
     assert not pinned(window)
     toggle_pin(window)
     assert pinned(window)
@@ -417,8 +458,16 @@ try:
             break
         time.sleep(.1)
     assert events is not previous_stream, "Event stream was not reconnected"
+    # Once online, open the picker before the pending answer arrives.
+    time.sleep(.5)
+    picker = open_picker(70)
+    background_reply.set()
     time.sleep(1)
     color_region(screenshot("reconnected"), (18,120,171))
+    assert run("xdotool", "getactivewindow") == picker
+    run("xdotool", "key", "Escape")
+    time.sleep(.35)
+    assert run("xdotool", "getactivewindow") == window
     assert calls.count("voice_send") == 1
     for _ in range(2):
         events.put({"type":"session.idle","data":{"sessionID":session}})
@@ -429,17 +478,16 @@ try:
     assert pinned(window)
     # The answer lives in a separate webview. Click through both columns
     # to verify it doesn't cover the controls, then restore the default.
-    geo = geometry(window)
-    activate(int(geo["X"]) + 165, int(geo["Y"]) + int(geo["HEIGHT"]) - 24)
+    picker = open_picker(165)
     def keys(*names):
         run("xdotool", "key", "--delay", "120", *names)
         time.sleep(.35)
     keys("Return")
     def pick_first(query):
         keys("Tab", *query)
-        geo = geometry(window)
+        geo = geometry(picker)
         activate(int(geo["X"]) + int(geo["WIDTH"]) // 2 - 100,
-                 int(geo["Y"]) + int(geo["HEIGHT"]) - 176)
+                 int(geo["Y"]) + int(geo["HEIGHT"]) - 114)
     audio = {"providerID": "test", "id": "audio"}
     for query, expected in [
         ("Down", {**audio, "variant": "high"}),
@@ -459,9 +507,14 @@ try:
             raise AssertionError(f"No model update for {expected}") from None
         assert selected == expected, (selected, expected)
         keys("Escape")
+        if query == "demo":
+            # Recreating the native picker must retain Test's reasoning level.
+            keys("Escape")
+            picker = open_picker(165)
         if query != "text":
             keys("Return")
     # Configure the listener independently. Neither click should change the chat model.
+    screenshot("picker-listener")
     keys("Tab", "Return")
     pick_first("audio")
     keys("Escape", "Return", "Tab", "Tab", "Tab", "Down")
@@ -608,7 +661,23 @@ try:
     assert session in json.loads(lists[0].read_text()), "503 dropped a session"
     # Explicitly closing Yesterday removes only that ID. A cold launch of the
     # installed binary should retry the other session without an installer.
-    activate(*color_region(screenshot("partial-restore"), (174,64,153)))
+    window = activate(*color_region(screenshot("partial-restore"), (174,64,153)))
+    # Force the answer to scroll, then compare the uncovered strip (including
+    # the scrollbar gutter) before, during and after opening the native picker.
+    run("xdotool", "windowsize", "--sync", window, "790", "154")
+    time.sleep(.5)
+    geo = geometry(window)
+    left, top = int(geo["X"]), int(geo["Y"])
+    strip = (left + 450, top + 46, left + 786, top + 106)
+    initial = screenshot("picker-top").crop(strip).tobytes()
+    keys("End")
+    time.sleep(.6)
+    scrolled = screenshot("picker-scrolled").crop(strip).tobytes()
+    assert scrolled != initial
+    open_picker(70)
+    assert screenshot("picker-over-scroll").crop(strip).tobytes() == scrolled
+    keys("Escape")
+    assert screenshot("picker-after-scroll").crop(strip).tobytes() == scrolled
     keys("Escape")
     assert json.loads(lists[0].read_text()) == [session]
     fail_restore.clear()

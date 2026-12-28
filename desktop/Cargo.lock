@@ -4626,6 +4626,7 @@ dependencies = [
  "dirs 7.0.0",
  "eventsource-stream",
  "futures-util",
+ "gdk",
  "hound",
  "open",
  "png",

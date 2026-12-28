@@ -50,7 +50,7 @@ type PickerOptions = {
   header?: { title: HTMLElement; back: HTMLButtonElement; subtitle?: (listening: boolean) => string }
 }
 
-export function modelPicker(root: HTMLElement, summary: HTMLElement | null, change: (value: string) => void, listen: (value: string) => void,
+export function modelPicker(root: HTMLElement, change: (value: string) => void, listen: (value: string) => void,
   { confirm = false, header, primaryLabel = "Model" }: PickerOptions = {}) {
   const models = column("Model")
   const levels = column("Reasoning")
@@ -180,7 +180,7 @@ export function modelPicker(root: HTMLElement, summary: HTMLElement | null, chan
     return radio
   }
 
-  function render(all: Model[], primary: string, audio: string, scope = "") {
+  function render(all: Model[], primary: string, audio: string, scope = "", levelsByModel?: Record<string, string>[]) {
     const primaryId = primary.split("#")[0]
     const external = all.find(m => m.id === primaryId)?.audio === false
     if (scope !== connection || (listening && !external)) {
@@ -215,6 +215,10 @@ export function modelPicker(root: HTMLElement, summary: HTMLElement | null, chan
       connection = scope
       primaryLevels.clear()
       listeningLevels.clear()
+      if (levelsByModel) {
+        for (const [id, level] of Object.entries(levelsByModel[0])) primaryLevels.set(id, level)
+        for (const [id, level] of Object.entries(levelsByModel[1])) listeningLevels.set(id, level)
+      }
     }
     const remembered = listening ? listeningLevels : primaryLevels
     const [id, variant = ""] = selection.split("#")
@@ -270,7 +274,6 @@ export function modelPicker(root: HTMLElement, summary: HTMLElement | null, chan
     } else {
       levels.append(span("noLevels", "No reasoning levels"))
     }
-    if (!listening && summary) modelSummary(summary, all, main)
     models.append(empty)
     filter(query)
     if (focused === models || focused === levels) {

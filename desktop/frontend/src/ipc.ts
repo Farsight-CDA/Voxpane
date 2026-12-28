@@ -100,7 +100,12 @@ interface Insets {
 
 type View = { index: number; y: number }
 type Asset = { index: number; path: string }
+type PickerAnchor = { left: number; above: number; below: number }
 type Actions = {
+  openPicker: [anchor: PickerAnchor]
+  refreshPicker: [anchor: PickerAnchor]
+  closePicker: []
+  pickerSize: [size: { height: number; margin: number }]
   answerPreview: []
   mouseHold: [draft: import("./question").Draft | null]
   press: [draft: import("./question").Draft | null]
