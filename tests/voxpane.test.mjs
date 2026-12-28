@@ -1060,9 +1060,14 @@ test("native checkpoint audio stays in the same position across follow-ups, relo
     return { data, cursor: { next: at + 1 < messages.length ? String(at + 1) : null } }
   })
   const request = async (messages, model = audio) => {
-    const event = { sessionID, model, tools: { ...plugin.tools }, messages: structuredClone(messages) }
-    await plugin.hooks.context(event)
-    return event.messages
+    const event = () => ({ sessionID, model, tools: { ...plugin.tools }, messages: structuredClone(messages) })
+    const context = event()
+    const compaction = event()
+    await plugin.hooks.context(context)
+    await plugin.hooks.compaction(compaction)
+    expect(compaction.messages).toEqual(context.messages)
+    expect(compaction.tools).toEqual(context.tools)
+    return context.messages
   }
   try {
     const background = { role: "user", content: [{ type: "text", text: "background result" }] }

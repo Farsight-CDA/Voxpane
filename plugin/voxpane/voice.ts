@@ -1,4 +1,5 @@
 import type { Plugin } from "@opencode/plugin"
+import type { SessionContext } from "@opencode/plugin/promise/session"
 import type { OpenCodeClient, SessionMessageInfo } from "@opencode/client"
 import { lstat, readdir } from "node:fs/promises"
 import { homedir } from "node:os"
@@ -137,7 +138,7 @@ export async function registerVoice(ctx: Plugin.Context) {
 
   // Keep just the active checkpoint's prompt in memory. The original audio stays in OpenCode.
   let retained: { sessionID: string; checkpointID: string; prompt?: UserMessage } | undefined
-  await ctx.session.hook("context", async event => {
+  const transform = async (event: SessionContext) => {
     if (!await voice(event.sessionID)) {
       delete event.tools.listen
       return
@@ -210,7 +211,10 @@ export async function registerVoice(ctx: Plugin.Context) {
       event.messages[index] = { ...message, content: [{ type: "text", text: voiceText(message.id, message.metadata, message === current) }] }
     }
     if (!active) delete event.tools.listen
-  })
+  }
+  // Compaction can reuse the prompt cache only if the voice history and tools match.
+  await ctx.session.hook("context", transform)
+  await ctx.session.hook("compaction", transform)
 
   // Sessions retain their original instructions across plugin upgrades.
   const refreshed = new Set<string>()
