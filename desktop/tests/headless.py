@@ -236,10 +236,25 @@ def screenshot(name):
     with Image.open(path) as image:
         return image.convert("RGB")
 
-def color_region(image, color):
-    points = [(p%image.width,p//image.width) for p,rgb in enumerate(image.convert("RGB").get_flattened_data()) if rgb==color]
-    assert len(points)>5000, calls
-    return points[len(points)//2]
+# Slow machines need longer to repaint. Only fail once the screen stays wrong.
+def until(name, check):
+    end = time.monotonic() + 8
+    while True:
+        result = check(screenshot(name))
+        if result or time.monotonic() > end:
+            assert result, (name, calls)
+            return result
+        time.sleep(.2)
+
+def find_region(image, color):
+    points = [(p%image.width,p//image.width) for p,rgb in enumerate(image.get_flattened_data()) if rgb==color]
+    return points[len(points)//2] if len(points)>5000 else None
+
+def color_region(name, color):
+    return until(name, lambda image: find_region(image, color))
+
+def no_color(name, color):
+    until(name, lambda image: color not in set(image.get_flattened_data()))
 
 
 def record():
@@ -354,8 +369,8 @@ try:
     assert first_read.is_set()
     time.sleep(3)
     assert calls.count("voice_send") == 1
+    x,y=color_region("answer", (23,184,144))
     image = screenshot("answer")
-    x,y=color_region(image,(23,184,144))
     assert run("xdotool", "getwindowfocus") == before
     window=activate(x,y)
     assert run("xdotool", "getwindowfocus") != before, "Click did not activate the card"
@@ -458,7 +473,7 @@ try:
     assert screenshot("question").getpixel((x, y)) != (23, 184, 144)
     press(option, "question")
     assert replies == [{"q0": "Yes"}], (replies, calls)
-    color_region(screenshot("question-answered"), (23,184,144))
+    color_region("question-answered", (23,184,144))
     # A recording waits for the other parts and names the question it answers.
     ask("frm_b", "q0", "q1")
     record()
@@ -467,7 +482,7 @@ try:
     press(send, "question-send")
     assert spoken == ["Continue q0?"], spoken
     assert replies[1] == {"q0": "The user answered by voice. See their next messages.", "q1": "Yes"}, replies
-    color_region(screenshot("question-sent"), (23,184,144))
+    color_region("question-sent", (23,184,144))
     # Lose the idle event during an SSE outage. Reconnect must recover the
     # background answer from the checkpoint, without replaying the prompt.
     previous_stream = events
@@ -483,7 +498,7 @@ try:
     picker = open_picker(70)
     background_reply.set()
     time.sleep(1)
-    color_region(screenshot("reconnected"), (18,120,171))
+    color_region("reconnected", (18,120,171))
     assert run("xdotool", "getactivewindow") == picker
     run("xdotool", "key", "Escape")
     time.sleep(.35)
@@ -492,9 +507,9 @@ try:
     for _ in range(2):
         events.put({"type":"session.idle","data":{"sessionID":session}})
     time.sleep(1)
-    color_region(screenshot("background"), (18,120,171))
+    color_region("background", (18,120,171))
     navigate(window,False)
-    color_region(screenshot("deduplicated"), (23,184,144))
+    color_region("deduplicated", (23,184,144))
     assert pinned(window)
     # The answer lives in a separate webview. Click through both columns
     # to verify it doesn't cover the controls, then restore the default.
@@ -543,7 +558,7 @@ try:
     assert model_choices.empty(), "Unexpected extra model update"
     run("xdotool", "key", "Escape")
     time.sleep(.5)
-    color_region(screenshot("picker-closed"), (23,184,144))
+    color_region("picker-closed", (23,184,144))
     run("xdotool", "keydown", "ctrl+shift+k")
     time.sleep(1)
     assert run(*indicator)
@@ -553,7 +568,7 @@ try:
     run("xdotool", "keyup", "ctrl+shift+k")
     time.sleep(1)
     assert calls.count("voice_send") == 1, calls
-    _, answer_y = color_region(screenshot("canceled"), (23,184,144))
+    _, answer_y = color_region("canceled", (23,184,144))
     # A single click on the paperclip opens the picker without recording.
     geo = geometry(window)
     mic = (str(int(geo["X"]) + int(geo["WIDTH"]) - 101), str(int(geo["Y"]) + 23))
@@ -568,24 +583,28 @@ try:
     run("xdotool", "mousemove", str(int(geo["X"]) + 24), str(int(geo["Y"]) + 160))
     time.sleep(.6)
     # The green stripe should remain visible but muted alongside the dialog.
-    rgb = screenshot("attachments").getpixel((int(geo["X"]) + 85, answer_y))
-    assert 40 < rgb[0] < 80 and 105 < rgb[1] < 155 and 90 < rgb[2] < 140, rgb
+    def muted(image):
+        rgb = image.getpixel((int(geo["X"]) + 85, answer_y))
+        return 40 < rgb[0] < 80 and 105 < rgb[1] < 155 and 90 < rgb[2] < 140
+    until("attachments", muted)
     run("xdotool", "click", "1")
     time.sleep(.5)
-    color_region(screenshot("attachments-closed"), (23,184,144))
+    color_region("attachments-closed", (23,184,144))
     # Crop the solid part of the native preview and send it with the next recording.
     activate(int(mic[0]) - 39, int(mic[1]))
+    until("attachments-again", muted)
+    time.sleep(.35)
     geo = geometry(window)
     left, top, width, height = (int(geo[k]) for k in ("X", "Y", "WIDTH", "HEIGHT"))
     activate(left + width // 2 + 115, top + height // 2 + 22)
-    _, stripe = color_region(screenshot("region"), (23,184,144))
+    _, stripe = color_region("region", (23,184,144))
     middle = left + width // 2
     run("xdotool", "mousemove", str(middle - 50), str(stripe - 10), "mousedown", "1",
         "mousemove", str(middle + 50), str(stripe + 10), "mouseup", "1")
     time.sleep(.3)
     screenshot("region-selected")
     activate(left + width - 42, top + height - 24)
-    color_region(screenshot("region-attached"), (23,184,144))
+    color_region("region-attached", (23,184,144))
     # Both the hotkey and the microphone show the normal follow-up indicator.
     run("xdotool", "mousemove", *mic, "mousedown", "1")
     time.sleep(1)
@@ -600,19 +619,19 @@ try:
     assert calls.count("voice_send")==2, calls
     # The follow-up opens its progress, a page after the last answer that has to
     # hide the native view. Turning back returns to the answer on screen before.
-    assert (23,184,144) not in screenshot("follow-up").get_flattened_data()
+    no_color("follow-up", (23,184,144))
     navigate(window,False)
-    color_region(screenshot("follow-up-answer"), (23,184,144))
+    color_region("follow-up-answer", (23,184,144))
     navigate(window,True)
-    color_region(screenshot("follow-up-last"), (18,120,171))
+    color_region("follow-up-last", (18,120,171))
     geo = geometry(window)
     navigate(window,True)
-    assert (18,120,171) not in screenshot("follow-up-progress").get_flattened_data()
+    no_color("follow-up-progress", (18,120,171))
     assert geometry(window) == geo
     navigate(window,False)
-    color_region(screenshot("follow-up-back"), (18,120,171))
+    color_region("follow-up-back", (18,120,171))
     navigate(window,False)
-    color_region(screenshot("follow-up-first"), (23,184,144))
+    color_region("follow-up-first", (23,184,144))
     # A manual override should not survive restoration into a new window.
     toggle_pin(window)
     assert not pinned(window)
@@ -622,7 +641,7 @@ try:
     record()
     assert update.wait(timeout=20)==0 and version()=="2"
     time.sleep(2)
-    assert (33,133,239) not in set(screenshot("waiting").get_flattened_data())
+    no_color("waiting", (33,133,239))
     # Its window cannot follow this event yet. Loading must remember it.
     reads = len(updates)
     events.put({"type":"session.idle","data":{"sessionID":session}})
@@ -632,32 +651,31 @@ try:
     assert updates[reads:] == [session], updates
     assert calls.count("models")>loads + 1, calls
     assert calls.count("restore_session")==1,calls
-    image = screenshot("followup")
-    x,y=color_region(image,(33,133,239))
+    x,y=color_region("followup", (33,133,239))
     window=activate(x,y)
     assert pinned(window), "Restoration should pin a finished answer by default"
     time.sleep(.6)
-    x,y=color_region(screenshot("detail"), (255,113,52))
-    activate(*color_region(screenshot("pdf-link"), (34,204,102)))
+    x,y=color_region("detail", (255,113,52))
+    activate(*color_region("pdf-link", (34,204,102)))
     time.sleep(1)
-    color_region(screenshot("pdf"), (255,0,0))
+    color_region("pdf", (255,0,0))
     navigate(window,False)
-    x,y=color_region(screenshot("pdf-back"), (255,113,52))
+    x,y=color_region("pdf-back", (255,113,52))
     activate(x,y)
     time.sleep(.6)
-    color_region(screenshot("return"), (33,133,239))
+    color_region("return", (33,133,239))
     assert calls.count("create_session") == 1 and calls.count("voice_send") == 3, calls
     navigate(window,False)
-    activate(*color_region(screenshot("restored-background"), (170,136,85)))
-    x,y=color_region(screenshot("after-missing-download"), (18,120,171))
+    activate(*color_region("restored-background", (170,136,85)))
+    x,y=color_region("after-missing-download", (18,120,171))
     activate(x,y)
     time.sleep(.6)
-    color_region(screenshot("inline-detail"), (255,113,52))
+    color_region("inline-detail", (255,113,52))
     navigate(window,False)
-    color_region(screenshot("back"), (23,184,144))
+    color_region("back", (23,184,144))
     navigate(window,True)
     navigate(window,True)
-    color_region(screenshot("forward"), (33,133,239))
+    color_region("forward", (33,133,239))
     record()
     image = screenshot("history")
     assert dict((color,n) for n,color in image.getcolors(100000))[174,64,153] > 5000, calls
@@ -685,7 +703,7 @@ try:
     assert session in json.loads(lists[0].read_text()), "503 dropped a session"
     # Explicitly closing Yesterday removes only that ID. A cold launch of the
     # installed binary should retry the other session without an installer.
-    window = activate(*color_region(screenshot("partial-restore"), (174,64,153)))
+    window = activate(*color_region("partial-restore", (174,64,153)))
     # Force the answer to scroll, then compare the uncovered strip (including
     # the scrollbar gutter) before, during and after opening the native picker.
     run("xdotool", "windowsize", "--sync", window, "790", "154")
@@ -699,9 +717,10 @@ try:
     scrolled = screenshot("picker-scrolled").crop(strip).tobytes()
     assert scrolled != initial
     open_picker(70)
-    assert screenshot("picker-over-scroll").crop(strip).tobytes() == scrolled
+    unmoved = lambda image: image.crop(strip).tobytes() == scrolled
+    until("picker-over-scroll", unmoved)
     keys("Escape")
-    assert screenshot("picker-after-scroll").crop(strip).tobytes() == scrolled
+    until("picker-after-scroll", unmoved)
     keys("Escape")
     assert json.loads(lists[0].read_text()) == [session]
     fail_restore.clear()
@@ -715,7 +734,7 @@ try:
     # A finished conversation is not read again after loading it.
     assert len(updates) == reads, updates
     assert calls.count("voice_send") == 5
-    color_region(screenshot("cold-start"), (33,133,239))
+    color_region("cold-start", (33,133,239))
     # A command missed by a closed app becomes a button. Its conversation closes once the other one is open.
     os.killpg(cold.pid, signal.SIGTERM)
     time.sleep(.8)
@@ -723,16 +742,16 @@ try:
     launchers.append(subprocess.Popen([install / "current/voxpane"], start_new_session=True))
     time.sleep(3)
     # Demo offers its last command too. The button of the newer window is further up.
+    color_region("missed-command", (162,244,253))
     image = screenshot("missed-command")
-    color_region(image, (162,244,253))
     first = list(image.get_flattened_data()).index((162,244,253))
     run("xdotool", "mousemove", str(first % image.width + 20), str(first // image.width + 6), "click", "1")
     time.sleep(2)
-    activate(*color_region(screenshot("command-opened"), (174,64,153)))
+    activate(*color_region("command-opened", (174,64,153)))
     assert json.loads(lists[0].read_text()) == ["ses_previous", session]
     keys("Escape")
     # A recording that could not be sent stays in the window until it was sent.
-    window = activate(*color_region(screenshot("before-failure"), (33,133,239)))
+    window = activate(*color_region("before-failure", (33,133,239)))
     fail_prompt.set()
     record()
     amber = (255, 200, 112)
@@ -752,12 +771,12 @@ try:
     assert resent == rejected, (rejected, resent)
     assert len(find(screenshot("resent"), amber)) < 10
     # Closing the window dismisses a question without leaving the turn waiting.
-    window = activate(*color_region(screenshot("before-close"), (255,113,52)))
+    window = activate(*color_region("before-close", (255,113,52)))
     ask("frm_c", "q0")
     keys("Escape")
     time.sleep(1.5)
     assert dismissed == ["frm_c"] and len(replies) == 2, (dismissed, replies)
-    assert (33,133,239) not in set(screenshot("closed").get_flattened_data())
+    no_color("closed", (33,133,239))
     assert launch(1).wait(timeout=10) == 0 and version() == "3"
     print("PASS: model discovery, Ogg Opus, focus, steering, busy update, artifact, history, persistence, downgrade prevention")
 finally:
