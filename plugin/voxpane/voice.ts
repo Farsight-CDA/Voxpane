@@ -143,78 +143,53 @@ export async function registerVoice(ctx: Plugin.Context) {
       delete event.tools.listen
       return
     }
-    // The prompt hook marks every real prompt. Checkpoints and background results have no mark.
+    // Only the target model determines how recordings are replayed. A new turn
+    // must not change any earlier message, even after a live model switch.
+    const model = (await ctx.model.list({ location: ctx.location, types: ["chat"] })).data
+      .find(m => m.providerID === event.model.providerID && m.id === event.model.id)
+    const audio = model?.capabilities.input.includes("audio") === true
     const current = event.messages.findLast(m => m.role === "user" && typeof m.metadata?.voxpane === "boolean")
     const checkpoint = event.messages.findIndex(m => m.role === "user")
     const summary = event.messages[checkpoint]
     const first = summary?.content?.[0]
-    const checkpointID = summary?.role === "user" && first?.type === "text"
-      && first.text.startsWith("<conversation-checkpoint>") && summary.metadata?.voxpane === undefined
-      ? summary.id : undefined
-    // Compaction can absorb the current request before its first answer. Keep its audio
-    // in the same place even after later prompts arrive, so the prefix stays identical.
+    // A background request can end before the latest stored user message.
+    // Resolve the recording relative to its checkpoint, including on a cold load.
     let absorbed: UserMessage | undefined
-    if (checkpointID) {
-      if (retained?.sessionID !== event.sessionID || retained.checkpointID !== checkpointID) {
-        const client = await serviceClient()
-        const prompt = current ? await userBeforeCheckpoint(client, event.sessionID, checkpointID)
-          : await latestUser(client, event.sessionID)
-        retained = { sessionID: event.sessionID, checkpointID, prompt }
+    if (summary?.role === "user" && summary.id && summary.metadata?.voxpane === undefined
+      && first?.type === "text" && first.text.startsWith("<conversation-checkpoint>")) {
+      if (retained?.sessionID !== event.sessionID || retained.checkpointID !== summary.id) {
+        const prompt = await userBeforeCheckpoint(await serviceClient(), event.sessionID, summary.id)
+        retained = { sessionID: event.sessionID, checkpointID: summary.id, prompt }
       }
       absorbed = retained.prompt
-    } else if (!current) {
-      absorbed = await latestUser(await serviceClient(), event.sessionID)
-    }
-    const metadata = (current ?? absorbed)?.metadata
-    // The prompt records how the turn started. A tool continuation can run
-    // on a different model without admitting another prompt.
-    const model = (await ctx.model.list({ location: ctx.location, types: ["chat"] })).data
-      .find(m => m.providerID === event.model.providerID && m.id === event.model.id)
-    const textOnly = model ? !model.capabilities.input.includes("audio") : !!metadata?.voxpaneListener
-    const active = metadata?.voxpane === true && textOnly
-    if (absorbed?.metadata?.voxpane === true && summary?.role === "user") {
-      const file = recording(absorbed)
-      if (textOnly && !current && !absorbed.metadata.voxpaneListener) {
-        // The summary of a native prompt need not contain the message ID.
-        event.messages[checkpoint] = { ...summary, content: [...summary.content,
-          { type: "text", text: voiceText(absorbed.id, absorbed.metadata, true) },
-        ] }
-      } else if (!textOnly && file) {
-        event.messages[checkpoint] = { ...summary, content: [...summary.content,
-          { type: "text", text: `${marker} Recording of the latest voice request in the checkpoint above. If it has not been answered yet, it is the current request:` },
-          audioPart(file),
-        ] }
+      if (absorbed?.metadata?.voxpane === true) {
+        const file = recording(absorbed)
+        if (!audio || file) {
+          event.messages[checkpoint] = { ...summary, content: [...summary.content,
+            { type: "text", text: voiceText(absorbed.id, absorbed.metadata, audio) },
+            ...(audio && file ? [audioPart(file)] : []),
+          ] }
+        }
       }
     }
     for (const [index, message] of event.messages.entries()) {
-      if (message.role !== "user") continue
-      if (message.metadata?.voxpane !== true) continue
-      if (!textOnly && message === current && message.id) {
-        // A text-only call may have left just a message ID in context.
-        // Restore the audio from the stored message if the media was evicted.
-        const parts = message.content.filter(part => part.type === "media")
-        if (parts.length && !message.metadata.voxpaneListener) continue
-        if (!parts.length) {
-          const original = await voiceMessage(await serviceClient(), event.sessionID, message.id)
-          const file = original && recording(original)
-          if (!file) throw new Error("Recording unavailable.")
-          parts.push(audioPart(file))
-        }
-        event.messages[index] = { ...message, content: [
-          { type: "text", text: marker + voiceDetails(message.metadata) }, ...parts,
-        ] }
-        continue
+      if (message.role !== "user" || message.metadata?.voxpane !== true) continue
+      const parts = audio ? message.content.filter(part => part.type === "media") : []
+      if (audio && !parts.length && message.id) {
+        const original = await voiceMessage(await serviceClient(), event.sessionID, message.id)
+        const file = original && recording(original)
+        if (!file) throw new Error("Recording unavailable.")
+        parts.push(audioPart(file))
       }
-      if (!textOnly && !message.metadata.voxpaneListener) continue
-      // Keep each listen request stable across turns so Claude can continue the same history.
-      // Only recordings originally sent as native audio need a different label.
-      event.messages[index] = { ...message, content: [{ type: "text", text: voiceText(message.id, message.metadata, message === current) }] }
+      event.messages[index] = { ...message, content: [
+        { type: "text", text: voiceText(message.id, message.metadata, audio) }, ...parts,
+      ] }
     }
-    if (!active) delete event.tools.listen
+    if (audio || (current ?? absorbed)?.metadata?.voxpane !== true) delete event.tools.listen
   }
-  // Compaction can reuse the prompt cache only if the voice history and tools match.
   await ctx.session.hook("context", transform)
   await ctx.session.hook("compaction", transform)
+  await ctx.session.hook("generate", transform)
 
   // Sessions retain their original instructions across plugin upgrades.
   const refreshed = new Set<string>()
@@ -228,8 +203,7 @@ export async function registerVoice(ctx: Plugin.Context) {
       await ctx.session.instructions.entry.put({ sessionID, key: "voxpane", value: instructions })
       refreshed.add(sessionID)
     }
-    if (event.metadata.voxpaneListener) prompt.text = voiceNotice(event.messageID)
-    prompt.text += voiceDetails(event.metadata)
+    prompt.text = voiceText(event.messageID, event.metadata, !event.metadata.voxpaneListener)
   })
 
   // With queued input OpenCode skips idle. The step hook runs before delivery,
@@ -510,18 +484,9 @@ function modelChoice({ providerID, id, variant }: { providerID: string, id: stri
   return `${providerID}/${id}${variant && variant !== "default" ? "#" + variant : ""}`
 }
 
-function voiceNotice(id: string) {
-  return `${marker} Listen to ${id}.`
-}
-
-function voiceDetails(metadata: Record<string, unknown>) {
-  return answered(metadata.voxpaneQuestion) + attachments(metadata.voxpanePaths, metadata.voxpaneRegions)
-}
-
-function voiceText(id: string | undefined, metadata: Record<string, unknown>, current: boolean) {
-  const text = typeof id !== "string" ? `${marker} Earlier recording unavailable.`
-    : current || metadata.voxpaneListener ? voiceNotice(id) : `${marker} Earlier voice input ${id}.`
-  return text + voiceDetails(metadata)
+function voiceText(id: string | undefined, metadata: Record<string, unknown>, audio: boolean) {
+  const text = audio ? marker : id ? `${marker} Listen to ${id}.` : `${marker} Earlier recording unavailable.`
+  return text + answered(metadata.voxpaneQuestion) + attachments(metadata.voxpanePaths, metadata.voxpaneRegions)
 }
 
 function selection(models: ModelInfo[], value: unknown) {
