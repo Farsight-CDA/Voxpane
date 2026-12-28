@@ -292,7 +292,7 @@ mod tests {
             changed_session(&json!({"type":"form.created","data":{"form":{"sessionID":"root"}}})),
             Some("root")
         );
-        assert!(changed_session(&json!({"type":"rpc.voxpane.card"})).is_none());
+        assert!(changed_session(&json!({"type":"server.connected"})).is_none());
         assert_eq!(reconnect_delay(90), Duration::from_secs(32));
     }
 }

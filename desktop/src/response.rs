@@ -3,7 +3,7 @@ use regex::Regex;
 use serde::Serialize;
 use std::{collections::HashMap, sync::LazyLock};
 
-pub const MAX_CARD_BYTES: usize = 1024 * 1024;
+const MAX_ANSWER_BYTES: usize = 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -36,7 +36,7 @@ pub fn path(value: &str) -> bool {
     value.len() <= 512 && value.split('/').all(|s| SEGMENT.is_match(s))
 }
 
-pub fn title(s: &str) -> bool {
+fn title(s: &str) -> bool {
     !s.trim().is_empty() && s.encode_utf16().count() <= 100 && !s.chars().any(char::is_control)
 }
 
@@ -47,7 +47,7 @@ pub fn parse(input: &str) -> Result<Answer> {
         LazyLock::new(|| Regex::new(r#"^\s+([a-zA-Z]+)\s*=\s*(?:"([^"<]*)"|'([^'<]*)')"#).unwrap());
     let mut text = input.trim();
     ensure!(
-        !text.is_empty() && !text.contains('\0') && text.len() <= MAX_CARD_BYTES,
+        !text.is_empty() && !text.contains('\0') && text.len() <= MAX_ANSWER_BYTES,
         "Invalid answer size or content"
     );
     let mut answer = Answer::default();

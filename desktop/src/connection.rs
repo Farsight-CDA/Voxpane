@@ -6,17 +6,12 @@ use crate::{
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{
-    fs,
-    path::PathBuf,
-    time::{Duration, Instant},
-};
+use std::{fs, path::PathBuf, time::Instant};
 use tauri::{AppHandle, Manager, Url};
 use zeroize::Zeroizing;
 
 pub struct Connections {
     path: PathBuf,
-    client: String,
     operation: tokio::sync::Mutex<()>,
 }
 
@@ -61,8 +56,6 @@ impl Failure {
             } else {
                 "models"
             }
-        } else if error.is::<crate::client::PresenceConflict>() {
-            "conflict"
         } else if local {
             "local"
         } else if http.is_some() {
@@ -88,19 +81,6 @@ impl Failure {
             models,
         }
     }
-}
-
-pub fn quit(app: &AppHandle) {
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        if let Ok(api) = crate::connected(&app) {
-            let config = app.state::<Connections>();
-            let _ =
-                tokio::time::timeout(Duration::from_secs(2), api.presence(&config.client, false))
-                    .await;
-        }
-        app.exit(0)
-    });
 }
 
 pub fn cancel(app: &AppHandle) {
@@ -267,7 +247,7 @@ fn loopback(text: &str) -> Result<String> {
     ))
 }
 
-pub fn setup(app: &AppHandle, client: String) -> Result<bool> {
+pub fn setup(app: &AppHandle) -> Result<bool> {
     let path = app.path().app_config_dir()?.join("connection.json");
     let index = path.with_file_name("profiles.json");
     let mut profiles = Profiles::default();
@@ -291,7 +271,6 @@ pub fn setup(app: &AppHandle, client: String) -> Result<bool> {
         .map(|p| p.id.clone());
     app.manage(Connections {
         path,
-        client: client.clone(),
         operation: Default::default(),
     });
     let empty = profiles.entries.is_empty();
@@ -302,7 +281,6 @@ pub fn setup(app: &AppHandle, client: String) -> Result<bool> {
         let api = Client::mock(port.parse()?)?;
         state(app).listener = Some(tauri::async_runtime::spawn(crate::network(
             app.clone(),
-            client,
             api,
             None,
         )));
@@ -604,10 +582,6 @@ pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<()> {
         task.abort();
         let _ = task.await;
     }
-    if let Ok(api) = crate::connected(app) {
-        let _ =
-            tokio::time::timeout(Duration::from_secs(2), api.presence(&config.client, false)).await;
-    }
     let (mut api, session) = next.map_or((None, Session::default()), |(api, s)| (Some(api), s));
     if let Some((api, _)) = &mut api {
         api.cache = crate::cache::connect(app, &session.id);
@@ -645,7 +619,6 @@ pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<()> {
     if let Some((api, models)) = api {
         state(app).listener = Some(tauri::async_runtime::spawn(crate::network(
             app.clone(),
-            config.client.clone(),
             api,
             Some(models),
         )));
@@ -700,7 +673,6 @@ mod tests {
     fn profile_selection_is_scoped_and_vault_paths_are_bounded() {
         let config = Connections {
             path: PathBuf::from("settings/connection.json"),
-            client: String::new(),
             operation: Default::default(),
         };
         assert!(config.slot("../other").is_err());

@@ -1,6 +1,6 @@
 //! A manually launched release is its own installer. The running process
 //! accepts only a shutdown request, never a path to an executable.
-use crate::{connected, state};
+use crate::state;
 use anyhow::{bail, Context, Result};
 use std::{
     fs::{self, File},
@@ -141,7 +141,7 @@ fn install(root: &Path, source: &Path, target: &Path, build: &Path) -> Result<()
 }
 
 impl Startup {
-    pub fn resume(self, app: &AppHandle, client: String) -> Result<()> {
+    pub fn resume(self, app: &AppHandle) -> Result<()> {
         let Some(root) = self.0 else { return Ok(()) };
         let guard = lock(&root, "running.lock")?.context("Client already running")?;
         app.manage(guard);
@@ -164,11 +164,6 @@ impl Startup {
                         continue;
                     }
                     s.updating = true;
-                }
-                if let Ok(api) = connected(&app) {
-                    let _ =
-                        tokio::time::timeout(Duration::from_secs(2), api.presence(&client, false))
-                            .await;
                 }
                 app.exit(0);
                 return;

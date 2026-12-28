@@ -104,15 +104,6 @@ struct Request<T> {
 
 const STALL: Duration = Duration::from_secs(60);
 
-#[derive(Debug)]
-pub struct PresenceConflict;
-impl std::fmt::Display for PresenceConflict {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Another Voxpane client is connected. Exit it first.")
-    }
-}
-impl std::error::Error for PresenceConflict {}
-
 #[derive(Clone)]
 pub struct Client {
     http: reqwest::Client,
@@ -633,7 +624,7 @@ impl Client {
             .post(format!("{}{path}", self.server))
             .timeout(Duration::from_secs(30))
     }
-    pub async fn rpc(&self, name: &str, input: impl Serialize) -> Result<Value> {
+    async fn rpc(&self, name: &str, input: impl Serialize) -> Result<Value> {
         let mut result = self
             .post(&format!("/api/rpc/voxpane/{name}"))
             .json(&Request { input })
@@ -651,7 +642,7 @@ impl Client {
         Ok(self
             .http
             .get(format!(
-                "{}/api/event?types=rpc.voxpane.card&types=rpc.voxpane.pulse&types=session.renamed&types=session.model.selected&types=session.status&types=session.idle&types=experimental.job.updated&types=session.execution.succeeded&types=session.execution.failed&types=session.execution.interrupted&types=form.created&types=form.replied&types=form.cancelled",
+                "{}/api/event?types=session.renamed&types=session.model.selected&types=session.status&types=session.idle&types=experimental.job.updated&types=session.execution.succeeded&types=session.execution.failed&types=session.execution.interrupted&types=form.created&types=form.replied&types=form.cancelled",
                 self.server
             ))
             // Avoid compression buffering live events and heartbeats.
@@ -659,19 +650,6 @@ impl Client {
             .send()
             .await?
             .error_for_status()?)
-    }
-    pub async fn presence(&self, client: &str, online: bool) -> Result<()> {
-        let capabilities = if online { vec!["show_card"] } else { vec![] };
-        let result = tokio::time::timeout(
-            Duration::from_secs(5),
-            self.rpc(
-                "presence",
-                json!({"client":client,"capabilities":capabilities}),
-            ),
-        )
-        .await??;
-        ensure!(result["ok"] == true, PresenceConflict);
-        Ok(())
     }
     pub async fn models(&self) -> Result<Vec<Model>> {
         let mut result = self.rpc("list_models", json!({})).await?;

@@ -8,9 +8,7 @@ import { viewTitle } from "./response.ts"
 
 const marker = "[Voxpane]"
 const defaultTitle = "Voxpane voice question"
-export const maxCardBytes = 1024 * 1024
-const htmlSupport = "Prefer Tailwind CSS v4 utilities for styling. Inline CSS, SVG and HTTP(S) links supported. No scripts."
-export const cardDesign = `${htmlSupport} Max ${maxCardBytes / (1024 * 1024)} MiB.`
+const maxAnswerBytes = 1024 * 1024
 
 const instructions = `Use the following response format for ${marker} requests and their subsequent background results. Reply normally to other messages.
 Final response = Actions* View? (nonempty, no text outside).
@@ -25,7 +23,7 @@ title: Required, concise, in the user's language. Max 100 characters.
 size: small (default), large (tables, diagrams), full (entire work area).
 Theme: Dark.
 Files: Working directory published per answer. Use relative paths and ASCII filenames. Link additional HTML pages as needed.
-HTML: ${htmlSupport}
+HTML: Prefer Tailwind CSS v4 utilities for styling. Inline CSS, SVG and HTTP(S) links supported. No scripts.
 PDF links open in the built-in viewer. A view containing only a PDF link displays the PDF directly.`
 
 const scratch = join(process.env.XDG_DATA_HOME || join(homedir(), ".local/share"), "opencode/scratch")
@@ -269,7 +267,7 @@ export async function registerVoice(ctx: Plugin.Context) {
       const [last] = (await client.message.list({ sessionID, order: "desc", limit: 1 })).data
       if (!last || !stopped(last)) return
       const text = last.content.filter(part => part.type === "text").map(part => part.text).join("\n").trim()
-      if (!text || Buffer.byteLength(text) > maxCardBytes || text.includes("\0")) return
+      if (!text || Buffer.byteLength(text) > maxAnswerBytes || text.includes("\0")) return
       title = viewTitle(text)
       if (!title) return
       messageId = last.id

@@ -89,7 +89,6 @@ fn wake(app: &tauri::AppHandle, id: Option<&str>) {
     }
 }
 
-// Mobile observes sessions without claiming the desktop's show_card registration.
 async fn observe(app: tauri::AppHandle, api: Client) {
     let mut attempt = 0;
     loop {

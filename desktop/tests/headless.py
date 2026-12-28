@@ -81,12 +81,16 @@ class API(BaseHTTPRequestHandler):
             while True:
                 try:
                     item = stream.get(timeout=15)
+                    if item is None:
+                        return
+                    frame = ("data: " + json.dumps(item) + "\n\n").encode()
                 except queue.Empty:
+                    frame = b": heartbeat\n\n"
+                try:
+                    self.wfile.write(frame)
+                    self.wfile.flush()
+                except ConnectionError:
                     return
-                if item is None:
-                    return
-                self.wfile.write(("data: " + json.dumps(item) + "\n\n").encode())
-                self.wfile.flush()
         elif path.startswith("/api/fs/read/"):
             assert self.headers.get("Accept-Encoding") == "identity"
             body = objects[path.rsplit("/", 1)[1]]
@@ -112,10 +116,7 @@ class API(BaseHTTPRequestHandler):
         data = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or "{}")
         op = self.path.split("/")[-1]
         calls.append(op)
-        if op == "presence":
-            events.put({"type": "rpc.voxpane.pulse"})
-            self.reply(output={"ok": True})
-        elif op == "list_models":
+        if op == "list_models":
             self.reply(output={"models": [
                 {"id": model, "name": "Test", "variants": ["high"]},
                 {"id": "test/other", "name": "Very long model display name", "variants": ["extended-reasoning"]},
@@ -214,9 +215,6 @@ class API(BaseHTTPRequestHandler):
                 after=str(len(items)), busy=busy or bool(pending), answers=answers, owners=[],
                 question=dict(id=pending[0]["id"], fields=[dict(key=f["key"], title="Demo", text=f"Continue {f['key']}?", multiple=False,
                     options=[dict(value=v, text="") for v in ("Yes", "No")]) for f in pending[0]["fields"]]) if pending else None)]})
-        elif op == "acknowledge":
-            assert data["input"]["accepted"]
-            self.reply(output={"ok":True})
         elif op == "artifact_download":
             path = data["input"]["path"]
             artifacts.append((data["input"]["messageId"], path))
@@ -630,13 +628,7 @@ try:
     record()
     image = screenshot("history")
     assert dict((color,n) for n,color in image.getcolors(100000))[174,64,153] > 5000, calls
-    events.put({"type":"rpc.voxpane.card","data":{"title":"Server card",
-        "request":"8c8a07ec-7aa0-4054-af0d-706c93786a20",
-        "html":"<pre class='bg-[#ffde41] h-20'>Incoming card</pre>"}})
-    time.sleep(2)
-    image = screenshot("push")
-    assert dict((color,n) for n,color in image.getcolors(100000))[255,222,65] > 5000, calls
-    assert "acknowledge" in calls
+    assert "presence" not in calls
     # A recording must be submitted before replacing the running executable.
     lists = list((home / ".local/share/de.farsight-cda.voxpane/sessions").glob("*.json"))
     assert len(lists) == 1
@@ -655,7 +647,6 @@ try:
     run("xdotool", "keyup", "ctrl+shift+k")
     assert upgrade.wait(timeout=20)==0 and version()=="3"
     time.sleep(3)
-    assert not subprocess.run(["xdotool","search","--onlyvisible","--name","^Server card$"],capture_output=True).stdout
     assert calls.count("voice_send")==5, calls
     assert calls.count("restore_session") == restores + 1, calls
     assert session in json.loads(lists[0].read_text()), "503 dropped a session"
@@ -735,7 +726,7 @@ try:
     assert dismissed == ["frm_c"] and len(replies) == 2, (dismissed, replies)
     assert (33,133,239) not in set(screenshot("closed").get_flattened_data())
     assert launch(1).wait(timeout=10) == 0 and version() == "3"
-    print("PASS: model discovery, WAV, focus, steering, busy update, artifact, history, push card, persistence, downgrade prevention")
+    print("PASS: model discovery, WAV, focus, steering, busy update, artifact, history, persistence, downgrade prevention")
 finally:
     for launcher in launchers:
         try:

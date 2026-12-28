@@ -91,7 +91,6 @@ pub fn status(s: &State) -> Status<'_> {
         "offline" => ("Server unreachable", "select", "Try again"),
         "denied" if profile.is_some_and(|p| !p.local) => ("Access denied", "pair", "Pair again…"),
         "denied" => ("Access denied", "connections", "Connection settings…"),
-        "conflict" => ("Another client is connected", "select", "Try again"),
         "models" => ("Models unavailable", "select", "Try again"),
         _ if profile.is_some() => ("Disconnected", "select", "Connect…"),
         _ => ("Disconnected", "connections", "Choose connection…"),
@@ -219,7 +218,7 @@ pub fn refresh(app: &AppHandle) {
 
 pub fn dispatch(app: &AppHandle, op: &str, id: &str) {
     match op {
-        "quit" => connection::quit(app),
+        "quit" => app.exit(0),
         "settings" => windows::settings(app),
         "connections" | "add" | "pair" => windows::settings_page(
             app,

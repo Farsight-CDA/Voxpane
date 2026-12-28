@@ -42,8 +42,7 @@ use std::{
 use tauri::{AppHandle, Manager};
 #[cfg(not(windows))]
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Shortcut, ShortcutState};
-use tokio::time::{interval, timeout};
-use uuid::Uuid;
+use tokio::time::timeout;
 use windows::{notify, open, settings};
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -170,88 +169,73 @@ fn notice(app: &AppHandle, message: &str) {
         tray::refresh(&app);
     });
 }
-async fn listen(
-    app: &AppHandle,
-    api: &Client,
-    client: &str,
-    models: &mut Option<Vec<Model>>,
-) -> Result<()> {
+async fn listen(app: &AppHandle, api: &Client, models: &mut Option<Vec<Model>>) -> Result<()> {
     let mut stream = api.subscribe().await?;
-    let mut beat = interval(Duration::from_secs(5));
-    let mut pulse = tokio::time::Instant::now();
-    let mut ready = false;
-    loop {
-        tokio::select! {
-            _=beat.tick()=>{if !state(app).updating {api.presence(client,true).await?;}}
-            _=tokio::time::sleep_until(pulse+Duration::from_secs(12))=>anyhow::bail!("Lost heartbeat"),
-            next=stream.next()=>{
-                let event=match next.context("Stream closed")??{
-                    Signal::Event(event)=>event,
-                    Signal::Check=>{
-                        for c in state(app).cards.values().filter(|c|c.busy){c.refresh()}
-                        continue;
-                    }
-                };
-                let data=&event["data"];
-                if let Some(id)=conversation::changed_session(&event){
-                    for c in state(app).cards.values(){
-                        if c.session.as_deref().is_some_and(|s| c.voice.tracks(s,id)){
-                            c.refresh();
-                        }
-                    }
-                    continue;
+    let models = match models.take() {
+        Some(models) => models,
+        None => timeout(Duration::from_secs(5), api.models()).await??,
+    };
+    {
+        let mut s = state(app);
+        s.models = models;
+        s.client = Some(api.clone());
+        s.progress.retry = None;
+    }
+    tray::refresh(app);
+    windows::restore_sessions(app);
+    let labels: Vec<_> = state(app)
+        .cards
+        .iter()
+        .map(|(label, c)| {
+            c.refresh();
+            label.clone()
+        })
+        .collect();
+    for label in labels {
+        notify(app, &label);
+    }
+    while let Some(event) = stream.next().await {
+        let event = match event? {
+            Signal::Event(event) => event,
+            Signal::Check => {
+                for c in state(app).cards.values().filter(|c| c.busy) {
+                    c.refresh();
                 }
-                match event["type"].as_str(){
-                    Some("rpc.voxpane.pulse")=>{
-                        pulse=tokio::time::Instant::now();
-                        if !ready {
-                            let models=match models.take(){
-                                Some(models)=>models,
-                                None=>timeout(Duration::from_secs(5),api.models()).await??,
-                            };
-                            {let mut s=state(app);s.models=models;s.client=Some(api.clone());}
-                            ready=true;
-                            tray::refresh(app);
-                            windows::restore_sessions(app);
-                            let labels:Vec<_>=state(app).cards.iter().map(|(label,c)|{
-                                c.refresh();
-                                label.clone()
-                            }).collect();
-                            for label in labels{notify(app,&label)}
-                        }
-                    }
-                    Some("session.renamed")=>{
-                        if let (Some(id),Some(title))=(data["sessionID"].as_str(),data["title"].as_str()){
-                            let labels:Vec<_>=state(app).cards.iter_mut().filter(|(_,c)|c.session.as_deref()==Some(id))
-                                .map(|(label,c)|{c.title=title.into();label.clone()}).collect();
-                            for label in labels{notify(app,&label)}
-                        }
-                    }
-                    Some("rpc.voxpane.card")=>{
-                        let _activity=update::Activity::begin(app);
-                        let title=data["title"].as_str().unwrap_or_default();
-                        let html=data["html"].as_str().unwrap_or_default();
-                        let accepted=_activity.is_some() && response::title(title) && html.len()<=response::MAX_CARD_BYTES && !html.contains('\0') && html.trim_start().starts_with('<')
-                            && open(app,Card{title:title.into(),pages:vec![Page{html:html.into(),..Default::default()}],..Default::default()}).is_ok();
-                        api.rpc("acknowledge",json!({"client":client,"request":data["request"],"accepted":accepted})).await?;
-                    }
-                    _=>{}
+                continue;
+            }
+        };
+        if let Some(id) = conversation::changed_session(&event) {
+            for c in state(app).cards.values() {
+                if c.session.as_deref().is_some_and(|s| c.voice.tracks(s, id)) {
+                    c.refresh();
+                }
+            }
+        } else if event["type"] == "session.renamed" {
+            let data = &event["data"];
+            if let (Some(id), Some(title)) = (data["sessionID"].as_str(), data["title"].as_str()) {
+                let labels: Vec<_> = state(app)
+                    .cards
+                    .iter_mut()
+                    .filter(|(_, c)| c.session.as_deref() == Some(id))
+                    .map(|(label, c)| {
+                        c.title = title.into();
+                        label.clone()
+                    })
+                    .collect();
+                for label in labels {
+                    notify(app, &label);
                 }
             }
         }
     }
+    anyhow::bail!("Stream closed")
 }
 
 // Connecting has already loaded the models. Load them again only after a reconnect.
-async fn network(
-    app: AppHandle,
-    client: String,
-    connection: Client,
-    mut models: Option<Vec<Model>>,
-) {
+async fn network(app: AppHandle, connection: Client, mut models: Option<Vec<Model>>) {
     let mut attempt = 0;
-    while let Err(e) = listen(&app, &connection, &client, &mut models).await {
-        if conversation::permanent(&e) || e.is::<client::PresenceConflict>() {
+    while let Err(e) = listen(&app, &connection, &mut models).await {
+        if conversation::permanent(&e) {
             connection::disconnected(&app, &e);
             break;
         }
@@ -902,13 +886,12 @@ fn main() {
                     .map(|e| format!("Shortcut unavailable: {e}")),
                 ..Default::default()
             }));
-            let client = Uuid::new_v4().to_string();
             tray::install(&handle)?;
-            let show = connection::setup(&handle, client.clone())?;
+            let show = connection::setup(&handle)?;
             if show {
                 settings(&handle)
             }
-            startup.resume(&handle, client)?;
+            startup.resume(&handle)?;
             std::thread::spawn(move || {
                 let _ = feedback::Indicator::prepare(&handle);
                 while let Ok(pressed) = rx.recv() {

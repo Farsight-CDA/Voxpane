@@ -6,7 +6,6 @@ import { join } from "node:path"
 const identity = value => value
 mock.module("@opencode/plugin", () => ({
   Plugin: { define: identity },
-  Skill: { ID: { make: identity }, Name: { make: identity }, Info: { fields: { path: { make: identity } } } },
 }))
 mock.module("@opencode/plugin/rpc", () => ({ Rpc: { define: identity } }))
 const listMessages = mock()
@@ -641,14 +640,8 @@ test("compacted inline answers follow delivered voice prompts across background 
 
 // Each location loads the plugin independently, as in OpenCode.
 async function location(options = {}, session = {}, model = {}, directory = "/workspace", projectID = "scratch-test") {
-  let visible = false
-  let transform
   let handlers
   let methods
-  const reload = async () => {
-    visible = false
-    transform({ add: skill => { visible = skill.id === "voxpane" } })
-  }
   const emit = mock(async () => {})
   const tools = {}
   const hooks = {}
@@ -657,11 +650,9 @@ async function location(options = {}, session = {}, model = {}, directory = "/wo
     session: { get: async ({ sessionID }) => voiceInfo(sessionID), instructions: { entry: { put: mock(async () => {}) } }, ...session, hook: (name, callback) => { hooks[name] = callback } },
     permission: { hook: (name, callback) => { hooks[name] = callback } },
     tool: { transform: callback => callback({ add: tool => { tools[tool.name] = tool } }) },
-    skill: { reload, transform: callback => { transform = callback } },
     rpc: { register: (rpc, callbacks) => { methods = rpc.methods; handlers = callbacks; return { events: { emit } } } },
   })
-  await reload()
-  return { visible: () => visible, handlers, methods, emit, tools, hooks, dispose }
+  return { handlers, methods, emit, tools, hooks, dispose: () => dispose?.() }
 }
 
 const capabilities = { input: ["audio"], output: ["text"], tools: true }
@@ -1059,39 +1050,12 @@ test("listen resolves the requested attachment, isolates generation and cleans u
   }
 })
 
-test("presence is shared, card requests require acknowledgment and disconnect removes the skill", async () => {
-  const a = await location()
-  const client = crypto.randomUUID()
-  const card = { title: "Test", html: `<p>${"✓".repeat((1024 * 1024 - 7) / 3)}</p>` }
-  expect(Buffer.byteLength(card.html)).toBe(1024 * 1024)
-  expect(a.visible()).toBeFalse()
-  expect(await a.handlers.show_card(card)).toEqual({ ok: false })
-  await a.handlers.presence({ client, capabilities: ["show_card"] })
-  const b = await location()
-  try {
-    expect(a.visible()).toBeTrue()
-    expect(b.visible()).toBeTrue()
-    expect(await b.handlers.show_card({ ...card, html: "Just text" })).toEqual({ ok: false })
-    expect(await b.handlers.show_card({ ...card, html: card.html + "!" })).toEqual({ ok: false })
-    expect(b.emit).not.toHaveBeenCalled()
-    const other = crypto.randomUUID()
-    expect(await b.handlers.presence({ client: other, capabilities: ["show_card"] })).toEqual({ ok: false })
-    const result = b.handlers.show_card(card)
-    const [type, { request }] = b.emit.mock.calls[0]
-    expect(type).toBe("card")
-    expect(b.emit.mock.calls[0][1]).toEqual({ request, ...card })
-    expect(await a.handlers.show_card(card)).toEqual({ ok: false })
-    expect(await a.handlers.acknowledge({ client: other, request, accepted: true })).toEqual({ ok: false })
-    expect(await a.handlers.acknowledge({ client, request, accepted: true })).toEqual({ ok: true })
-    expect(await result).toEqual({ ok: true })
-    const pending = b.handlers.show_card(card)
-    await a.handlers.presence({ client, capabilities: [] })
-    expect(await pending).toEqual({ ok: false })
-    expect(a.visible()).toBeFalse()
-    expect(b.visible()).toBeFalse()
-  } finally {
-    await a.handlers.presence({ client, capabilities: [] })
-    a.dispose()
-    b.dispose()
+test("legacy desktops still receive their heartbeat without enabling push cards", async () => {
+  const { handlers, methods, emit } = await location()
+  for (let i = 0; i < 2; i++) {
+    expect(await handlers.presence({ client: crypto.randomUUID(), capabilities: ["show_card"] })).toEqual({ ok: true })
   }
+  expect(emit.mock.calls).toEqual([["pulse", {}], ["pulse", {}]])
+  expect(methods.show_card).toBeUndefined()
+  expect(methods.acknowledge).toBeUndefined()
 })
