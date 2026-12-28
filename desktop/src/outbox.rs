@@ -120,7 +120,6 @@ impl Outbox {
         self.lock().session.clone()
     }
 
-    #[cfg(target_os = "android")]
     pub fn set_model(&self, model: &str) {
         self.lock().model = model.into();
     }

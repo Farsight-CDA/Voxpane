@@ -1,5 +1,6 @@
 import { action, asset, snapshot, type Page, type Preferences, type Settings } from "./ipc"
 import { modelPicker, modelSummary } from "./modelPicker"
+import { startModels } from "./start"
 import { answerDocument } from "./answer"
 import { directPdf, documentTitle, isPdf } from "./document"
 import { settingsTabs } from "./tabs"
@@ -8,8 +9,8 @@ import { attachments } from "./attachments"
 import { questions, type Draft } from "./question"
 import { uploads, type Upload } from "./upload"
 
-function $(id: "modifierDelay" | "delay" | "link" | "launch" | "newName" | "profileName"): HTMLInputElement
-function $(id: "mic" | "activation" | "forward" | "alwaysOnTop"): HTMLSelectElement
+function $(id: "modifierDelay" | "feedbackDelay" | "feedbackRange" | "link" | "launch" | "newName" | "profileName"): HTMLInputElement
+function $(id: "mic" | "alwaysOnTop"): HTMLSelectElement
 function $(id: "stop" | "prev" | "next" | "pair" | "clear" | "pin" | "sessionModel" | "talk" | "attach"): HTMLButtonElement
 function $(id: string): HTMLElement
 function $(id: string) {
@@ -57,12 +58,8 @@ let pendingKey = ""
 function gestures() {
   const reserved = isWindows && modifier.test(prefs.shortcut)
   $("modifierWarning").hidden = !reserved
-  if (reserved) $("activation").value = "hold"
-  const available = isWindows && /^(ContextMenu|Middle|Mouse[45]|F(?:[1-9]|1\d|2[0-4]))$/.test(prefs.shortcut)
-  $("gestures").hidden = !isWindows
-  $("activation").disabled = !available
-  $("forward").disabled = !available || $("activation").value !== "tap"
-  $("delay").disabled = $("forward").disabled || $("forward").value === "0"
+  $("feedbackDelay").value = $("feedbackRange").value = String(prefs.feedback_delay)
+  $("modifierDelay").value = String(prefs.modifier_delay)
   $("pick").textContent = prefs.shortcut || "Set shortcut"
   $("clear").disabled = !prefs.shortcut
 }
@@ -337,12 +334,6 @@ function configure(s: Settings, opened = false) {
   defaults.render(s.models, prefs.model || s.models[0]?.id || "", s.listeningModel, s.connectionId)
   if (!initialized) {
     isWindows = s.windows
-    for (let i = 13; i <= 24; i++)
-      $("forward").append(new Option(`Send F${i} to another app`, String(i + 111)))
-    $("forward").value = String(s.settings.forward)
-    $("delay").value = String(s.settings.delay)
-    $("modifierDelay").value = String(s.settings.modifier_delay)
-    $("activation").value = s.settings.tap ? "tap" : "hold"
     gestures()
     action("autostart").then((enabled) => {
       $("startupHeading").hidden = false
@@ -494,6 +485,9 @@ for (const mic of mics) {
 // Only Escape discards a recording. After any other interruption the user decides.
 window.addEventListener("blur", () => release("keep"))
 const trigger = $("sessionModel")
+const compose = $("compose")
+const showStart = startModels(compose, model => selectModel("model", model))
+let standard = "", recent: string[] = []
 let pendingModel = 0
 function selectListener(model: string) {
   selectModel("listeningModel", model)
@@ -523,6 +517,9 @@ function pickerAnchor() {
   return { left: rect.left, above: innerHeight - rect.top + 6, below: innerHeight - rect.bottom - 6 }
 }
 const pickerOpen = () => trigger.getAttribute("aria-expanded") === "true"
+window.addEventListener("choose-model", () => {
+  if (!pickerOpen() && !modal()) trigger.click()
+})
 let openingPicker: Promise<void> | undefined
 async function closePicker() {
   // Escape or a second click can arrive before the native window exists.
@@ -664,7 +661,7 @@ function layout(resized = false) {
   if (initialized) return
   const { top, bottom, modal } = insets()
   question.style.inset = asked.covers ? `${top}px 0 ${footerHeight()}px` : ""
-  const page = $("waiting").hidden ? displayed?.height || 0 : 190
+  const page = $("waiting").hidden ? displayed?.height || compose.scrollHeight : 190
   const content = asked.covers ? Math.max(page, asked.height + 32) : page + asked.height
   const height = Math.max(sheet.dialog.open ? 320 : 0, top + Math.max(bottom, content + footerHeight()))
   return action("layout", { index: current, height, top, bottom, modal, page: resized })
@@ -720,7 +717,7 @@ function keys(e: KeyboardEvent) {
     }
     return
   }
-  if (initialized || e.target instanceof HTMLSelectElement) return
+  if (initialized || e.target instanceof HTMLSelectElement || compose.contains(document.activeElement)) return
   if (["ArrowLeft", "ArrowRight"].includes(e.key)) {
     e.preventDefault()
     const delta = e.key === "ArrowLeft" ? -1 : 1
@@ -748,7 +745,24 @@ async function refresh(index: number | null = null, opened = false): Promise<voi
     document.title = s.page?.title ?? s.title
     documentTitle($("title"), null, document.title)
   }
-  attach.hidden = talk.hidden = !s.session
+  const conversation = s.session || s.composing
+  attach.hidden = talk.hidden = !conversation
+  if (s.composing) {
+    $("title").textContent = "New conversation"
+    compose.inert = !s.connected
+    if (!standard && s.connected) {
+      // Show the default immediately, even when the server has no history.
+      standard = s.model
+      void action("recentModels").catch(() => []).then(items => {
+        if (compose.hidden || !items?.length) return
+        recent = items
+        return refresh()
+      }).catch(error)
+    }
+    if (!pendingModel) showStart({
+      models: s.models, recent, standard: standard || s.model, selected: s.model, listener: s.listeningModel,
+    })
+  } else showStart(null)
   attach.disabled = talk.disabled = answerMic.disabled = !s.connected || s.stopping
   $("pin").hidden = false
   $("pin").setAttribute("aria-pressed", String(s.pinned))
@@ -758,9 +772,9 @@ async function refresh(index: number | null = null, opened = false): Promise<voi
   // answer area visible throughout the upload and the subsequent work.
   const waiting = running && !s.count && !s.question && !s.stopping && !upload.failed
   $("waiting").hidden = !waiting
-  $("time").hidden = waiting
+  $("time").hidden = waiting || s.composing
   document.body.classList.toggle("running", running)
-  document.querySelector("footer")!.hidden = !s.session && !running && !upload.failed
+  document.querySelector("footer")!.hidden = !conversation && !running && !upload.failed
   $("stop").hidden = !running
   $("stop").disabled = s.stopping
   clearInterval(clock)
@@ -786,10 +800,10 @@ async function refresh(index: number | null = null, opened = false): Promise<voi
   count = s.count
   $("position").textContent = count ? `${current + 1} / ${count}` : ""
   updateNavigation()
-  trigger.disabled = !s.connected || !s.session || !s.models.length || s.stopping
+  trigger.disabled = !s.connected || !conversation || !s.models.length || s.stopping
   if (trigger.disabled && pickerOpen()) void closePicker()
   if (!pendingModel) {
-    trigger.title = `Session: ${s.model}\nAnswer: ${s.page?.model || s.model}`
+    trigger.title = s.composing ? `Model for this conversation: ${s.model}` : `Session: ${s.model}\nAnswer: ${s.page?.model || s.model}`
     modelSummary(trigger, s.models, s.model)
     if (pickerOpen() && !trigger.disabled) void action("refreshPicker", pickerAnchor())
   }
@@ -846,7 +860,17 @@ $("modifierDelay").onchange = () => {
   prefs.modifier_delay = field.valueAsNumber
   save()
 }
-for (const id of ["mic", "activation", "forward", "delay", "alwaysOnTop"]) $(id).onchange = () => save()
+$("feedbackRange").oninput = () => { $("feedbackDelay").value = $("feedbackRange").value }
+$("feedbackRange").onchange = $("feedbackDelay").onchange = () => {
+  const field = $("feedbackDelay")
+  if (!field.reportValidity()) {
+    field.value = String(prefs.feedback_delay)
+    return
+  }
+  prefs.feedback_delay = field.valueAsNumber
+  save()
+}
+for (const id of ["mic", "alwaysOnTop"]) $(id).onchange = () => save()
 function picked(value?: string) {
   pendingKey = ""
   picking = false
@@ -876,13 +900,9 @@ document.addEventListener(
   true,
 )
 function save() {
-  const tap = !$("activation").disabled && $("activation").value === "tap"
   prefs = {
     ...prefs,
     mic: $("mic").options.length ? $("mic").value : prefs.mic,
-    tap,
-    forward: tap ? Number($("forward").value) : 0,
-    delay: Number($("delay").value),
     always_on_top: $("alwaysOnTop").value === "ready" ? null : $("alwaysOnTop").value === "always",
   }
   gestures()
@@ -896,11 +916,7 @@ function save() {
       const s = await snapshot(null, null)
       if (!("settings" in s)) throw e
       prefs = s.settings
-      $("activation").value = prefs.tap ? "tap" : "hold"
-      $("forward").value = String(prefs.forward)
       $("mic").value = prefs.mic
-      $("delay").value = String(prefs.delay)
-      $("modifierDelay").value = String(prefs.modifier_delay)
       gestures()
       configure(s)
       error(e)

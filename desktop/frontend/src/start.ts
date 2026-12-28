@@ -40,17 +40,26 @@ export function startModels(root: HTMLElement, choose: (choice: string) => void)
     root.hidden = !choices
     if (!choices) return
     const key = JSON.stringify(choices)
-    if (key === last) return
+    if (key === last && root.querySelector<HTMLInputElement>("input:checked")?.value === choices.selected) return
     last = key
-    const { models, recent, standard, listener } = choices
+    const { models, recent, standard, listener, selected } = choices
     const model = (choice: string) => choice.split("#")[0]
     const [listenerId, level] = listener.split("#")
     const listens = models.some(m => m.audio && m.id === listenerId && (!level || m.variants.includes(level)))
     // Without a listening model, text models cannot start a conversation.
-    const usable = (choice: string) => models.some(m => m.id === model(choice) && (m.audio || listens || choice === standard))
+    const usable = (choice: string) => {
+      const [id, variant] = choice.split("#")
+      return models.some(m => m.id === id && (!variant || m.variants.includes(variant)) && (m.audio || listens || choice === standard))
+    }
     // The preselected model is always in the list, with the level it will use.
     const list = recent.map(choice => model(choice) === model(standard) ? standard : choice)
     if (!list.includes(standard)) list.unshift(standard)
+    // The full desktop picker can select another model or reasoning level.
+    if (!list.includes(selected)) {
+      const index = list.findIndex(choice => model(choice) === model(selected))
+      if (index < 0) list.push(selected)
+      else list[index] = selected
+    }
     const focused = root.contains(document.activeElement)
     root.replaceChildren(span("startTitle", "Model for this conversation"),
       ...list.filter(usable).map(choice => row(choices, choice)))

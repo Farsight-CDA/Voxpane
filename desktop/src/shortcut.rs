@@ -102,14 +102,20 @@ pub fn parse(value: &str) -> Result<Shortcut> {
 }
 
 impl Shortcut {
-    pub fn matches(&self, pressed: impl Fn(u32) -> bool) -> bool {
-        [[160, 161], [162, 163], [164, 165], [91, 92]]
-            .into_iter()
+    const MODIFIERS: [[u32; 2]; 4] = [[160, 161], [162, 163], [164, 165], [91, 92]];
+
+    pub fn uses_modifier(&self, key: u32) -> bool {
+        Self::MODIFIERS
+            .iter()
             .enumerate()
-            .all(|(i, sides)| {
-                sides.into_iter().any(|vk| vk != self.key && pressed(vk))
-                    == (self.modifiers & (1 << i) != 0)
-            })
+            .any(|(i, sides)| self.modifiers & (1 << i) != 0 && sides.contains(&key))
+    }
+
+    pub fn matches(&self, pressed: impl Fn(u32) -> bool) -> bool {
+        Self::MODIFIERS.into_iter().enumerate().all(|(i, sides)| {
+            sides.into_iter().any(|vk| vk != self.key && pressed(vk))
+                == (self.modifiers & (1 << i) != 0)
+        })
     }
 }
 
@@ -126,6 +132,8 @@ mod tests {
             assert!(!key.matches(|k| k == 162));
         }
         let ctrl = parse("Ctrl+A").unwrap();
+        assert!(ctrl.uses_modifier(162));
+        assert!(!ctrl.uses_modifier(160));
         assert_eq!(ctrl.key, 65);
         assert!(ctrl.matches(|k| k == 163));
         assert!(!ctrl.matches(|k| k == 162 || k == 160));

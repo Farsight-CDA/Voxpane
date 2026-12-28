@@ -92,7 +92,7 @@ pub async fn anchor(owner: &Popup, mut anchor: Anchor, open: bool) -> Result<()>
         let mut s = state(app);
         let card = s.cards.get_mut(label).context("Card closed")?;
         ensure!(
-            card.session.is_some() && !card.hidden,
+            (card.session.is_some() || card.composing()) && !card.hidden,
             "Missing conversation"
         );
         if let Some(previous) = card.view.picker {

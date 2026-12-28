@@ -672,7 +672,6 @@ impl Client {
         });
         Ok(models)
     }
-    #[cfg(target_os = "android")]
     pub async fn recent_models(&self) -> Result<Value> {
         let mut result = self.rpc("recent_models", json!({})).await?;
         Ok(result["models"].take())

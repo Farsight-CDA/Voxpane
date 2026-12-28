@@ -7,7 +7,6 @@ mod connection;
 mod content;
 mod conversation;
 mod feedback;
-#[cfg(any(windows, test))]
 mod gesture;
 mod outbox;
 #[cfg(windows)]
@@ -37,7 +36,7 @@ use serde_json::{json, Value};
 use std::{
     collections::HashMap,
     sync::{mpsc, Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tauri::{AppHandle, Manager};
 #[cfg(not(windows))]
@@ -50,14 +49,16 @@ struct Preferences {
     shortcut: String,
     model: String,
     mic: String,
-    tap: bool,
-    forward: u8,
-    delay: u64,
+    #[serde(default = "default_feedback_delay")]
+    feedback_delay: u64,
     #[serde(default = "default_modifier_delay")]
     modifier_delay: u64,
     // None means "When ready"; preserve explicit booleans from older settings.
     #[serde(default)]
     always_on_top: Option<bool>,
+}
+fn default_feedback_delay() -> u64 {
+    75
 }
 fn default_modifier_delay() -> u64 {
     220
@@ -68,9 +69,7 @@ impl Default for Preferences {
             shortcut: "Ctrl+Shift+K".into(),
             model: String::new(),
             mic: String::new(),
-            tap: false,
-            forward: 0,
-            delay: 220,
+            feedback_delay: default_feedback_delay(),
             modifier_delay: default_modifier_delay(),
             always_on_top: None,
         }
@@ -255,6 +254,20 @@ async fn network(app: AppHandle, connection: Client, mut models: Option<Vec<Mode
 }
 
 impl Card {
+    fn new_conversation(model: String, busy: bool) -> Self {
+        Self {
+            title: "OpenCode".into(),
+            outbox: Outbox::new(None, model.clone()),
+            model,
+            busy,
+            ..Default::default()
+        }
+    }
+
+    fn composing(&self) -> bool {
+        !self.model.is_empty() && self.session.is_none() && !self.busy && self.outbox.is_empty()
+    }
+
     fn desired_pin(&self) -> bool {
         self.view.fixed_pin.unwrap_or_else(|| {
             self.voice.question.is_some() || (!self.busy && !self.pages.is_empty())
@@ -281,6 +294,14 @@ impl Card {
 }
 
 impl State {
+    fn default_model(&self) -> Result<String> {
+        if self.prefs.model.is_empty() {
+            Ok(self.models.first().context("No audio models")?.id.clone())
+        } else {
+            Ok(self.prefs.model.clone())
+        }
+    }
+
     fn cancel_recording(&mut self, tx: &mpsc::Sender<Input>) -> bool {
         if !self.recording {
             return false;
@@ -455,7 +476,7 @@ fn observe(app: &AppHandle, label: &str) {
         let Some(c) = s.cards.get_mut(label) else {
             return;
         };
-        if c.session.is_none() && !c.busy {
+        if c.model.is_empty() {
             return;
         }
         c.stop = Some(stop);
@@ -511,7 +532,7 @@ fn observe(app: &AppHandle, label: &str) {
                 }
                 !c.busy
                     && c.outbox.is_empty()
-                    && (c.hidden || (c.pages.is_empty() && c.status.is_empty()))
+                    && (c.hidden || (!c.composing() && c.pages.is_empty() && c.status.is_empty()))
             };
             if close {
                 windows::forget_card(&app, &label);
@@ -563,16 +584,7 @@ fn submit(
         }
         label
     } else {
-        open(
-            app,
-            Card {
-                title: "OpenCode".into(),
-                outbox: Outbox::new(None, model.clone()),
-                model,
-                busy: true,
-                ..Default::default()
-            },
-        )?
+        open(app, Card::new_conversation(model, true))?
     };
     let host = CardHost::new(app, &label);
     let outbox = {
@@ -603,10 +615,9 @@ enum Input {
     #[cfg(windows)]
     MouseHold(String, Value, tokio::sync::oneshot::Sender<()>),
     ButtonEnd(String, End),
-    #[cfg(not(windows))]
-    Press,
-    #[cfg(windows)]
-    Native(Option<String>),
+    Press(Instant, Option<String>),
+    Open(Option<String>),
+    Tap,
     Release,
     Cancel,
     WindowCancel,
@@ -643,10 +654,76 @@ enum End {
 }
 
 enum Trigger {
-    Hotkey,
+    Hotkey(Instant),
     Button(Value),
     #[cfg(windows)]
     Mouse(Value),
+}
+
+fn open_conversation(app: &AppHandle, target: Option<String>) -> Result<()> {
+    let model = {
+        let s = state(app);
+        ensure!(s.client.is_some(), "Not connected to OpenCode");
+        if let Some(id) = target.filter(|id| s.cards.get(id).is_some_and(|c| !c.model.is_empty())) {
+            drop(s);
+            windows::emit(app, &id, "choose-model", &Value::Null);
+            return Ok(());
+        }
+        s.default_model()?
+    };
+    open(app, Card::new_conversation(model, false))?;
+    Ok(())
+}
+
+impl Trigger {
+    // None means feedback is due. Only global shortcuts need the tap delay.
+    fn next(
+        &self,
+        rx: &mpsc::Receiver<Input>,
+        feedback: Option<Duration>,
+    ) -> Result<Option<Input>, mpsc::RecvError> {
+        if let Some(delay) = feedback {
+            let Self::Hotkey(press) = self else {
+                return Ok(None);
+            };
+            // Even after a slow microphone start, check for a queued release first.
+            return match rx.recv_timeout(delay.saturating_sub(press.elapsed())) {
+                Ok(input) => Ok(Some(input)),
+                Err(mpsc::RecvTimeoutError::Timeout) => Ok(None),
+                Err(mpsc::RecvTimeoutError::Disconnected) => Err(mpsc::RecvError),
+            };
+        }
+        #[cfg(windows)]
+        if matches!(self, Self::Mouse(_)) {
+            loop {
+                if let Some(end) = win_input::microphone_end() {
+                    return Ok(Some(end));
+                }
+                match rx.recv_timeout(Duration::from_millis(16)) {
+                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                    input => return input.map(Some).map_err(|_| mpsc::RecvError),
+                }
+            }
+        }
+        rx.recv().map(Some)
+    }
+}
+
+#[test]
+fn feedback_checks_for_a_queued_release_even_after_the_deadline() {
+    let (tx, rx) = mpsc::channel();
+    let delay = Duration::from_millis(75);
+    let hotkey = Trigger::Hotkey(Instant::now() - delay);
+    tx.send(Input::Tap).unwrap();
+    assert!(matches!(
+        hotkey.next(&rx, Some(delay)),
+        Ok(Some(Input::Tap))
+    ));
+    assert!(hotkey.next(&rx, Some(delay)).unwrap().is_none());
+    assert!(Trigger::Hotkey(Instant::now())
+        .next(&rx, Some(Duration::ZERO))
+        .unwrap()
+        .is_none());
 }
 
 fn record(
@@ -655,32 +732,25 @@ fn record(
     target: Option<String>,
     trigger: Trigger,
 ) -> Result<()> {
-    let button = !matches!(trigger, Trigger::Hotkey);
-    let (target, prefs, model, listener, draft) = {
+    let button = !matches!(trigger, Trigger::Hotkey(_));
+    let (target, prefs, model, listener, draft, first) = {
         let s = state(app);
         ensure!(s.client.is_some(), "Not connected to OpenCode");
-        let target = target.filter(|id| {
-            s.cards
-                .get(id)
-                .is_some_and(|c| c.session.is_some() || c.busy)
-        });
+        let target = target.filter(|id| s.cards.get(id).is_some_and(|c| !c.model.is_empty()));
         ensure!(!button || target.is_some(), "Conversation closed");
         let card = target.as_ref().and_then(|id| s.cards.get(id));
-        if let Some(c) = card {
-            ensure!(
-                !c.stopping && (!c.busy || c.started.is_some()),
-                "Finishing the current answer"
-            );
-        }
-        let model = if s.prefs.model.is_empty() {
-            s.models.first().context("No audio models")?.id.clone()
-        } else {
-            s.prefs.model.clone()
+        let model = match card {
+            Some(c) => c.model.clone(),
+            None => s.default_model()?,
         };
-        let listener = s.listener_for(card.map_or(&model, |c| &c.model))?;
+        let listener = if card.is_some_and(|c| c.stopping || (c.busy && c.started.is_none())) {
+            Err(anyhow::anyhow!("Finishing the current answer"))
+        } else {
+            s.listener_for(&model)
+        };
         // The global shortcut follows the expanded dialog on the focused card.
         let draft = match &trigger {
-            Trigger::Hotkey => card
+            Trigger::Hotkey(_) => card
                 .filter(|c| {
                     c.voice
                         .question
@@ -693,72 +763,90 @@ fn record(
             #[cfg(windows)]
             Trigger::Mouse(draft) => draft.clone(),
         };
-        (target, s.prefs.clone(), model, listener, draft)
+        (
+            target,
+            s.prefs.clone(),
+            model,
+            listener,
+            draft,
+            card.is_none_or(Card::composing),
+        )
     };
-    let indicator = feedback::Indicator::new(app);
-    let capture = audio::Capture::start(&prefs.mic)?;
     {
         let mut s = state(app);
         s.recording = true;
         s.recording_target = target.clone();
     }
+    let capture = listener.and_then(|listener| Ok((audio::Capture::start(&prefs.mic)?, listener)));
+    let delay = if capture.is_err() {
+        // Let short clicks open the picker even with an unavailable mic or model.
+        gesture::TAP
+    } else {
+        Duration::from_millis(prefs.feedback_delay.min(250))
+    };
     #[cfg(not(windows))]
-    let escapes = {
+    let (mut escapes, fallback) = {
         let mut escapes = Vec::new();
-        // Global shortcuts match modifiers exactly, including those still held to record.
+        // X11 shortcut registration can block for 50 ms per key. Register the
+        // chord currently held first, then plain Escape after the start cue.
         let plain = Shortcut::new(None, Code::Escape);
-        let held = prefs
-            .shortcut
-            .parse::<Shortcut>()
-            .ok()
-            .map(|key| Shortcut::new(Some(key.mods), Code::Escape));
-        for key in [Some(plain), held].into_iter().flatten() {
-            if !escapes.contains(&key) && app.global_shortcut().register(key).is_ok() {
-                escapes.push(key);
-            }
+        let held = if button {
+            plain
+        } else {
+            prefs
+                .shortcut
+                .parse::<Shortcut>()
+                .map(|key| Shortcut::new(Some(key.mods), Code::Escape))
+                .unwrap_or(plain)
+        };
+        if app.global_shortcut().register(held).is_ok() {
+            escapes.push(held);
         }
-        escapes
+        (escapes, (held != plain).then_some(plain))
     };
     #[cfg(windows)]
     let cancelable = true;
     #[cfg(not(windows))]
     let cancelable = !escapes.is_empty();
     let answering = !draft.is_null();
-    let label = match &target {
-        Some(_) if answering => "Recording answer",
-        Some(_) => "Recording follow-up",
-        None => "Recording",
+    let label = if answering {
+        "Recording answer"
+    } else if first {
+        "Recording"
+    } else {
+        "Recording follow-up"
     };
-    indicator.started(label, cancelable);
-    if let Some(id) = target.as_ref().filter(|_| answering) {
-        windows::emit(app, id, "voice-recording", &true.into());
-    }
-    feedback::sound(true);
-    tray::refresh(app);
+    let mut indicator = None;
     let mut interrupted = false;
     let end = loop {
-        #[cfg(windows)]
-        let input = if matches!(trigger, Trigger::Mouse(_)) {
-            if let Some(end) = win_input::microphone_end() {
-                break Ok(end);
+        let input = match trigger.next(rx, indicator.is_none().then_some(delay)) {
+            Ok(Some(input)) => input,
+            Err(e) => break Err(e),
+            Ok(None) if capture.is_err() => break Ok(Input::Release),
+            Ok(None) => {
+                indicator = Some(feedback::Indicator::new(app, label, cancelable));
+                if let Some(id) = target.as_ref().filter(|_| answering) {
+                    windows::emit(app, id, "voice-recording", &true.into());
+                }
+                feedback::sound(true);
+                tray::refresh(app);
+                #[cfg(not(windows))]
+                if let Some(key) = fallback {
+                    if app.global_shortcut().register(key).is_ok() {
+                        escapes.push(key);
+                    }
+                }
+                continue;
             }
-            match rx.recv_timeout(Duration::from_millis(16)) {
-                Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                input => input.map_err(|_| mpsc::RecvError),
-            }
-        } else {
-            rx.recv()
         };
-        #[cfg(not(windows))]
-        let input = rx.recv();
         match input {
             // A wakeup left over from a completed take cannot cancel the next one.
-            Ok(Input::WindowCancel) if !state(app).recording_canceled => continue,
-            Ok(Input::WindowCancel) => break Ok(Input::Cancel),
+            Input::WindowCancel if !state(app).recording_canceled => continue,
+            Input::WindowCancel => break Ok(Input::Cancel),
             #[cfg(windows)]
-            Ok(Input::MouseHold(..)) => continue,
-            Ok(Input::Button(..)) => continue,
-            Ok(Input::ButtonEnd(label, end)) => {
+            Input::MouseHold(..) => continue,
+            Input::Button(..) => continue,
+            Input::ButtonEnd(label, end) => {
                 if button && target.as_ref() == Some(&label) {
                     interrupted = matches!(end, End::Keep);
                     break Ok(match end {
@@ -767,37 +855,42 @@ fn record(
                     });
                 }
             }
-            Ok(Input::Release) if button => continue,
-            #[cfg(not(windows))]
-            Ok(Input::Press) => continue,
-            #[cfg(windows)]
-            Ok(Input::Native(_)) => continue,
-            event => break event,
+            Input::Release | Input::Tap if button => continue,
+            Input::Tap => break Ok(Input::Cancel),
+            Input::Press(..) | Input::Open(_) => continue,
+            event => break Ok(event),
         }
     };
-    if let Some(id) = target.as_ref().filter(|_| answering) {
+    if let Some(id) = target.as_ref().filter(|_| answering && indicator.is_some()) {
         windows::emit(app, id, "voice-recording", &false.into());
     }
     let take = if matches!(end, Ok(Input::Release)) {
-        capture.finish()
+        capture.and_then(|(capture, listener)| Ok(capture.finish()?.map(|take| (take, listener))))
     } else {
         drop(capture);
         Ok(None)
     };
     #[cfg(not(windows))]
-    for key in escapes {
-        let _ = app.global_shortcut().unregister(key);
+    if !escapes.is_empty() {
+        // global-hotkey 0.8 queues XUngrabKey without flushing it. Repeating
+        // the last ungrab forces a keycode lookup (round trip) after all real
+        // ungrabs. Otherwise Escape can dismiss the whole picker after a take.
+        #[cfg(target_os = "linux")]
+        escapes.push(*escapes.last().unwrap());
+        let _ = app.global_shortcut().unregister_multiple(escapes);
     }
     let canceled = state(app).end_recording();
-    tray::refresh(app);
+    if indicator.is_some() {
+        tray::refresh(app);
+    }
     if canceled || matches!(end?, Input::Cancel) {
         return Ok(());
     }
-    if let Some(take) = take? {
+    if let Some((take, listener)) = take? {
         drop(indicator);
         feedback::sound(false);
         submit(app, target, model, listener, take, interrupted, draft)?
-    } else {
+    } else if let Some(indicator) = indicator {
         indicator.quiet();
     }
     Ok(())
@@ -844,14 +937,23 @@ fn main() {
     #[cfg(not(windows))]
     let builder = builder.plugin(
         tauri_plugin_global_shortcut::Builder::new()
-            .with_handler(move |_, key, event| {
-                let input = match (key.key, event.state()) {
-                    (Code::Escape, ShortcutState::Pressed) => Input::Cancel,
-                    (Code::Escape, _) => return,
-                    (_, ShortcutState::Pressed) => Input::Press,
-                    _ => Input::Release,
-                };
-                let _ = tx.send(input);
+            .with_handler(move |app, key, event| {
+                let now = Instant::now();
+                let gesture = app.state::<Mutex<gesture::Gesture>>();
+                let mut gesture = gesture.lock().unwrap();
+                match (key.key, event.state()) {
+                    (Code::Escape, ShortcutState::Pressed) => {
+                        gesture.cancel();
+                        let _ = tx.send(Input::Cancel);
+                    }
+                    (Code::Escape, _) => {}
+                    (_, ShortcutState::Pressed) => {
+                        if gesture.down(now) {
+                            let _ = tx.send(Input::Press(now, None));
+                        }
+                    }
+                    _ => gesture.up(now, *app.state::<Duration>(), &tx, None, true),
+                }
             })
             .build(),
     );
@@ -872,6 +974,18 @@ fn main() {
             cache::setup(&handle);
             #[cfg(windows)]
             app.manage(win_input::Hooks::start(tx)?);
+            #[cfg(not(windows))]
+            {
+                #[cfg(target_os = "linux")]
+                let interval = {
+                    use gtk::prelude::GtkSettingsExt;
+                    gtk::Settings::default().map(|s| s.gtk_double_click_time() as u64)
+                };
+                #[cfg(not(target_os = "linux"))]
+                let interval = None;
+                app.manage(Duration::from_millis(interval.unwrap_or(400)));
+                app.manage(Mutex::new(gesture::Gesture::default()));
+            }
             let config = app.path().app_config_dir()?.join("settings.json");
             let prefs: Option<Preferences> = std::fs::read(config)
                 .ok()
@@ -895,6 +1009,15 @@ fn main() {
             std::thread::spawn(move || {
                 let _ = feedback::Indicator::prepare(&handle);
                 while let Ok(pressed) = rx.recv() {
+                    let Some(_activity) = update::Activity::begin(&handle) else {
+                        continue;
+                    };
+                    #[cfg(not(windows))]
+                    let pressed = match pressed {
+                        Input::Press(now, _) => Input::Press(now, windows::focused(&handle)),
+                        Input::Open(_) => Input::Open(windows::focused(&handle)),
+                        other => other,
+                    };
                     #[cfg(windows)]
                     let mut mouse_done = None;
                     let (target, trigger) = match pressed {
@@ -904,22 +1027,23 @@ fn main() {
                             mouse_done = Some(done);
                             (Some(id), Trigger::Mouse(draft))
                         }
-                        #[cfg(not(windows))]
-                        Input::Press => (windows::focused(&handle), Trigger::Hotkey),
-                        #[cfg(windows)]
-                        Input::Native(id) => {
+                        Input::Open(id) => {
+                            if let Err(e) = open_conversation(&handle, id) {
+                                notice(&handle, &e.to_string());
+                            }
+                            continue;
+                        }
+                        Input::Press(now, id) => {
+                            #[cfg(windows)]
                             if id
                                 .as_ref()
                                 .is_some_and(|k| !state(&handle).cards.contains_key(k))
                             {
                                 continue;
                             }
-                            (id, Trigger::Hotkey)
+                            (id, Trigger::Hotkey(now))
                         }
                         _ => continue,
-                    };
-                    let Some(_activity) = update::Activity::begin(&handle) else {
-                        continue;
                     };
                     let result = record(&handle, &rx, target, trigger);
                     #[cfg(windows)]

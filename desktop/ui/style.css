@@ -624,9 +624,35 @@ input[type="checkbox"] {
   margin-right: 6px;
   color: var(--ink);
 }
-#forwarding input {
-  width: 100px;
+#feedbackControls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--secondary);
 }
+#feedbackControls label {
+  display: block;
+  margin: 0;
+}
+#feedbackRange {
+  flex: 1;
+  width: 0;
+  padding: 0;
+  accent-color: var(--accent);
+}
+#feedbackDelay {
+  width: 78px;
+  color: var(--ink);
+}
+#compose {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 14px 16px 6px;
+}
+#compose .startModel:not(:has(:checked)):hover { background: #29354a }
+#compose .effort { max-width: 40% }
+#compose[inert] { opacity: .6 }
 @media (max-width: 410px) {
   #sessionModel .levelName { display: none }
   #sessionPicker [data-provider]:before { transform: scale(.85) }

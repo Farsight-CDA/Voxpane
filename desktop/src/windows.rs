@@ -370,6 +370,7 @@ impl crate::State {
 }
 
 pub fn open(app: &AppHandle, mut card: Card) -> Result<String> {
+    let composing = card.composing();
     card.view.index = card.pages.len().saturating_sub(1);
     card.view.fixed_pin = state(app).prefs.always_on_top;
     card.view.pinned = card.desired_pin();
@@ -400,8 +401,8 @@ pub fn open(app: &AppHandle, mut card: Card) -> Result<String> {
         .decorations(false)
         .visible(false)
         .always_on_top(card.view.pinned)
-        .focused(false)
-        .focusable(false);
+        .focused(composing)
+        .focusable(composing);
     if let Some(m) = monitor {
         let area = m.work_area();
         let size = card.pages.last().map(|p| p.size).unwrap_or_default();
@@ -420,7 +421,7 @@ pub fn open(app: &AppHandle, mut card: Card) -> Result<String> {
             );
     }
     #[cfg(windows)]
-    let conversation = card.session.is_some() || card.busy;
+    let conversation = !card.model.is_empty();
     if let Some(existing) = state(app).register_card(&label, card) {
         return Ok(existing);
     }
@@ -491,6 +492,11 @@ pub fn open(app: &AppHandle, mut card: Card) -> Result<String> {
     });
     crate::observe(app, &label);
     w.show()?;
+    if composing {
+        // The user explicitly opened this window to configure the first message.
+        w.set_focus()?;
+        return Ok(label);
+    }
     #[cfg(windows)]
     if raise_once {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -653,7 +659,7 @@ pub fn snapshot(
     if let Some(owner) = window.label().strip_prefix("picker-") {
         let card = s.cards.get(owner).ok_or("Card closed")?;
         return Ok(json!({
-            "session": card.session,
+            "session": card.session.as_deref().unwrap_or(owner),
             "models": s.models,
             "model": card.model,
             "listeningModel": s.listening_choice(),
@@ -708,6 +714,7 @@ pub fn snapshot(
     Ok(
         json!({"title":card.title,"status":card.status,"busy":card.busy,"model":card.model,"windows":cfg!(windows),
         "pinned":card.view.pinned,"listeningModel":s.listening_choice(),
+        "composing":card.composing(),
         "elapsed":card.started.map(|t|t.elapsed().as_millis()),"stopping":card.stopping,
         "session":card.session,"question":card.voice.question,"upload":card.outbox.status(),"connected":s.client.is_some(),"models":s.models,"count":card.pages.len(),"index":index,"scroll":card.view.scroll,"page":page}),
     )
@@ -761,10 +768,6 @@ pub fn bind(app: &AppHandle, old: Option<&Preferences>, prefs: &Preferences) -> 
             key.key != tauri_plugin_global_shortcut::Code::Escape,
             "Escape is reserved for canceling"
         );
-        ensure!(
-            !prefs.tap && prefs.forward == 0,
-            "Choose a mouse button or F-key for click then hold"
-        );
         keys.register(key).context("Shortcut invalid or in use")?;
     }
     if let Some(prev) = old.filter(|o| changed && !o.shortcut.is_empty()) {
@@ -774,6 +777,10 @@ pub fn bind(app: &AppHandle, old: Option<&Preferences>, prefs: &Preferences) -> 
 }
 
 fn save(app: &AppHandle, prefs: Preferences) -> Result<()> {
+    ensure!(
+        prefs.feedback_delay <= 250,
+        "Feedback delay must be 0–250 ms"
+    );
     let old = {
         let s = state(app);
         ensure!(!s.recording, "Finish recording first");
@@ -881,7 +888,7 @@ async fn run(window: &Popup, op: &str, value: Value) -> Result<Value> {
             state(app)
                 .cards
                 .get(label)
-                .is_some_and(|c| c.session.is_some()),
+                .is_some_and(|c| c.session.is_some() || c.composing()),
             "Expected voice conversation"
         );
         let (done, ended) = tokio::sync::oneshot::channel();
@@ -893,6 +900,13 @@ async fn run(window: &Popup, op: &str, value: Value) -> Result<Value> {
     if op == "clipboard" {
         ensure!(state(app).cards.contains_key(label), "Card closed");
         return tokio::task::spawn_blocking(clipboard_attachment).await?;
+    }
+    if op == "recentModels" {
+        ensure!(
+            state(app).cards.get(label).is_some_and(Card::composing),
+            "Expected a new conversation"
+        );
+        return connected(app)?.recent_models().await;
     }
     if matches!(op, "press" | "release" | "attachments") {
         let mut s = state(app);
@@ -1010,6 +1024,24 @@ async fn run(window: &Popup, op: &str, value: Value) -> Result<Value> {
         }
     } else if matches!(op, "openPicker" | "refreshPicker") {
         picker::anchor(window, serde_json::from_value(value)?, op == "openPicker").await?;
+    } else if op == "model" {
+        let selection = value.as_str().context("Missing model")?;
+        let session = {
+            let mut s = state(app);
+            s.listener_for(selection)?;
+            let card = s.cards.get_mut(label).context("Card closed")?;
+            if card.composing() {
+                card.outbox.set_model(selection);
+                card.model = selection.into();
+                return Ok(Value::Null);
+            }
+            card.session.clone().context("Missing conversation")?
+        };
+        // OpenCode applies the choice on the next call, even within a turn.
+        connected(app)?.set_model(&session, selection).await?;
+        if let Some(card) = state(app).cards.get_mut(label) {
+            card.model = selection.into();
+        }
     } else if op == "pin" {
         let pinned = value.as_bool().context("Missing pin state")?;
         window.set_always_on_top(pinned)?;
@@ -1083,16 +1115,6 @@ async fn run(window: &Popup, op: &str, value: Value) -> Result<Value> {
                 }
                 result.map_err(|e| anyhow::anyhow!(crate::outbox::describe(&e)))?;
             }
-            "model" => {
-                let selection = value.as_str().context("Missing model")?;
-                state(app).listener_for(selection)?;
-                // OpenCode applies the choice on the next call, even within a turn.
-                // Only conversation updates and uploads own the running state.
-                connected(app)?.set_model(&session, selection).await?;
-                if let Some(card) = state(app).cards.get_mut(label) {
-                    card.model = selection.into();
-                }
-            }
             _ => bail!("Unknown action"),
         }
     }
@@ -1113,10 +1135,13 @@ mod registration_tests {
             assert_eq!(prefs.always_on_top, Some(pinned));
         }
         settings.as_object_mut().unwrap().remove("always_on_top");
+        settings.as_object_mut().unwrap().remove("feedback_delay");
         settings["delay"] = json!(350);
+        settings["tap"] = json!(true);
+        settings["forward"] = json!(124);
         let prefs: Preferences = serde_json::from_value(settings).unwrap();
         assert_eq!(prefs.always_on_top, None);
-        assert_eq!(prefs.delay, 350);
+        assert_eq!(prefs.feedback_delay, 75);
     }
 
     #[test]

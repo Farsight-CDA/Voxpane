@@ -1,14 +1,11 @@
-use crate::{
-    gesture::{Action, Gesture},
-    Input, Preferences,
-};
+use crate::{gesture::Gesture, Input, Preferences};
 use anyhow::{ensure, Result};
 use std::{
     cell::RefCell,
     collections::HashMap,
     ptr::null_mut,
     sync::mpsc::{self, Sender},
-    time::Instant,
+    time::{Duration, Instant},
 };
 use windows_sys::Win32::{
     System::LibraryLoader::GetModuleHandleW,
@@ -54,18 +51,15 @@ pub fn microphone_end() -> Option<Input> {
 
 struct Binding {
     shortcut: crate::shortcut::Shortcut,
-    tap: bool,
-    forward: u8,
-    delay: u64,
-    modifier_delay: u64,
+    modifier_delay: Duration,
     tx: Sender<Input>,
-    clock: Instant,
     gesture: Gesture,
+    target: Option<String>,
     keyboard: HHOOK,
     mouse: HHOOK,
     timer: usize,
     modified: bool,
-    pending: Option<(u64, Option<String>)>,
+    pending: Option<Instant>,
     escape: bool,
 }
 
@@ -177,22 +171,6 @@ fn install(prefs: &Preferences, tx: Sender<Input>) -> Result<()> {
         return Ok(());
     }
     let shortcut = crate::shortcut::parse(&prefs.shortcut)?;
-    let key = shortcut.key;
-    ensure!(
-        !prefs.tap || (shortcut.modifiers == 0 && matches!(key, 4..=6 | 0x5D | 112..=135)),
-        "Choose a mouse button, context menu key or F-key for click then hold"
-    );
-    ensure!(
-        prefs.forward == 0
-            || (prefs.tap
-                && (124..=135).contains(&prefs.forward)
-                && u32::from(prefs.forward) != key),
-        "Choose a different forwarding key"
-    );
-    ensure!(
-        (50..=1000).contains(&prefs.delay),
-        "Forwarding delay must be 50–1000 ms"
-    );
     // Both hooks use this executable's module and are removed together on rebind/exit.
     unsafe {
         let module = GetModuleHandleW(std::ptr::null());
@@ -206,13 +184,10 @@ fn install(prefs: &Preferences, tx: Sender<Input>) -> Result<()> {
         clear();
         BINDING.set(Some(Binding {
             shortcut,
-            tap: prefs.tap && !(0xA0..=0xA5).contains(&key),
-            forward: prefs.forward,
-            delay: prefs.delay,
-            modifier_delay: prefs.modifier_delay,
+            modifier_delay: Duration::from_millis(prefs.modifier_delay),
             tx,
-            clock: Instant::now(),
             gesture: Gesture::default(),
+            target: None,
             keyboard,
             mouse,
             timer: 0,
@@ -229,35 +204,38 @@ fn clear() {
             UnhookWindowsHookEx(b.mouse);
             UnhookWindowsHookEx(b.keyboard);
             b.stop_timer();
-            b.gesture.cancel();
-            if let Action::Forward(k, false) = b.gesture.up(0, 0) {
-                forward(k, false)
-            }
+            b.cancel();
         }
     }
 }
-fn forward(key: u8, down: bool) {
-    // Tag synthetic F13–F24 events so they cannot activate this binding.
-    unsafe { keybd_event(key, 0, if down { 0 } else { KEYEVENTF_KEYUP }, MARKER) }
-}
 impl Binding {
+    fn cancel(&mut self) -> bool {
+        if self.gesture.cancel() {
+            if self.pending.is_none() {
+                let _ = self.tx.send(Input::Cancel);
+            }
+            return true;
+        }
+        false
+    }
+
     // A focused webview can receive Escape without a keyboard hook callback.
     // Check during the hold and once more before accepting the shortcut's key-up.
     fn check_escape(&mut self) {
-        if self.pending.is_none() && self.gesture.recording() && escape_down() {
-            self.gesture.cancel();
-            let _ = self.tx.send(Input::Cancel);
+        if escape_down() {
+            self.cancel();
         }
     }
 
-    fn start_modifier(&mut self, target: Option<String>) {
+    fn start(&mut self, pressed: Instant) {
         if matches!(self.shortcut.key, 0xA4 | 0xA5) {
             // An unused VK prevents a held Alt from opening the menu.
-            forward(0xE8, true);
-            forward(0xE8, false);
+            unsafe {
+                keybd_event(0xE8, 0, 0, MARKER);
+                keybd_event(0xE8, 0, KEYEVENTF_KEYUP, MARKER);
+            }
         }
-        self.gesture.modifier_started();
-        let _ = self.tx.send(Input::Native(target));
+        let _ = self.tx.send(Input::Press(pressed, self.target.clone()));
     }
     fn stop_timer(&mut self) {
         if self.timer != 0 {
@@ -268,106 +246,82 @@ impl Binding {
         }
     }
     fn event(&mut self, key: u32, down: bool) -> bool {
-        let now = self.clock.elapsed().as_millis() as u64;
+        let now = Instant::now();
         // Let Windows see both edges of a modifier. A second key or mouse
         // button during the initial hold belongs to the foreground app.
-        if self.pending.is_some() {
-            if key == self.shortcut.key && down {
-                return false;
-            }
-            if down || key == self.shortcut.key {
-                self.pending = None;
-                self.stop_timer();
-                self.gesture.cancel();
-                self.gesture.up(now, 0);
-                self.modified = down;
-                return false;
-            }
+        if self.pending.is_some() && down && key != self.shortcut.key {
+            self.pending = None;
+            self.stop_timer();
+            self.gesture = Gesture::default();
+            self.modified = true;
+            return false;
         }
-        let mut target = None;
-        let action = if key == u32::from(VK_ESCAPE) {
+        if key == u32::from(VK_ESCAPE) {
             if !down {
                 return std::mem::take(&mut self.escape);
             }
-            let a = self.gesture.cancel();
-            if self.escape && a == Action::Pass {
-                return true;
-            }
-            self.escape = a != Action::Pass;
-            a
+            self.escape |= self.cancel();
+            return self.escape;
         } else if key != self.shortcut.key {
-            if down {
+            // Pressing a chord twice can include releasing and pressing Ctrl again.
+            if down && !self.shortcut.uses_modifier(key) {
                 self.gesture.disarm()
             }
             return false;
         } else if self.modified {
             self.modified = down;
             return false;
-        } else if down {
-            if !self.gesture.held() {
+        }
+        let modifier = (0xA0..=0xA5).contains(&key);
+        if down {
+            if self.gesture.down(now) {
                 if !self
                     .shortcut
                     .matches(|v| unsafe { GetAsyncKeyState(v as i32) < 0 })
                 {
                     self.modified = true;
-                    self.gesture.disarm();
+                    self.gesture = Gesture::default();
                     return false;
                 }
                 let hwnd = unsafe { GetForegroundWindow() } as isize;
-                target = CARDS.with_borrow(|cards| cards.get(&hwnd).cloned());
+                self.target = CARDS.with_borrow(|cards| cards.get(&hwnd).cloned());
                 self.timer = unsafe { SetTimer(null_mut(), 0, 20, Some(tick)) };
+                if modifier && !self.modifier_delay.is_zero() {
+                    self.pending = Some(now);
+                } else {
+                    self.start(now);
+                }
             }
-            self.gesture
-                .down(now, !self.tap || target.is_some(), self.forward, self.delay)
         } else {
             self.stop_timer();
             self.check_escape();
-            self.gesture.up(now, unsafe { GetDoubleClickTime() } as u64)
-        };
-        match action {
-            Action::Pass => return false,
-            Action::Forward(k, down) => forward(k, down),
-            Action::Start if (0xA0..=0xA5).contains(&key) => {
-                if self.modifier_delay == 0 {
-                    self.start_modifier(target);
-                } else {
-                    self.pending = Some((now + self.modifier_delay, target));
-                }
-            }
-            Action::Start => {
-                let _ = self.tx.send(Input::Native(target));
-            }
-            Action::Finish => {
-                let _ = self.tx.send(Input::Release);
-            }
-            Action::Cancel => {
-                let _ = self.tx.send(Input::Cancel);
-            }
-            Action::Suppress => {}
+            self.gesture.up(
+                now,
+                Duration::from_millis(unsafe { GetDoubleClickTime() }.into()),
+                &self.tx,
+                self.target.take(),
+                self.pending.take().is_none(),
+            );
         }
-        !(0xA0..=0xA5).contains(&key)
+        !modifier
     }
 }
 unsafe extern "system" fn tick(_: *mut std::ffi::c_void, _: u32, id: usize, _: u32) {
     BINDING.with_borrow_mut(|b| {
         if let Some(b) = b.as_mut().filter(|b| b.timer == id) {
-            let now = b.clock.elapsed().as_millis() as u64;
-            b.check_escape();
             if GetForegroundWindow().is_null() {
-                b.pending = None;
                 // A desktop switch can lose key-up. Discard rather than submit.
-                if b.gesture.cancel() == Action::Cancel {
-                    let _ = b.tx.send(Input::Cancel);
-                }
-                if let Action::Forward(k, false) = b.gesture.up(now, 0) {
-                    forward(k, false)
-                }
-                b.gesture.disarm();
+                b.cancel();
+                b.pending = None;
+                b.gesture = Gesture::default();
                 b.stop_timer();
-            } else if let Some((_, target)) = b.pending.take_if(|(at, _)| now >= *at) {
-                b.start_modifier(target);
-            } else if let Action::Forward(k, true) = b.gesture.tick(now) {
-                forward(k, true)
+            } else if let Some(press) = b.pending {
+                if press.elapsed() >= b.modifier_delay {
+                    b.pending = None;
+                    b.start(press);
+                }
+            } else {
+                b.check_escape();
             }
         }
     });
@@ -444,7 +398,7 @@ fn windows_hold_and_rebind() {
         }
         std::thread::sleep(Duration::from_millis(300));
         send(VK_F14, false);
-        assert!(matches!(start, Ok(Input::Native(None))), "{name} down");
+        assert!(matches!(start, Ok(Input::Press(_, None))), "{name} down");
         assert!(
             matches!(rx.recv_timeout(Duration::from_secs(2)), Ok(Input::Release)),
             "{name} up"

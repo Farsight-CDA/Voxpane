@@ -24,7 +24,7 @@ try {
     window.state = {
       entries, profiles:{entries, selected:"one"}, windows:true, status:"",
       models:[], listeningModel:"", connectionId:"", active:false, connected:false, saved:false,
-      settings:{shortcut:"Ctrl+Shift+K", mic:"", forward:0, delay:250, modifier_delay:100, model:""},
+      settings:{shortcut:"Ctrl+Shift+K", mic:"", feedback_delay:75, modifier_delay:100, model:""},
       tray:{ kind:"locked", id:"one", name:"Devbox", text:"Unlock required", command:"select", action:"Unlock & connect…" },
     }
     window.__TAURI_INTERNALS__ = {async invoke(command, {op,value}) {
@@ -88,6 +88,16 @@ try {
   await page.click("#selectedAction")
   assert.equal(await page.evaluate(() => calls.at(-1)[0]),"cancelConnect")
   await page.click("#recordingTab")
+  assert.equal(await page.inputValue("#feedbackDelay"), "75")
+  await page.focus("#feedbackRange")
+  await page.keyboard.press("Home")
+  assert.equal(await page.inputValue("#feedbackDelay"), "0")
+  assert.equal(await page.evaluate(() => calls.at(-1)[1].feedback_delay), 0)
+  await page.fill("#feedbackDelay", "125")
+  await page.keyboard.press("Tab")
+  assert.equal(await page.inputValue("#feedbackRange"), "125")
+  assert.equal(await page.evaluate(() => calls.at(-1)[1].feedback_delay), 125)
+  await page.focus("#recordingTab")
   await update({...denied,switching:false})
   assert.ok(await page.locator("#recordingPanel").isVisible())
   await page.keyboard.press("Home")
@@ -100,7 +110,7 @@ try {
     active:true, connected:true, saved:true, server:"https://dev.example.org", connectionId:"one", settingsPage:"default",
     models:[{id:"anthropic/sonnet", name:"Claude Sonnet 4.5", audio:false, variants:["low","medium","high"]},
       {id:"openai/gpt", name:"GPT-5", audio:true, variants:[]}],
-    settings:{shortcut:"Ctrl+Shift+K", mic:"", forward:0, delay:250, modifier_delay:100, model:"anthropic/sonnet#high"},
+    settings:{shortcut:"Ctrl+Shift+K", mic:"", feedback_delay:125, modifier_delay:100, model:"anthropic/sonnet#high"},
     listeningModel:"openai/gpt",
   }
   await update(ready,connected)

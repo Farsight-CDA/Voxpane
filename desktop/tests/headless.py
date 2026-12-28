@@ -122,6 +122,8 @@ class API(BaseHTTPRequestHandler):
                 {"id": "voice/demo", "name": "Demo", "variants": []},
             ], "externalModels": [{"id": "test/text", "name": "Text agent", "variants": []}],
                 "liveModelSwitch": True})
+        elif op == "recent_models":
+            self.reply(output={"models": ["test/audio#high", "test/text", "voice/demo", "test/other"]})
         elif op == "model":
             assert self.path == f"/api/session/{session}/model"
             model_choices.put(data["model"])
@@ -258,6 +260,10 @@ def record():
     run("xdotool", "keyup", "ctrl+shift+k")
     time.sleep(2)
 
+def double_press():
+    run("xdotool", "key", "--delay", "30", "ctrl+shift+k", "ctrl+shift+k")
+    time.sleep(1)
+
 
 server = ThreadingHTTPServer(("127.0.0.1", 0), API)
 threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -324,6 +330,22 @@ try:
     time.sleep(3)
     config = home / ".config/de.farsight-cda.voxpane/settings.json"
     assert "list_models" in calls and "history" not in calls, calls
+    # Opening and configuring a conversation is local until the first take.
+    double_press()
+    composer = run("xdotool", "getactivewindow")
+    assert run("xdotool", "getwindowname", composer) == "OpenCode"
+    assert calls.count("recent_models") == 1
+    assert int(geometry(composer)["HEIGHT"]) > 340
+    screenshot("new-conversation")
+    double_press()
+    picker = run("xdotool", "search", "--onlyvisible", "--name", "^Voxpane .* Model$")
+    assert run("xdotool", "getactivewindow") == picker
+    run("xdotool", "key", "--delay", "120", "Return", "Tab", "Tab", "Tab", "Down", "Escape", "Escape")
+    time.sleep(.5)
+    assert run("xdotool", "getactivewindow") == composer
+    assert model_choices.empty() and "create_session" not in calls
+    run("xdotool", "key", "Escape")
+    time.sleep(.5)
     run("pactl","set-source-mute","mic","1")
     record()
     assert "voice_send" not in calls and "create_session" not in calls, calls
@@ -408,8 +430,13 @@ try:
             assert shot.getpixel((right - 1, y + 16))[1] >= 180
             assert shot.getpixel((right - shadow, y + 16))[1] < 180
     assert model_choices.get(timeout=3) == {"providerID": "test", "id": "audio", "variant": "high"}
-    run("xdotool", "key", "--delay", "120", "Up", "Escape", "Escape")
+    run("xdotool", "key", "--delay", "120", "Up", "Escape")
     assert model_choices.get(timeout=3) == {"providerID": "test", "id": "audio"}
+    # After recording, Escape must reach the picker and return to its summary.
+    time.sleep(.35)
+    assert run("xdotool", "getactivewindow") == picker
+    assert int(geometry(picker)["HEIGHT"]) == int(bounds["HEIGHT"])
+    run("xdotool", "key", "Escape")
     time.sleep(.5)
     assert run("xdotool", "getactivewindow") == window
     assert not pinned(window)

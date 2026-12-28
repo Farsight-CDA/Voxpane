@@ -158,24 +158,17 @@
   <div class="binding">
     <span>Shortcut</span><button id="pick">Set shortcut</button><button id="clear">Clear</button>
   </div>
-  <section id="gestures" hidden>
-    <label
-      >Activation<select id="activation">
-        <option value="hold">Hold</option>
-        <option value="tap">Click, then hold</option>
-      </select></label
-    >
-    <div id="forwarding">
-      <label
-        >First press<select id="forward">
-          <option value="0">Pass through unchanged</option>
-        </select></label
-      >
-      <label>Delay (ms)<input id="delay" type="number" min="50" max="1000" /></label>
-    </div>
-  </section>
+  <p>Hold to speak. Press twice to open a new conversation or choose a model in the focused conversation.</p>
+  <div id="feedbackControls">
+    <label for="feedbackDelay">Feedback delay</label>
+    <input id="feedbackRange" type="range" min="0" max="250" aria-label="Feedback delay in milliseconds" />
+    <input id="feedbackDelay" type="number" min="0" max="250" required aria-describedby="feedbackUnit" />
+    <span id="feedbackUnit">ms</span>
+  </div>
+  <p>Delay the start sound and indicator for short clicks. This doesn’t delay recording. Set to 0 for immediate feedback.</p>
   </section>
 </main>
+<div id="compose" role="radiogroup" aria-label="Model for this conversation" hidden></div>
 <div id="waiting" hidden>
   <svg width="56" height="56" viewBox="0 0 100 100" aria-hidden="true">
     <path fill="#b987ff" d="M12 21H34L59 78H38Z"/>

@@ -2,9 +2,7 @@ export interface Preferences {
   shortcut: string
   model: string
   mic: string
-  tap: boolean
-  forward: number
-  delay: number
+  feedback_delay: number
   modifier_delay: number
   always_on_top: boolean | null
 }
@@ -69,6 +67,7 @@ export interface TrayStatus {
 }
 
 interface Card extends Snapshot {
+  composing: boolean
   windows: boolean
   pinned: boolean
   title: string
@@ -116,6 +115,7 @@ type Actions = {
   clipboard: []
   autostart: [enabled?: boolean]
   devices: []
+  recentModels: []
   refresh: []
   sessionOnly: []
   pair: [value: { link: string }]
@@ -170,6 +170,6 @@ export function action<K extends keyof Actions>(op: K, ...args: Actions[K]) {
   type Result = K extends "answerPreview" ? string | null :
     K extends "content" ? { y: number; hash: string } | null :
     K extends "clipboard" ? import("./attachments").Upload :
-    K extends "autostart" ? boolean : K extends "devices" ? string[] : void
+    K extends "autostart" ? boolean : K extends "devices" | "recentModels" ? string[] : void
   return window.__TAURI_INTERNALS__.invoke<Result>("action", { op, value: args[0] ?? null })
 }

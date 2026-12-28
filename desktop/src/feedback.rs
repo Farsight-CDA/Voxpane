@@ -59,11 +59,12 @@ impl Indicator {
         builder.build()
     }
 
-    pub fn new(app: &AppHandle) -> Self {
+    pub fn new(app: &AppHandle, label: &str, cancel: bool) -> Self {
         let window = Self::prepare(app).ok();
         if let Some(w) = &window {
-            let _ = w.set_title("Opening microphone…");
-            let _ = w.eval("window.started?.('Opening microphone…')");
+            let hint = if cancel { " · Esc to cancel" } else { "" };
+            let _ = w.set_title(&format!("{label}{hint}"));
+            let _ = w.eval(format!("window.started?.('{label}{hint}')"));
             if let Ok(Some(m)) = app
                 .cursor_position()
                 .and_then(|p| app.monitor_from_point(p.x, p.y))
@@ -79,13 +80,6 @@ impl Indicator {
             let _ = w.set_ignore_cursor_events(true);
         }
         Self(window)
-    }
-    pub fn started(&self, label: &str, cancel: bool) {
-        if let Some(w) = &self.0 {
-            let hint = if cancel { " · Esc to cancel" } else { "" };
-            let _ = w.set_title(&format!("{label}{hint}"));
-            let _ = w.eval(format!("window.started?.('{label}{hint}')"));
-        }
     }
     // Leave the caption visible for a moment.
     pub fn quiet(mut self) {

@@ -4658,6 +4658,7 @@ dependencies = [
  "eventsource-stream",
  "futures-util",
  "gdk",
+ "gtk",
  "ogg",
  "open",
  "opus",

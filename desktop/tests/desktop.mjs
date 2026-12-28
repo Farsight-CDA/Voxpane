@@ -16,6 +16,17 @@ try {
     window.calls = []
     window.__TAURI_INTERNALS__ = {
       async invoke(cmd, { op, value, shown }) {
+        if (cmd === "snapshot" && window.composing) return {
+          windows: true, session: null, composing: true, model: window.choice || "test/fast", title: "OpenCode", connected: true,
+          models: [
+            { id: "test/fast", audio: true, variants: ["high"], name: "Fast" },
+            { id: "openai/text", audio: false, variants: ["max"], name: "Text model" },
+            { id: "test/other", audio: true, variants: [], name: "Other" },
+          ],
+          elapsed: null, count: 0, scroll: {}, index: 0, listeningModel: "test/fast", status: "", page: null,
+        }
+        if (op === "recentModels") return new Promise(resolve => { window.showRecent = resolve })
+        if (op === "model") window.choice = value
         if (cmd === "snapshot") return {
           windows: true, session: "ses_demo", model: "test/fast", title: "Test", connected: true,
           models: [{ id: "test/fast", audio: true, variants: [], name: "Fast" }],
@@ -45,10 +56,34 @@ try {
     }
   })
   await page.addInitScript(() => {
+    window.composing = true
     window.working = window.noPage = true
     window.pendingUpload = { progress: 1, waiting: 0, error: null }
   })
   await page.goto("https://tauri.localhost/index.html")
+  const start = page.locator("#compose")
+  // The default and microphone are usable before history arrives.
+  await start.getByRole("radio", { name: /Fast/, checked: true }).waitFor()
+  assert.ok(await page.locator("#talk").isEnabled())
+  await page.evaluate(() => showRecent(["test/fast#high", "openai/text#max", "test/other#obsolete", "unavailable"]))
+  await start.getByText("Text only").waitFor()
+  assert.equal(await start.getByRole("radio").count(), 2)
+  assert.equal(await start.locator(":checked").inputValue(), "test/fast")
+  await start.getByRole("radio", { name: /Text model/ }).click()
+  await page.locator("#sessionModel").getByText("Max").waitFor()
+  assert.deepEqual(await page.evaluate(() => calls), [{ op: "model", value: "openai/text#max" }])
+  await page.keyboard.press("ArrowLeft")
+  await page.locator("#sessionModel").getByText("Fast").waitFor()
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent("picker-choice", { detail: { model: "test/other" } })))
+  await start.getByText("Other").waitFor()
+  assert.equal(await start.locator(":checked").inputValue(), "test/other")
+  await page.setViewportSize({ width: 320, height: 210 })
+  await start.locator(":checked").scrollIntoViewIfNeeded()
+  assert.ok(await start.evaluate(el => el.scrollWidth <= el.clientWidth && el.scrollTop > 0))
+  assert.ok(await page.isVisible("#talk"))
+  await page.setViewportSize({ width: 520, height: 320 })
+  await page.evaluate(() => { window.composing = false; calls.length = 0; return refresh() })
+  assert.ok(await start.isHidden())
   await page.locator("#waiting svg").waitFor()
   assert.equal(await page.textContent("#elapsed"), "0:42")
   assert.ok(await page.isHidden("#time"))
