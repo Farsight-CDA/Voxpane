@@ -1001,7 +1001,7 @@ test("recent models of voice conversations are found across pages, including one
 // OpenCode 2.6.7 normalizes media while stripping hook metadata (SessionModelRequest.prepare).
 function preparedAudio({ metadata, ...message }) {
   const prepared = metadata === undefined ? message : Message.make(message)
-  const { media } = prepared.content.at(-1)
+  const { media } = prepared.content.find(part => part.type === "media")
   expect(media.source.type).toBe("base64")
   return media.inline().dataUrl
 }
@@ -1162,18 +1162,27 @@ test("a missing catalog entry preserves the last audio capability per provider a
   } finally { dispose() }
 })
 
+// OpenCode 2.6 serializes the retained range into a single historical user message.
+const recentVoice = m => `[User]: ${m.text}\n[Attached ${m.files[0].mime}: ${m.files[0].name}]`
+function checkpoint(id, recent = "", summary = "Summary") {
+  const kept = recent ? `\n\n<recent-context>\n${recent}\n</recent-context>` : ""
+  const text = `<conversation-checkpoint>\n<summary>\n${summary}\n</summary>${kept}\n</conversation-checkpoint>`
+  return { id, role: "user", content: [{ type: "text", text }] }
+}
+const compaction = (id, keepID) => ({ type: "compaction", id, status: "completed", metadata: keepID ? { keepID } : {} })
+
 test("checkpoint recordings stay in the same position across follow-ups, reloads and compactions", async () => {
   const sessionID = "ses_checkpoint"
   const setup = () => location({}, {}, { list: async () => ({ data: [audio, textModel] }) })
   let plugin = await setup()
-  const voice = (id, data, format = "wav") => ({ id, type: "user", metadata: { voxpane: true },
+  const voice = (id, data, format = "wav") => ({ id, type: "user", text: "[Voxpane]", metadata: { voxpane: true },
     files: [{ name: `question.${format}`, mime: `audio/${format}`, data }] })
   const a = voice("msg_a", "T2dnUw==", "ogg")
   const b = voice("msg_b", "Yg==")
   b.metadata.voxpaneListener = "test/fast"
-  const checkpoint = id => ({ id, role: "user", content: [{ type: "text", text: "<conversation-checkpoint>\nSummary\n</conversation-checkpoint>" }] })
-  const first = checkpoint("msg_checkpoint")
-  const history = [a, { type: "assistant" }, { type: "compaction", id: first.id, status: "completed" }]
+  b.text = "[Voxpane] Listen to msg_b."
+  const first = checkpoint("msg_checkpoint", recentVoice(a))
+  const history = [a, { type: "assistant" }, compaction(first.id, a.id)]
   const get = mock(async ({ messageID }) => history.find(m => m.id === messageID))
   service.session = { message: { get } }
   listMessages.mockImplementation(async ({ type, cursor }, options) => {
@@ -1181,7 +1190,8 @@ test("checkpoint recordings stay in the same position across follow-ups, reloads
     const at = Number(cursor ?? 0)
     const refs = options?.headers?.["x-opencode-capabilities"] === "experimental-media-uri"
     expect(refs).toBe(type !== "user")
-    const data = messages.slice(at, at + 1).map(m => refs ? { ...m, files: undefined } : m)
+    const data = messages.slice(at, at + 1).map(m => refs && m.files
+      ? { ...m, files: m.files.map(({ data, ...file }) => ({ ...file, uri: `media:${m.id}` })) } : m)
     return { data, cursor: { next: at + 1 < messages.length ? String(at + 1) : null } }
   })
   const request = async (messages, model = audio) => {
@@ -1201,9 +1211,9 @@ test("checkpoint recordings stay in the same position across follow-ups, reloads
     const prefix = await request([first, background])
     expect(first.metadata).toBeUndefined()
     expect(preparedAudio(prefix[0])).toBe("data:audio/ogg;base64,T2dnUw==")
-    expect(prefix[0].content.at(-1).filename).toBe("question.ogg")
+    expect(prefix[0].content[1].filename).toBe("question.ogg")
     const listening = await request([first, background], textModel)
-    expect(listening[0].content.at(-1)).toEqual({ type: "text", text: "[Voxpane] Listen to msg_a." })
+    expect(listening[0].content).toEqual(checkpoint(first.id, "[User]: [Voxpane] Listen to msg_a.").content)
     const next = { id: b.id, role: "user", metadata: b.metadata,
       content: [{ type: "text", text: "[Voxpane]" }, { type: "media", filename: "question.wav", media: "data:audio/wav;base64,Yg==" }] }
     history.push(b)
@@ -1220,24 +1230,116 @@ test("checkpoint recordings stay in the same position across follow-ups, reloads
     expect(earlier.messages).toEqual(prefix)
     expect(await request(messages)).toEqual([...prefix, next])
     expect(get.mock.calls.at(-1)[0]).toEqual({ sessionID, messageID: a.id })
-    const second = checkpoint("msg_second")
+    const second = checkpoint("msg_second", recentVoice(b))
     second.metadata = { keepID: b.id }
-    history.push({ type: "compaction", id: second.id, status: "completed" })
+    history.push(compaction(second.id, b.id))
     const [restored] = await request([second])
     expect(restored.content).toHaveLength(3)
     expect(restored.metadata).toEqual(second.metadata)
     expect(preparedAudio(restored)).toBe("data:audio/wav;base64,Yg==")
-    expect((await request([second], textModel))[0].content.at(-1).text).toBe("[Voxpane] Listen to msg_b.")
-    const third = checkpoint("msg_manual")
+    expect((await request([second], textModel))[0].content).toEqual(checkpoint(second.id, `[User]: ${b.text}`).content)
+    const third = checkpoint("msg_manual", "", "The <recent-context> setting was discussed.")
     const followUp = { ...next, id: "msg_followup" }
-    history.push({ type: "user", metadata: { voxpane: false } }, { type: "compaction", id: third.id },
+    history.push({ type: "user", metadata: { voxpane: false } }, compaction(third.id),
       { ...b, id: followUp.id, metadata: followUp.metadata })
     expect(await request([third, followUp])).toEqual([third, followUp])
+    // The boundary can be a tool step, with the most recent voice just outside it.
+    const fourth = checkpoint("msg_tool", "[Assistant tool call]: read({})")
+    history.push({ type: "assistant", id: "msg_step" }, compaction(fourth.id, "msg_step"))
+    expect(await request([fourth])).toEqual([fourth])
     expect(get).toHaveBeenCalledTimes(3)
   } finally {
     delete service.session
     listMessages.mockReset()
     plugin.dispose()
+  }
+})
+
+test("a checkpoint restores exactly the retained recordings in place, including identical prompts", async () => {
+  const { hooks, tools, dispose } = await location()
+  const sessionID = "ses_multiple"
+  const clip = id => ({ type: "user", id, metadata: { voxpane: true }, text: "[Voxpane]",
+    files: [{ name: "question.ogg", mime: "audio/ogg", uri: `media:${id}` }] })
+  const a = clip("msg_a")
+  const b = clip("msg_b")
+  const c = clip("msg_c")
+  c.metadata.voxpaneQuestion = "Continue?"
+  c.metadata.voxpanePaths = ["attachments/photo.png"]
+  const details = '\nAnswers your question: "Continue?"\nAttachments:\n- attachments/photo.png'
+  c.text = `[Voxpane] Listen to ${c.id}.` + details
+  const between = "\n\n[Assistant]: Done.\n\n[User]: Also check this.\n\n"
+  const recent = recentVoice(a) + between + recentVoice(b) + "\n\n" + recentVoice(c)
+  const summary = checkpoint("msg_checkpoint", recent, recentVoice(a))
+  summary.metadata = { keepID: a.id, recent }
+  const history = [clip("msg_old"), a, { type: "assistant", finish: "stop" }, { type: "idle" },
+    { type: "user", metadata: { voxpane: false } }, b, c, compaction(summary.id, a.id), clip("msg_new")]
+  const get = mock(async ({ messageID }) => {
+    const m = history.find(m => m.id === messageID)
+    return { ...m, files: [{ ...m.files[0], data: btoa(m.id) }] }
+  })
+  service.session = { message: { get } }
+  listMessages.mockReset()
+  listMessages.mockResolvedValue({ data: history.toReversed(), cursor: {} })
+  const request = async (hook, model) => {
+    const event = { sessionID, model, tools: { ...tools }, messages: [structuredClone(summary)] }
+    await hook(event)
+    return event.messages[0]
+  }
+  try {
+    const listen = m => `[User]: [Voxpane] Listen to ${m.id}.`
+    const expected = checkpoint(summary.id, listen(a) + between + listen(b) + "\n\n" + listen(c) + details, recentVoice(a))
+    for (const hook of [hooks.context, hooks.compaction, hooks.generate]) {
+      expect((await request(hook, textModel)).content).toEqual(expected.content)
+    }
+    expect(get).not.toHaveBeenCalled()
+    for (const hook of [hooks.context, hooks.compaction, hooks.generate]) {
+      const { metadata, ...raw } = await request(hook, audio)
+      expect(metadata).toEqual(summary.metadata)
+      const parts = Message.make(raw).content
+      const rendered = parts.map(p => p.type === "text" ? p.text : atob(p.media.inline().base64)).join("")
+      const native = "[User]: [Voxpane]"
+      expect(rendered).toBe(checkpoint(summary.id, `${native}\nmsg_a${between}${native}\nmsg_b\n\n${native}${details}\nmsg_c`,
+        recentVoice(a)).content[0].text)
+    }
+    expect(listMessages).toHaveBeenCalledTimes(1)
+    expect(get.mock.calls.map(([input]) => input.messageID)).toEqual([a.id, b.id, c.id])
+  } finally {
+    delete service.session
+    listMessages.mockReset()
+    dispose()
+  }
+})
+
+test("incomplete checkpoint recovery fails before generation and can be retried", async () => {
+  const { hooks, dispose } = await location()
+  const clip = { type: "user", id: "msg_voice", text: "[Voxpane]", metadata: { voxpane: true },
+    files: [{ name: "question.ogg", mime: "audio/ogg", uri: "media:clip" }] }
+  const id = "msg_checkpoint"
+  const recent = recentVoice(clip)
+  const request = async (history, text = recent) => {
+    listMessages.mockResolvedValue({ data: history.toReversed(), cursor: {} })
+    const messages = [checkpoint(id, text)]
+    await hooks.context({ sessionID: "voice", model: audio, tools: {}, messages })
+    return messages[0]
+  }
+  const get = mock(async () => ({ ...clip, files: [] }))
+  service.session = { message: { get } }
+  try {
+    await expect(request([clip])).rejects.toThrow(id)
+    await expect(request([clip, compaction(id)])).rejects.toThrow("keepID")
+    await expect(request([clip, compaction(id, "msg_missing")])).rejects.toThrow("msg_missing")
+    const history = [clip, compaction(id, clip.id)]
+    await expect(request([{ ...clip, files: [] }, history[1]])).rejects.toThrow(clip.id)
+    await expect(request(history, "")).rejects.toThrow("Missing recent context")
+    await expect(request(history, "[User]: unrelated")).rejects.toThrow(clip.id)
+    await expect(request(history, recent + "\n\n" + recent)).rejects.toThrow(clip.id)
+    await expect(request(history)).rejects.toThrow(clip.id)
+    get.mockResolvedValueOnce({ ...clip, files: [{ ...clip.files[0], data: "YQ==" }] })
+    expect(preparedAudio(await request(history))).toBe("data:audio/ogg;base64,YQ==")
+  } finally {
+    delete service.session
+    listMessages.mockReset()
+    dispose()
   }
 })
 
@@ -1284,7 +1386,7 @@ test("listen transcribes the requested recording again on every call", async () 
   service.session = { message: { get } }
   listMessages.mockReset()
   listMessages.mockImplementation(async input => {
-    if (!input.type) return { data: [{ type: "compaction", id: checkpointID() }, ...history.toReversed()], cursor: {} }
+    if (!input.type) return { data: [compaction(checkpointID(), history.at(-1).id), ...history.toReversed()], cursor: {} }
     expect(input).toEqual({ sessionID, type: "user", order: "desc", limit: 1 })
     return { data: history.slice(-1), cursor: { next: "older" } }
   })
@@ -1347,14 +1449,12 @@ test("listen transcribes the requested recording again on every call", async () 
     expect(native.messages.at(-1).content.at(-1).media).toBe("data:audio/wav;base64,Yw==")
     await expect(listen(first)).rejects.toThrow("listening model")
     // Compaction can absorb a request before its first answer.
-    const summary = "<conversation-checkpoint>Summary</conversation-checkpoint>"
-    const compacted = () => [{ role: "user", id: checkpointID(), content: [{ type: "text", text: summary }] },
+    const compacted = () => [checkpoint(checkpointID(), history.at(-1).files ? recentVoice(history.at(-1)) : "[User]: typed"),
       { role: "assistant", content: [] }, { role: "user", metadata: {}, content: [{ type: "text", text: "background result" }] }]
     const restored = await request(compacted())
     expect(restored.tools.listen).toBeUndefined()
-    expect(restored.messages[0].content[0].text).toBe(summary)
-    expect(restored.messages[0].content[1].text).toBe("[Voxpane]")
-    expect(restored.messages[0].content.at(-1)).toEqual({ type: "media", filename: "question.wav", media: "data:audio/wav;base64,Yw==" })
+    expect(restored.messages[0].content[0].text).toEndWith("[User]: [Voxpane]\n")
+    expect(restored.messages[0].content[1]).toEqual({ type: "media", filename: "question.wav", media: "data:audio/wav;base64,Yw==" })
     expect(restored.messages.slice(1)).toEqual(compacted().slice(1))
     const last = await record("YQ==", "test/fast#low")
     history.at(-1).metadata.voxpaneListener = "test/fast#missing"
@@ -1362,13 +1462,13 @@ test("listen transcribes the requested recording again on every call", async () 
     history.at(-1).metadata.voxpaneListener = "test/fast#low"
     const absorbed = await request(compacted())
     expect(absorbed.tools.listen).toBeDefined()
-    expect(absorbed.messages[0].content.at(-1).text).toBe(`[Voxpane] Listen to ${last}.`)
+    expect(absorbed.messages[0].content).toEqual(checkpoint(checkpointID(), `[User]: [Voxpane] Listen to ${last}.`).content)
     const reads = listMessages.mock.calls.length
     expect(await listen(last)).toEqual({ content: "transcript" })
     expect(listMessages.mock.calls.length).toBe(reads + 1)
     const typed = { sessionID, prompt: { text: "typed" } }
     await hooks.prompt(typed)
-    history.push({ type: "user", metadata: typed.metadata })
+    history.push({ type: "user", id: "msg_typed", metadata: typed.metadata })
     const manual = await request(compacted())
     expect(manual.tools.listen).toBeUndefined()
     expect(manual.messages).toEqual(compacted())

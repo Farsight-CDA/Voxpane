@@ -1,4 +1,4 @@
-import type { MediaPart, MediaPartInput } from "@opencode/ai/effect"
+import type { MediaPart, MediaPartInput, TextPart } from "@opencode/ai/effect"
 import type { Plugin } from "@opencode/plugin"
 import type { SessionContext } from "@opencode/plugin/promise/session"
 import type { OpenCodeClient, SessionMessageInfo } from "@opencode/client"
@@ -156,8 +156,8 @@ export async function registerVoice(ctx: Plugin.Context) {
     return audio
   }
 
-  // Keep just the active checkpoint's prompt in memory. The original audio stays in OpenCode.
-  let retained: { sessionID: string; checkpointID: string; prompt?: UserMessage } | undefined
+  // Only cache the active checkpoint. A background request may use an older snapshot.
+  let retained: { sessionID: string; checkpointID: string; voices: CheckpointVoice[] } | undefined
   const transform = async (event: SessionContext) => {
     if (!await voice(event.sessionID)) {
       delete event.tools.listen
@@ -169,25 +169,22 @@ export async function registerVoice(ctx: Plugin.Context) {
     const checkpoint = event.messages.findIndex(m => m.role === "user")
     const summary = event.messages[checkpoint]
     const first = summary?.content?.[0]
-    // A background request can end before the latest stored user message.
-    // Resolve the recording relative to its checkpoint, including on a cold load.
-    if (summary?.role === "user" && summary.id && summary.metadata?.voxpane === undefined
+    if (summary?.role === "user" && summary.metadata?.voxpane === undefined
       && first?.type === "text" && first.text.startsWith("<conversation-checkpoint>")) {
-      if (retained?.sessionID !== event.sessionID || retained.checkpointID !== summary.id) {
-        const prompt = await userBeforeCheckpoint(await serviceClient(), event.sessionID, summary.id)
-        retained = { sessionID: event.sessionID, checkpointID: summary.id, prompt }
-      }
-      const absorbed = retained.prompt
-      if (absorbed?.metadata?.voxpane === true) {
-        const file = recording(absorbed)
-        if (!audio || file) {
-          // OpenCode 2.6 normalizes media in Message.make only when stripping hook metadata.
-          event.messages[checkpoint] = { ...summary, metadata: summary.metadata ?? {}, content: [...summary.content,
-            { type: "text", text: voiceText(absorbed.id, absorbed.metadata, audio) },
-            ...(audio && file ? [audioPart(file)] : []),
-          ] }
+      const { sessionID } = event
+      const checkpointID = summary.id
+      if (!checkpointID) throw Error("Voxpane checkpoint missing its message ID.")
+      const voices = retained?.sessionID === sessionID && retained.checkpointID === checkpointID
+        ? retained.voices
+        : await checkpointVoices(sessionID, checkpointID, first.text)
+      if (voices.length) {
+        const content = await restoreVoices(sessionID, first.text, voices, audio)
+        // OpenCode 2.6 normalizes media in Message.make only when stripping hook metadata.
+        event.messages[checkpoint] = {
+          ...summary, metadata: summary.metadata ?? {}, content: [...content, ...summary.content.slice(1)],
         }
       }
+      retained = { sessionID, checkpointID, voices }
     }
     for (const [index, message] of event.messages.entries()) {
       if (message.role !== "user" || message.metadata?.voxpane !== true) continue
@@ -310,16 +307,91 @@ async function* history(client: OpenCodeClient, sessionID: string, limit: number
   } while (cursor)
 }
 
-// On reload the latest prompt may already be a follow-up. Walk back past this
-// exact checkpoint, including any intervening tool steps and background results.
-async function userBeforeCheckpoint(client: OpenCodeClient, sessionID: string, checkpointID: string) {
-  let before = false
-  for await (const message of history(client, sessionID, 32)) {
-    if (message.type === "compaction" && message.id === checkpointID) before = true
-    if (!before || message.type !== "user") continue
-    if (message.metadata?.voxpane !== true) return
-    return voiceMessage(client, sessionID, message.id)
+type CheckpointVoice = {
+  id: string
+  metadata: Record<string, unknown>
+  placeholder: string
+  media?: MediaPart
+}
+
+const recentStart = "\n</summary>\n\n<recent-context>"
+
+// OpenCode rebuilds recent-context from [keepID, checkpointID). Read the durable
+// checkpoint because the rendered user message need not carry its metadata.
+async function checkpointVoices(sessionID: string, checkpointID: string, text: string) {
+  const voices: CheckpointVoice[] = []
+  let keepID: string | undefined
+  for await (const message of history(await serviceClient(), sessionID, 32)) {
+    if (!keepID) {
+      if (message.id !== checkpointID) continue
+      if (message.type !== "compaction" || message.status !== "completed")
+        throw Error(`Invalid Voxpane checkpoint ${checkpointID}.`)
+      const start = message.metadata?.keepID
+      if (start === undefined && !text.includes(recentStart)) return []
+      if (typeof start !== "string" || !start) throw Error(`Missing keepID for checkpoint ${checkpointID}.`)
+      keepID = start
+      continue
+    }
+    if (message.type === "user" && message.metadata?.voxpane === true) {
+      const file = recording(message)
+      if (!file || (!file.data && !("uri" in file && file.uri))) throw Error(`Recording unavailable: ${message.id}.`)
+      voices.push({
+        id: message.id, metadata: message.metadata,
+        placeholder: `\n[User]: ${message.text}\n[Attached ${file.mime}: ${file.name}]\n`,
+        media: file.data ? audioPart(file) : undefined,
+      })
+    }
+    if (message.id === keepID) return voices.reverse()
   }
+  if (!keepID) throw Error(`Voxpane checkpoint ${checkpointID} not found.`)
+  throw Error(`Checkpoint ${checkpointID} refers to missing keepID ${keepID}.`)
+}
+
+// Replace only the stored user entries inside recent-context. Matching in both
+// directions detects ambiguous copies in quoted text, even for identical prompts.
+function voicePositions(text: string, voices: CheckpointVoice[]) {
+  const start = text.indexOf(recentStart + "\n")
+  let end = text.lastIndexOf("\n</recent-context>") + 1
+  if (start < 0 || end <= start) throw Error("Missing recent context for checkpoint recordings.")
+  let cursor = start + recentStart.length
+  const positions = voices.map(({ id, placeholder }) => {
+    const at = text.indexOf(placeholder, cursor)
+    if (at < 0 || at + placeholder.length > end) throw Error(`Missing checkpoint recording placeholder: ${id}.`)
+    cursor = at + placeholder.length
+    return at
+  })
+  for (let i = voices.length - 1; i >= 0; i--) {
+    const { id, placeholder } = voices[i]
+    if (text.lastIndexOf(placeholder, end - placeholder.length) !== positions[i])
+      throw Error(`Ambiguous checkpoint recording: ${id}.`)
+    end = positions[i]
+  }
+  return positions
+}
+
+async function restoreVoices(sessionID: string, text: string, voices: CheckpointVoice[], audio: boolean) {
+  const positions = voicePositions(text, voices)
+  const content: (TextPart | MediaPart)[] = []
+  let client: OpenCodeClient | undefined
+  let cursor = 0
+  let pending = ""
+  for (const [i, voice] of voices.entries()) {
+    const at = positions[i]
+    pending += text.slice(cursor, at) + "\n[User]: " + voiceText(voice.id, voice.metadata, audio)
+    cursor = at + voice.placeholder.length - 1
+    if (!audio) continue
+    if (!voice.media) {
+      client ??= await serviceClient()
+      const original = await voiceMessage(client, sessionID, voice.id)
+      const file = original && recording(original)
+      if (!file?.data) throw Error(`Recording unavailable: ${voice.id}.`)
+      voice.media = audioPart(file)
+    }
+    content.push({ type: "text", text: pending + "\n" }, { ...voice.media })
+    pending = ""
+  }
+  content.push({ type: "text", text: pending + text.slice(cursor) })
+  return content
 }
 
 async function latestUser(client: OpenCodeClient, sessionID: string, signal?: AbortSignal) {
