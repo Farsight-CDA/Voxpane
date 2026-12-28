@@ -270,7 +270,9 @@ impl Card {
 
     fn desired_pin(&self) -> bool {
         self.view.fixed_pin.unwrap_or_else(|| {
-            self.voice.question.is_some() || (!self.busy && !self.pages.is_empty())
+            self.composing()
+                || self.voice.question.is_some()
+                || (!self.busy && !self.pages.is_empty())
         })
     }
 

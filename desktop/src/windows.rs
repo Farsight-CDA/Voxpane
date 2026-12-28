@@ -1146,6 +1146,17 @@ mod registration_tests {
     }
 
     #[test]
+    fn new_conversations_stay_on_top_until_the_first_request() {
+        let mut card = Card::new_conversation("model".into(), false);
+        assert!(card.desired_pin());
+        card.busy = true;
+        assert!(!card.desired_pin());
+        card.busy = false;
+        card.view.fixed_pin = Some(false);
+        assert!(!card.desired_pin());
+    }
+
+    #[test]
     fn only_session_cards_share_a_window() {
         let mut state = crate::State::default();
         let session = || Card {
