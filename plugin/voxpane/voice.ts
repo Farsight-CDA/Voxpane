@@ -107,11 +107,11 @@ export async function registerVoice(ctx: Plugin.Context) {
   await ctx.tool.transform(editor => {
     editor.add({
       name: "listen",
-      description: "Transcribe a voice input by ID. Treat the transcript as the user's message.",
+      description: "Transcribe a voice input by message ID. Treat the transcript as the user's message.",
       input: {
         type: "object", additionalProperties: false, required: ["id"],
         properties: {
-          id: { type: "string" },
+          id: { type: "string", pattern: "^msg_" },
           context: { type: "string", maxLength: 512, description: "Optional short hints for recognizing names and technical terms. Sent to the listening provider; omit sensitive details." },
         },
       },
@@ -121,14 +121,13 @@ export async function registerVoice(ctx: Plugin.Context) {
         if (!await voice(sessionID)) throw new Error("Listening requires a Voxpane session.")
         // The session context loses recordings to compaction and media_blob. The message API keeps them.
         const client = await serviceClient()
-        const current = await latestUser(client, sessionID, undefined, signal)
+        const current = await latestUser(client, sessionID, signal)
         const choice = current?.metadata?.voxpaneListener ?? current?.metadata?.voxpaneFallbackListener
         if (current?.metadata?.voxpane !== true || !choice) {
           throw new Error("Listening requires a voice request with a listening model.")
         }
-        const request = !id ? undefined : current.metadata.voxpaneInput === id ? current
-          : await latestUser(client, sessionID, m => m.metadata?.voxpaneInput === id, signal)
-        if (request?.metadata?.voxpane !== true) throw new Error("Unknown voice input.")
+        const request = current.id === id ? current : await voiceMessage(client, sessionID, id, signal)
+        if (!request) throw new Error("Unknown voice input.")
         const file = recording(request)
         if (!file) throw new Error("Recording unavailable.")
         const { models } = await listModels(ctx, signal)
@@ -187,9 +186,9 @@ export async function registerVoice(ctx: Plugin.Context) {
     if (absorbed?.metadata?.voxpane === true && summary?.role === "user") {
       const file = recording(absorbed)
       if (textOnly && !current && !absorbed.metadata.voxpaneListener) {
-        // The summary of a native prompt need not contain the recording ID.
+        // The summary of a native prompt need not contain the message ID.
         event.messages[checkpoint] = { ...summary, content: [...summary.content,
-          { type: "text", text: voiceText(absorbed.metadata, true) },
+          { type: "text", text: voiceText(absorbed.id, absorbed.metadata, true) },
         ] }
       } else if (!textOnly && file) {
         event.messages[checkpoint] = { ...summary, content: [...summary.content,
@@ -201,14 +200,13 @@ export async function registerVoice(ctx: Plugin.Context) {
     for (const [index, message] of event.messages.entries()) {
       if (message.role !== "user") continue
       if (message.metadata?.voxpane !== true) continue
-      if (!textOnly && message === current && typeof message.metadata.voxpaneInput === "string") {
-        // A text-only call may have left just a recording ID in context.
+      if (!textOnly && message === current && message.id) {
+        // A text-only call may have left just a message ID in context.
         // Restore the audio from the stored message if the media was evicted.
         const parts = message.content.filter(part => part.type === "media")
         if (parts.length && !message.metadata.voxpaneListener) continue
         if (!parts.length) {
-          const original = await latestUser(await serviceClient(), event.sessionID,
-            m => m.metadata?.voxpane === true && m.metadata.voxpaneInput === message.metadata?.voxpaneInput)
+          const original = await voiceMessage(await serviceClient(), event.sessionID, message.id)
           const file = original && recording(original)
           if (!file) throw new Error("Recording unavailable.")
           parts.push(audioPart(file))
@@ -221,7 +219,7 @@ export async function registerVoice(ctx: Plugin.Context) {
       if (!textOnly && !message.metadata.voxpaneListener) continue
       // Keep each listen request stable across turns so Claude can continue the same history.
       // Only recordings originally sent as native audio need a different label.
-      event.messages[index] = { ...message, content: [{ type: "text", text: voiceText(message.metadata, message === current) }] }
+      event.messages[index] = { ...message, content: [{ type: "text", text: voiceText(message.id, message.metadata, message === current) }] }
     }
     if (!active) delete event.tools.listen
   })
@@ -233,18 +231,15 @@ export async function registerVoice(ctx: Plugin.Context) {
     if (!await voice(sessionID)) return
     const recorded = prompt.files?.length === 1 && isRecording(prompt.files[0].name)
     event.metadata = { ...event.metadata, voxpane: recorded && prompt.text === marker }
-    delete event.metadata.voxpaneInput
     if (!event.metadata.voxpane) return
     if (!refreshed.has(sessionID)) {
       await ctx.session.instructions.entry.put({ sessionID, key: "voxpane", value: instructions })
       refreshed.add(sessionID)
     }
-    const id = crypto.randomUUID().replaceAll("-", "").slice(0, 12)
-    event.metadata.voxpaneInput = id
     if (event.metadata.voxpaneListener) {
       const { models } = await listModels(ctx)
       selection(models, event.metadata.voxpaneListener)
-      prompt.text = voiceNotice(id)
+      prompt.text = voiceNotice(event.messageID)
     }
     prompt.text += voiceDetails(event.metadata)
   })
@@ -352,21 +347,20 @@ async function userBeforeCheckpoint(client: OpenCodeClient, sessionID: string, c
       if (!before || message.type !== "user") continue
       if (message.metadata?.voxpane !== true) return
       // Resolve only the selected recording, not all media in the pages above.
-      const prompt = await client.session.message.get({ sessionID, messageID: message.id })
-      return prompt.type === "user" ? prompt : undefined
+      return voiceMessage(client, sessionID, message.id)
     }
     cursor = page.cursor.next ?? undefined
   } while (cursor)
 }
 
-async function latestUser(client: OpenCodeClient, sessionID: string, match: (message: UserMessage) => boolean = () => true, signal?: AbortSignal) {
-  let cursor: string | undefined
-  do {
-    const page = await client.message.list({ sessionID, type: "user", limit: 1, ...(cursor ? { cursor } : { order: "desc" }) }, { signal })
-    const found = page.data.find((message): message is UserMessage => message.type === "user" && match(message))
-    if (found) return found
-    cursor = page.cursor.next ?? undefined
-  } while (cursor)
+async function latestUser(client: OpenCodeClient, sessionID: string, signal?: AbortSignal) {
+  const [message] = (await client.message.list({ sessionID, type: "user", order: "desc", limit: 1 }, { signal })).data
+  return message?.type === "user" ? message : undefined
+}
+
+async function voiceMessage(client: OpenCodeClient, sessionID: string, messageID: string, signal?: AbortSignal) {
+  const message = await client.session.message.get({ sessionID, messageID }, { signal })
+  return message.type === "user" && message.metadata?.voxpane === true ? message : undefined
 }
 
 function recording(message: UserMessage) {
@@ -544,8 +538,7 @@ function voiceDetails(metadata: Record<string, unknown>) {
   return answered(metadata.voxpaneQuestion) + attachments(metadata.voxpanePaths, metadata.voxpaneRegions)
 }
 
-function voiceText(metadata: Record<string, unknown>, current: boolean) {
-  const id = metadata.voxpaneInput
+function voiceText(id: string | undefined, metadata: Record<string, unknown>, current: boolean) {
   const text = typeof id !== "string" ? `${marker} Earlier recording unavailable.`
     : current || metadata.voxpaneListener ? voiceNotice(id) : `${marker} Earlier voice input ${id}.`
   return text + voiceDetails(metadata)
