@@ -1,17 +1,15 @@
 * { box-sizing:border-box }
 [hidden] { display:none !important }
 body { margin:0; color:#f3f5fa; font:14px/1.3 "Segoe UI",sans-serif; user-select:none; overflow:hidden }
-main { display:flex; flex-direction:row-reverse; align-items:end; gap:3px; height:100vh; padding:8px }
-main.right { flex-direction:row }
+main { display:flex; align-items:end; height:100vh; padding:8px }
 [role="menu"] {
   background:linear-gradient(130deg,#2c303cfb,#222531fc); border:1px solid #535766;
   border-radius:10px; padding:5px; box-shadow:0 3px 8px #0005;
 }
 #menu { width:248px; flex:none }
-#profiles { flex:1; min-width:0; max-height:100%; overflow:auto; scrollbar-width:thin }
 #summary, button { display:flex; align-items:center; gap:11px }
 #summary { padding:9px 10px 10px; font-size:15px; line-height:1.25 }
-#summary div, b, small, button span { min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+#summary div, b, small { min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
 b, small { display:block }
 small { font-size:13px; color:var(--tone); margin-top:3px }
 button {
@@ -19,9 +17,5 @@ button {
   font:inherit; border-radius:5px; width:100%; background:transparent;
 }
 button .symbol { width:16px; height:16px; color:#d8dce6 }
-button .symbol ~ .symbol { margin-left:auto; width:14px }
-main:not(.right) #connections .symbol:last-child { transform:rotate(180deg) }
-button:enabled:is(:hover,:focus-visible), button[aria-expanded=true] { background:#ffffff13 }
-button:disabled { opacity:.45 }
-button.current { opacity:1; color:#a4eff0 }
+button:is(:hover,:focus-visible) { background:#ffffff13 }
 hr { border:none; border-top:1px solid #ffffff20; margin:4px 5px }

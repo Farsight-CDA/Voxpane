@@ -87,11 +87,15 @@ pub fn status(s: &State) -> Status<'_> {
         }
         "empty" => ("No connections yet", "add", "Add connection…"),
         "locked" => ("Unlock required", "select", "Unlock & connect…"),
-        "local" => ("Local OpenCode unavailable", "select", "Try again"),
-        "offline" => ("Server unreachable", "select", "Try again"),
+        "local" => (
+            "Local OpenCode unavailable",
+            "connections",
+            "Connection settings…",
+        ),
+        "offline" => ("Server unreachable", "connections", "Connection settings…"),
         "denied" if profile.is_some_and(|p| !p.local) => ("Access denied", "pair", "Pair again…"),
         "denied" => ("Access denied", "connections", "Connection settings…"),
-        "models" => ("Models unavailable", "select", "Try again"),
+        "models" => ("Models unavailable", "connections", "Connection settings…"),
         _ if profile.is_some() => ("Disconnected", "select", "Connect…"),
         _ => ("Disconnected", "connections", "Choose connection…"),
     };
@@ -216,21 +220,15 @@ pub fn refresh(app: &AppHandle) {
     });
 }
 
-pub fn dispatch(app: &AppHandle, op: &str, id: &str) {
+// Connecting always goes through Settings. It owns the passkey dialog and
+// shows why a connection failed.
+pub fn dispatch(app: &AppHandle, op: &str) {
     match op {
         "quit" => app.exit(0),
         "settings" => windows::settings(app),
-        "connections" | "add" | "pair" => windows::settings_page(
-            app,
-            if op == "connections" {
-                "connections"
-            } else if op == "pair" {
-                "pair"
-            } else {
-                "add"
-            },
-        ),
-        "select" if !id.is_empty() => connection::select(app, id.into()),
+        "connections" | "select" => windows::settings_page(app, "connections"),
+        "add" => windows::settings_page(app, "add"),
+        "pair" => windows::settings_page(app, "pair"),
         "disconnect" => connection::select(app, String::new()),
         "cancel" => connection::cancel(app),
         _ => {}
@@ -267,11 +265,10 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
 #[cfg(not(windows))]
 mod native {
     use super::*;
-    use tauri::menu::{MenuBuilder, MenuItem, Submenu};
+    use tauri::menu::{MenuBuilder, MenuItem};
     struct Items {
         title: MenuItem<tauri::Wry>,
         quick: MenuItem<tauri::Wry>,
-        profiles: Submenu<tauri::Wry>,
     }
     pub fn attach(
         app: &AppHandle,
@@ -279,49 +276,28 @@ mod native {
     ) -> tauri::Result<TrayIconBuilder<tauri::Wry>> {
         let title = MenuItem::new(app, "Voxpane", false, None::<&str>)?;
         let quick = MenuItem::with_id(app, "quick", "Connecting…", false, None::<&str>)?;
-        let profiles = Submenu::new(app, "Connections", true)?;
         let menu = MenuBuilder::new(app)
             .item(&title)
             .separator()
             .item(&quick)
-            .item(&profiles)
             .text("settings", "Settings…")
             .separator()
             .text("quit", "Quit")
             .build()?;
-        app.manage(Items {
-            title,
-            quick,
-            profiles,
-        });
+        app.manage(Items { title, quick });
         Ok(builder.menu(&menu).on_menu_event(|app, event| {
             let key = event.id.as_ref();
             if key == "quick" {
-                let (op, id) = {
-                    let s = state(app);
-                    let v = status(&s);
-                    (v.command, v.id.to_owned())
-                };
-                dispatch(app, op, &id)
-            } else if let Some(id) = key.strip_prefix("connect:") {
-                dispatch(app, "select", id)
+                let op = status(&state(app)).command;
+                dispatch(app, op)
             } else {
-                dispatch(app, key, "")
+                dispatch(app, key)
             }
         }))
     }
     pub fn update(app: &AppHandle, caption: &str) -> tauri::Result<()> {
         let items = app.state::<Items>();
-        let (action, disabled, profiles, active) = {
-            let s = state(app);
-            let v = status(&s);
-            (
-                v.action,
-                s.switching || s.recording,
-                s.profiles.entries.clone(),
-                s.connection.active.then(|| s.connection.id.clone()),
-            )
-        };
+        let action = status(&state(app)).action;
         items.title.set_text(caption.replace('&', "&&"))?;
         items.quick.set_enabled(!action.is_empty())?;
         items.quick.set_text(if action.is_empty() {
@@ -329,35 +305,6 @@ mod native {
         } else {
             action.replace('&', "&&")
         })?;
-        let menu = &items.profiles;
-        menu.set_enabled(!disabled)?;
-        for item in menu.items()? {
-            menu.remove(&item)?;
-        }
-        for profile in profiles {
-            let current = active.as_ref() == Some(&profile.id);
-            let prefix = if current {
-                "✓ "
-            } else if profile.local {
-                ""
-            } else {
-                "🔒 "
-            };
-            menu.append(&MenuItem::with_id(
-                app,
-                format!("connect:{}", profile.id),
-                format!("{prefix}{}", profile.name.replace('&', "&&")),
-                !current,
-                None::<&str>,
-            )?)?;
-        }
-        menu.append(&MenuItem::with_id(
-            app,
-            "connections",
-            "Manage connections…",
-            true,
-            None::<&str>,
-        )?)?;
         Ok(())
     }
 }
@@ -379,17 +326,12 @@ fn show_menu(app: &AppHandle, pos: tauri::PhysicalPosition<f64>) -> anyhow::Resu
     };
     let area = monitor.work_area();
     let scale = monitor.scale_factor();
-    let (w, h) = (500., 264.);
+    let (w, h) = (264., 231.);
     let left = area.position.x as f64;
     let top = area.position.y as f64;
     let right = left + area.size.width as f64;
     let bottom = top + area.size.height as f64;
-    let flip = pos.x - left < right - pos.x;
-    let x = if flip {
-        pos.x - 120. * scale
-    } else {
-        pos.x - 380. * scale
-    };
+    let x = pos.x - w / 2. * scale;
     let y = if pos.y - top < h * scale {
         pos.y
     } else {
@@ -414,7 +356,6 @@ fn show_menu(app: &AppHandle, pos: tauri::PhysicalPosition<f64>) -> anyhow::Resu
             .transparent(true)
             .shadow(false)
             .inner_size(w, h)
-            .initialization_script(format!("window.openRight={flip}"))
             .on_navigation(|url| {
                 url.host_str() == Some("tauri.localhost")
                     && matches!(url.scheme(), "http" | "https")

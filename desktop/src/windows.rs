@@ -666,18 +666,7 @@ pub fn snapshot(
         }));
     }
     if window.label() == "tray" {
-        let entries = s
-            .profiles
-            .entries
-            .iter()
-            .map(|p| {
-                json!({
-                    "id":p.id, "name":p.name,"local":p.local,
-                    "active":s.connection.active && s.connection.id==p.id
-                })
-            })
-            .collect::<Vec<_>>();
-        return Ok(json!({"tray":crate::tray::status(&s),"entries":entries,"notice":s.notice}));
+        return Ok(json!({"tray":crate::tray::status(&s),"notice":s.notice}));
     }
     if window.label() == "settings" {
         let page = s.settings_page.take();
@@ -861,9 +850,8 @@ async fn run(window: &Popup, op: &str, value: Value) -> Result<Value> {
         return Ok(Value::Null);
     }
     if label == "tray" {
-        let id = value.as_str().unwrap_or_default();
         window.destroy()?;
-        crate::tray::dispatch(app, op, id);
+        crate::tray::dispatch(app, op);
         return Ok(Value::Null);
     }
     if label == "settings" && op == "cancelConnect" {

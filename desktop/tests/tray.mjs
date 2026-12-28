@@ -4,7 +4,7 @@ import { chromium } from "@playwright/test"
 
 const browser = await chromium.launch()
 try {
-  const page = await browser.newPage({ viewport: { width: 500, height: 264 }, deviceScaleFactor: 1.5 })
+  const page = await browser.newPage({ viewport: { width: 264, height: 231 }, deviceScaleFactor: 1.5 })
   page.setDefaultTimeout(4000)
   const errors = []
   page.on("pageerror", e => errors.push(e.message))
@@ -22,7 +22,7 @@ try {
     ]
     window.calls = []
     window.state = {
-      entries, profiles:{entries, selected:"one"}, windows:true, status:"",
+      profiles:{entries, selected:"one"}, windows:true, status:"",
       models:[], listeningModel:"", connectionId:"", active:false, connected:false, saved:false,
       settings:{shortcut:"Ctrl+Shift+K", mic:"", feedback_delay:75, modifier_delay:100, model:""},
       tray:{ kind:"locked", id:"one", name:"Devbox", text:"Unlock required", command:"select", action:"Unlock & connect…" },
@@ -46,10 +46,10 @@ try {
   await page.goto(new URL("../ui/tray.html",import.meta.url).href)
   await page.getByText("Unlock required").waitFor()
   await page.click("#quick")
-  assert.deepEqual(await page.evaluate(() => calls), [["select","one"]])
+  assert.deepEqual(await page.evaluate(() => calls), [["select",null]])
   const failure = {id:"one", kind:"offline", server:"https://dev.example.org", detail:"503 Service Unavailable",
     models:{status:503, network:true, attempts:4, elapsedMs:8620, detail:"503 Service Unavailable"}}
-  const offline = {kind:"offline", text:"Server unreachable", action:"Try again", command:"select", failure}
+  const offline = {kind:"offline", text:"Server unreachable", action:"Connection settings…", command:"connections", failure}
   await update(offline)
   await shot("offline","#menu")
   const denied = {kind:"denied", text:"Access denied", action:"Pair again…", command:"pair",
@@ -57,22 +57,14 @@ try {
   await update(denied)
   await shot("denied","#menu")
   await page.click("#quick")
-  assert.deepEqual(await page.evaluate(() => calls.at(-1)), ["pair","one"])
+  assert.deepEqual(await page.evaluate(() => calls.at(-1)), ["pair",null])
   const ready = {kind:"ready", text:"Connected", action:"Disconnect", command:"disconnect", failure:null}
   await update(ready)
-  await page.evaluate(() => { state.entries[0].active = true; return window.refresh() })
-  await page.focus("#connections")
-  await page.keyboard.press("ArrowLeft")
-  await page.locator("#profiles").waitFor()
-  assert.ok(await page.locator("#profiles button").first().isDisabled())
-  await shot("switch")
-  await page.keyboard.press("Escape")
-  assert.equal(await page.locator("#profiles").isVisible(),false)
-  await page.click("#connections")
-  await page.getByText("Work",{exact:true}).click()
-  assert.deepEqual(await page.evaluate(() => calls.at(-1)), ["select","three"])
+  await page.focus("#quick")
+  await page.keyboard.press("ArrowDown")
+  await page.keyboard.press("Enter")
+  assert.deepEqual(await page.evaluate(() => calls.at(-1)), ["settings",null])
   await update({kind:"recording", recording:true, command:"", text:"Recording"})
-  assert.ok(await page.locator("#connections").isDisabled())
   assert.equal(await page.locator("#quick").isVisible(),false)
   await page.setViewportSize({width:680,height:550})
   await page.goto(new URL("../ui/index.html",import.meta.url).href)
@@ -81,6 +73,8 @@ try {
   assert.equal(await page.evaluate(() => calls.some(([op]) => op === "select")),false)
   await shot("locked-settings")
   await update(offline)
+  await page.getByRole("button",{name:"Try again"}).click()
+  assert.deepEqual(await page.evaluate(() => calls.at(-1)), ["select",{id:"one"}])
   await page.click("#technical summary")
   await page.getByText("4 in 8.6 s").waitFor()
   await shot("details")

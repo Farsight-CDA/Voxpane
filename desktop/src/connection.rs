@@ -182,16 +182,13 @@ pub fn select(app: &AppHandle, id: String) {
             "select"
         };
         if let Err(e) = connect(&app, op, &serde_json::json!({"id":id})).await {
-            let s = state(&app);
-            let failed = s.progress.failure.as_ref().is_some_and(|f| f.id == id);
-            let active = s.connection.active;
-            drop(s);
-            if active && failed {
-                crate::notice(
-                    &app,
-                    "Could not switch connections. See Settings for details.",
-                );
-            } else if !failed {
+            // The status already describes a failed connection.
+            let failed = state(&app)
+                .progress
+                .failure
+                .as_ref()
+                .is_some_and(|f| f.id == id);
+            if !failed {
                 crate::notice(&app, &e.to_string());
             }
         }
@@ -338,6 +335,15 @@ impl Drop for Switch {
     }
 }
 
+// The passkey dialog needs a visible window that owns it.
+#[cfg(windows)]
+fn settings_hwnd(app: &AppHandle) -> Result<isize> {
+    let window = app
+        .get_webview_window("settings")
+        .context("Open Settings")?;
+    Ok(window.hwnd()?.0 as isize)
+}
+
 pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<()> {
     let config = app.state::<Connections>();
     let _guard = config
@@ -401,11 +407,7 @@ pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<()> {
     }
     #[cfg(windows)]
     if op == "remember" {
-        let hwnd = app
-            .get_webview_window("settings")
-            .context("Open Settings")?
-            .hwnd()?
-            .0 as isize;
+        let hwnd = settings_hwnd(app)?;
         let (server, token) = {
             let s = state(app);
             (
@@ -494,10 +496,7 @@ pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<()> {
                     }
                     #[cfg(windows)]
                     "select" => {
-                        let hwnd = app
-                            .get_webview_window("settings")
-                            .and_then(|w| w.hwnd().ok())
-                            .map_or(0, |h| h.0 as isize);
+                        let hwnd = settings_hwnd(app)?;
                         let vault: crate::vault::Vault =
                             serde_json::from_slice(&fs::read(config.slot(id)?)?)?;
                         tauri::async_runtime::spawn_blocking(move || {
