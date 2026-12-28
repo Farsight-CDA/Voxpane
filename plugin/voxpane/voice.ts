@@ -136,6 +136,25 @@ export async function registerVoice(ctx: Plugin.Context) {
     })
   })
 
+  // A temporary catalog gap must not change the tools or rewrite earlier recordings.
+  const knownAudio = new Map<string, boolean>()
+  async function supportsAudio({ providerID, id }: SessionContext["model"]) {
+    const key = `${providerID}/${id}`
+    let catalog
+    try {
+      catalog = await ctx.model.list({ location: ctx.location, types: ["chat"] })
+    } catch (error) {
+      const previous = knownAudio.get(key)
+      if (previous === undefined) throw error
+      return previous
+    }
+    const model = catalog.data.find(m => m.providerID === providerID && m.id === id)
+    if (!model) return knownAudio.get(key) ?? false
+    const audio = model.capabilities.input.includes("audio")
+    knownAudio.set(key, audio)
+    return audio
+  }
+
   // Keep just the active checkpoint's prompt in memory. The original audio stays in OpenCode.
   let retained: { sessionID: string; checkpointID: string; prompt?: UserMessage } | undefined
   const transform = async (event: SessionContext) => {
@@ -143,25 +162,21 @@ export async function registerVoice(ctx: Plugin.Context) {
       delete event.tools.listen
       return
     }
-    // Only the target model determines how recordings are replayed. A new turn
-    // must not change any earlier message, even after a live model switch.
-    const model = (await ctx.model.list({ location: ctx.location, types: ["chat"] })).data
-      .find(m => m.providerID === event.model.providerID && m.id === event.model.id)
-    const audio = model?.capabilities.input.includes("audio") === true
-    const current = event.messages.findLast(m => m.role === "user" && typeof m.metadata?.voxpane === "boolean")
+    // Keep the tool list stable across typed and spoken turns. Execution checks the current request.
+    const audio = await supportsAudio(event.model)
+    if (audio) delete event.tools.listen
     const checkpoint = event.messages.findIndex(m => m.role === "user")
     const summary = event.messages[checkpoint]
     const first = summary?.content?.[0]
     // A background request can end before the latest stored user message.
     // Resolve the recording relative to its checkpoint, including on a cold load.
-    let absorbed: UserMessage | undefined
     if (summary?.role === "user" && summary.id && summary.metadata?.voxpane === undefined
       && first?.type === "text" && first.text.startsWith("<conversation-checkpoint>")) {
       if (retained?.sessionID !== event.sessionID || retained.checkpointID !== summary.id) {
         const prompt = await userBeforeCheckpoint(await serviceClient(), event.sessionID, summary.id)
         retained = { sessionID: event.sessionID, checkpointID: summary.id, prompt }
       }
-      absorbed = retained.prompt
+      const absorbed = retained.prompt
       if (absorbed?.metadata?.voxpane === true) {
         const file = recording(absorbed)
         if (!audio || file) {
@@ -185,7 +200,6 @@ export async function registerVoice(ctx: Plugin.Context) {
         { type: "text", text: voiceText(message.id, message.metadata, audio) }, ...parts,
       ] }
     }
-    if (audio || (current ?? absorbed)?.metadata?.voxpane !== true) delete event.tools.listen
   }
   await ctx.session.hook("context", transform)
   await ctx.session.hook("compaction", transform)

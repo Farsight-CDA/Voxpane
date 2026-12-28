@@ -1075,6 +1075,53 @@ test("the target model alone determines how voice history is replayed", async ()
   } finally { dispose() }
 })
 
+test("the listen tool stays stable across typed and spoken turns", async () => {
+  const { hooks, tools, dispose } = await location()
+  const typed = { role: "user", metadata: { voxpane: false }, content: [{ type: "text", text: "Hello" }] }
+  const spoken = { role: "user", id: "msg_a", metadata: { voxpane: true },
+    content: [{ type: "media", media: "data:audio/ogg;base64,YQ==" }] }
+  try {
+    for (const hook of [hooks.context, hooks.compaction, hooks.generate]) {
+      for (const model of [textModel, audio]) {
+        for (const messages of [[typed], [typed, spoken], [spoken, typed], [spoken, typed, spoken]]) {
+          const event = { sessionID: "voice", model, tools: { ...tools }, messages: structuredClone(messages) }
+          await hook(event)
+          expect(event.tools.listen).toBe(model === textModel ? tools.listen : undefined)
+        }
+      }
+    }
+  } finally { dispose() }
+})
+
+test("a missing catalog entry preserves the last audio capability per provider and model", async () => {
+  let catalog = [audio]
+  const list = mock(async () => ({ data: catalog }))
+  const { hooks, tools, dispose } = await location({}, {}, { list })
+  const request = async (hook, model = audio) => {
+    const messages = [{ role: "user", id: "msg_a", metadata: { voxpane: true },
+      content: [{ type: "media", media: "data:audio/ogg;base64,YQ==" }] }]
+    const event = { sessionID: "voice", model, tools: { ...tools }, messages }
+    await hook(event)
+    return { messages, listen: !!event.tools.listen }
+  }
+  try {
+    const native = await request(hooks.context)
+    expect(native.listen).toBeFalse()
+    catalog = []
+    expect(await request(hooks.compaction, { ...audio, variant: "low" })).toEqual(native)
+    const text = await request(hooks.context, { ...audio, providerID: "other" })
+    expect(text.listen).toBeTrue()
+    expect(await request(hooks.context, textModel)).toEqual(text)
+    expect(await request(hooks.generate)).toEqual(native)
+    list.mockRejectedValueOnce(new Error("Catalog unavailable"))
+    expect(await request(hooks.context)).toEqual(native)
+    catalog = [{ ...audio, capabilities: textModel.capabilities }]
+    expect(await request(hooks.context)).toEqual(text)
+    catalog = []
+    expect(await request(hooks.generate)).toEqual(text)
+  } finally { dispose() }
+})
+
 test("checkpoint recordings stay in the same position across follow-ups, reloads and compactions", async () => {
   const sessionID = "ses_checkpoint"
   const setup = () => location({}, {}, { list: async () => ({ data: [audio, textModel] }) })
@@ -1281,6 +1328,10 @@ test("listen transcribes the requested recording again on every call", async () 
     const manual = await request(compacted())
     expect(manual.tools.listen).toBeUndefined()
     expect(manual.messages).toEqual(compacted())
+    const typedTurn = { sessionID, model: textModel, tools: { ...tools }, messages: compacted() }
+    await hooks.context(typedTurn)
+    expect(typedTurn.tools.listen).toBeDefined()
+    await expect(typedTurn.tools.listen.execute({ id: last }, { sessionID, ...context })).rejects.toThrow("voice request")
   } finally {
     delete service.session
     delete service.experimental
