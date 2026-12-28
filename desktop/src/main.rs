@@ -105,6 +105,7 @@ struct Card {
     outbox: Outbox,
     stop: Option<tokio::sync::mpsc::Sender<()>>,
     stopping: bool,
+    stop_notice: Option<&'static str>,
     refresh: Option<tokio::sync::mpsc::Sender<()>>,
     voice: client::VoiceUpdate,
     hidden: bool,
@@ -305,6 +306,7 @@ impl Card {
         } else {
             self.started = None;
             self.stopping = false;
+            self.stop_notice = None;
         }
     }
 }
@@ -525,11 +527,20 @@ fn observe(app: &AppHandle, label: &str) {
                         c.outbox.stop();
                         c.session.clone()
                     });
-                    if let (Ok(api),Some(id))=(connected(&app),session){
-                        let _=timeout(Duration::from_secs(3),api.interrupt(&id)).await;
-                    }
+                    let notice = match (connected(&app), session) {
+                        (Ok(api), Some(id)) => match timeout(Duration::from_secs(3), api.interrupt(&id)).await {
+                            Ok(Ok(true)) => None,
+                            Ok(Ok(false)) => Some("OpenCode found no active turn to stop."),
+                            Ok(Err(_)) => Some("Could not stop the request. Try again."),
+                            Err(_) => Some("Stop timed out. Try again."),
+                        },
+                        (Err(_), Some(_)) => Some("Could not stop the request while disconnected."),
+                        (_, None) => None,
+                    };
                     if let Some(c) = state(&app).cards.get_mut(&label) {
                         c.stopping = false;
+                        // Refresh even on timeout. A completed stop clears the notice.
+                        c.stop_notice = notice;
                         if c.session.is_some() { c.refresh(); continue }
                         c.activity(false);
                     }
@@ -612,6 +623,7 @@ fn submit(
         let card = s.cards.get_mut(&label).context("Card closed")?;
         recording.files = std::mem::take(&mut card.files);
         card.status.clear();
+        card.stop_notice = None;
         card.failed_turn = None;
         card.closing = false;
         card.outbox.clone()

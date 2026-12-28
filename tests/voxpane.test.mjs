@@ -23,6 +23,7 @@ async function scratch() {
   return { directory }
 }
 const voiceInfo = id => ({ id, projectID: "scratch-test", metadata: { voxpane: { voiceSessionID: id } } })
+const idleSession = { active: async () => ({}), inbox: { list: async () => [] } }
 const original = process.env.XDG_DATA_HOME
 process.env.XDG_DATA_HOME = data
 const plugin = (await import("../plugin/voxpane/index.ts")).default
@@ -68,7 +69,7 @@ test("voice_update mixes status, history and isolated errors in request order", 
       if (sessionID === "ses_gone") throw { _tag: "SessionNotFoundError", message: "Session not found: ses_gone" }
       return { ...voiceInfo(sessionID), model, title: sessionID, time: {} }
     },
-    inbox: { list: async () => [] },
+    ...idleSession,
   }
   service.experimental = { job: { list: async () => [] } }
   listMessages.mockResolvedValue({ data: [
@@ -110,7 +111,7 @@ test("status scans request media references and stop at the owner of the last an
       time: { completed: 1 }, content: [{ type: "text", text: "Hello" }] }], cursor: { next: "older" } })
     .mockResolvedValueOnce({ data: [{ type: "user", metadata: { voxpane: true } }], cursor: { next: "unused" } })
   const client = {
-    session: { get: async () => ({ ...voiceInfo(sessionID), time: {} }), inbox: { list: async () => [] } },
+    session: { ...idleSession, get: async () => ({ ...voiceInfo(sessionID), time: {} }) },
     message: { list },
     experimental: { job: { list: async () => [] } },
   }
@@ -137,7 +138,7 @@ test("an answer appears once its files are archived, or later if the server stop
     time: { created: Date.now() - 1000, completed: Date.now() } }
   const messages = [answer, { type: "user", id: "msg_user", metadata: { voxpane: true }, time: { created: Date.now() - 2000 } }]
   const client = {
-    session: { get: async () => ({ ...voiceInfo(sessionID), model, time: {} }), inbox: { list: async () => [] },
+    session: { ...idleSession, get: async () => ({ ...voiceInfo(sessionID), model, time: {} }),
       form: { list: async () => [] } },
     message: { list: async () => ({ data: messages, cursor: {} }) },
     experimental: { job: { list: async () => [] } },
@@ -160,7 +161,7 @@ test("an answer appears once its files are archived, or later if the server stop
 test("voice updates omit the default variant from model choices", async () => {
   const model = { providerID: "test", id: "audio", variant: "default" }
   const client = {
-    session: { get: async () => ({ ...voiceInfo("ses_test"), model, time: {} }), inbox: { list: async () => [] } },
+    session: { ...idleSession, get: async () => ({ ...voiceInfo("ses_test"), model, time: {} }) },
     message: { list: async () => ({ data: [
       { type: "assistant", id: "msg_answer", model, finish: "stop", content: [{ type: "text", text: "Hello" }], time: { created: 1000, completed: 1900 } },
       { type: "user", metadata: { voxpane: true }, time: { created: 0 } },
@@ -169,6 +170,42 @@ test("voice updates omit the default variant from model choices", async () => {
   }
   expect(await readUpdate(client, "ses_test", "", context.signal)).toMatchObject({
     model: "test/audio", answers: [{ model: "test/audio" }] })
+})
+
+test("stopping leaves queued input intact without keeping an idle conversation busy", async () => {
+  const id = "ses_stopped"
+  const now = Date.now()
+  const time = { busy: now - 2000, idle: now - 1000 }
+  const active = { ses_other: { type: "running" } }
+  const inbox = [
+    { type: "user", delivery: "steer", time: { created: now - 1500 } },
+    { type: "user", delivery: "queue", time: { created: now } },
+  ]
+  const client = {
+    session: {
+      get: async () => ({ ...voiceInfo(id), time }),
+      active: async () => active,
+      inbox: { list: async () => inbox },
+      form: { list: async () => [] },
+    },
+    message: { list: async () => ({ data: [
+      { type: "idle", id: "msg_stop", outcome: "interrupted", time: { created: time.idle } },
+      { type: "user", metadata: { voxpane: true }, time: { created: time.busy } },
+    ], cursor: {} }) },
+    experimental: { job: { list: async () => [] } },
+  }
+  const update = after => readUpdate(client, id, after, context.signal)
+  expect(await update("")).toMatchObject({ busy: false, after: "msg_stop", answers: [], progressText: null })
+  expect((await update()).busy).toBe(false)
+  // A new recording can be accepted before its execution appears in the active set.
+  inbox.push({ type: "user", delivery: "steer", time: { created: now } })
+  expect((await update("msg_stop")).busy).toBe(true)
+  time.idle -= 60_000
+  for (const item of inbox) item.time.created -= 60_000
+  // A server restart can leave both stale timestamps and undelivered input.
+  expect((await update("msg_stop")).busy).toBe(false)
+  active[id] = { type: "running" }
+  expect((await update("msg_stop")).busy).toBe(true)
 })
 
 test("voice updates pair completed pages with job activity across idle boundaries", async () => {
@@ -186,10 +223,10 @@ test("voice updates pair completed pages with job activity across idle boundarie
   const idle = () => add("idle", { outcome: "succeeded" })
   let jobs = [{ kind: "subagent", sessionID }, { kind: "shell", sessionID: "ses_child" }]
   let time = { busy: 1, idle: 2 }
-  let queued = []
+  const active = {}
   let forms = []
   const client = {
-    session: { get: async () => ({ ...voiceInfo(sessionID), time }), inbox: { list: async () => queued },
+    session: { ...idleSession, get: async () => ({ ...voiceInfo(sessionID), time }), active: async () => active,
       form: { list: async () => forms } },
     message: { list: async ({ cursor }) => {
       const start = Number(cursor ?? 0)
@@ -213,6 +250,7 @@ test("voice updates pair completed pages with job activity across idle boundarie
   add("synthetic")
   answer("second")
   time = { busy: 3, idle: 2 }
+  active[sessionID] = { type: "running" }
   jobs = [{ kind: "shell", persistent: true, sessionID }]
   expect(await update(first.after)).toMatchObject({ busy: true, answers: [] })
   // Finish during the read, after the last page but before sampling jobs.
@@ -221,6 +259,7 @@ test("voice updates pair completed pages with job activity across idle boundarie
     stop()
     idle()
     time = { busy: 3, idle: 4 }
+    delete active[sessionID]
     client.experimental.job.list = listJobs
     return listJobs(input)
   }
@@ -242,13 +281,13 @@ test("voice updates pair completed pages with job activity across idle boundarie
     ] },
   ]
   expect((await update(final.after)).question).toBe(null)
-  queued = [{ type: "user" }]
+  active[sessionID] = { type: "running" }
   expect(await update(final.after)).toMatchObject({ busy: true, question: { id: "frm_a", fields: [
     { key: "q0", title: "Release", text: "Which one?", multiple: false,
       options: [{ value: "Patch", text: "Bug fixes" }, { value: "Minor", text: "" }] },
     { key: "q1", title: "", text: "", multiple: true, options: [] },
   ] } })
-  queued = []
+  delete active[sessionID]
   add("user")
   answer("unrelated")
   idle()
@@ -261,6 +300,7 @@ test("voice updates pair completed pages with job activity across idle boundarie
 
   const checkpoint = messages.at(-1).id
   time = { busy: 5, idle: 4 }
+  active[sessionID] = { type: "running" }
   forms = []
   add("user", { metadata: { voxpane: true } })
   answer("tool commentary")
@@ -296,7 +336,8 @@ test("only public commentary from the active voice turn appears as progress", as
   const forms = []
   const messages = []
   const client = {
-    session: { get: async () => ({ ...voiceInfo(id), time }), inbox: { list: async () => [] },
+    session: { ...idleSession, get: async () => ({ ...voiceInfo(id), time }),
+      active: async () => time.busy > time.idle ? { [id]: { type: "running" } } : {},
       form: { list: async () => forms } },
     message: { list: async () => ({ data: messages.toReversed(), cursor: {} }) },
     experimental: { job: { list: async () => [{ kind: "subagent", sessionID: id }] } },
@@ -401,7 +442,7 @@ test("history and live updates include only the returned answers' immutable file
       content: [{ type: "text", text: `<view title="Image"><img src="image.png"></view>` }] })
   }
   const client = {
-    session: { get: async () => ({ ...voiceInfo(sessionId), model, time: {} }), inbox: { list: async () => [] } },
+    session: { ...idleSession, get: async () => ({ ...voiceInfo(sessionId), model, time: {} }) },
     message: { list: async () => ({ data: messages.toReversed(), cursor: {} }) },
     experimental: { job: { list: async () => [] } },
   }

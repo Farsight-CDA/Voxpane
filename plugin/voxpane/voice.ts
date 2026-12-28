@@ -13,6 +13,7 @@ const marker = "[Voxpane]"
 const defaultTitle = "Voxpane voice question"
 const maxAnswerBytes = 1024 * 1024
 const publishTimeout = 30_000
+const startTimeout = 5_000
 // History scans and publication only need text and metadata. Keep audio reads inline.
 const mediaRefs = { headers: { "x-opencode-capabilities": "experimental-media-uri" } }
 
@@ -445,11 +446,18 @@ export async function readUpdate(client: OpenCodeClient, sessionID: string, afte
     const { publishing, ...result } = await completed(client, sessionID, after, signal)
     const jobs = await client.experimental.job.list({ sessionID, descendants: true, status: "running" }, { signal })
     const owners = [...new Set(jobs.filter(j => j.kind !== "shell" || !j.persistent).map(j => j.sessionID))]
-    const inbox = await client.session.inbox.list({ sessionID }, { signal })
+    // Interrupt leaves pending input in the inbox. Only the live service knows
+    // which executions are still running, especially after a restart.
+    const running = (await client.session.active({ signal }))[sessionID]?.type === "running"
+    let busy = running || publishing || owners.length > 0
+    if (!busy) {
+      // Keep a newly sent recording's popup open while OpenCode starts the turn.
+      const inbox = await client.session.inbox.list({ sessionID }, { ...mediaRefs, signal })
+      const since = Math.max(info.time.idle ?? 0, Date.now() - startTimeout)
+      busy = inbox.some(item => item.type === "user" && item.delivery === "steer" && item.time.created > since)
+    }
     const current = await client.session.get({ sessionID }, { signal })
     if (info.time.idle === current.time.idle && info.time.busy === current.time.busy) {
-      const running = (current.time.busy ?? 0) > (current.time.idle ?? 0)
-      const busy = running || publishing || owners.length > 0 || inbox.some(item => item.type === "user")
       const model = current.model ? modelChoice(current.model) : ""
       const question = busy ? await pendingQuestion(client, sessionID, signal) : null
       if ("progressText" in result && (!running || question)) result.progressText = null

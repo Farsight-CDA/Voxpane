@@ -700,13 +700,19 @@ impl Client {
             .error_for_status()?;
         Ok(())
     }
-    pub async fn interrupt(&self, session: &str) -> Result<()> {
-        self.post(&format!("/api/session/{session}/interrupt"))
-            .json(&json!({"resume":false}))
+    pub async fn interrupt(&self, session: &str) -> Result<bool> {
+        #[derive(Deserialize)]
+        struct Reply {
+            interrupted: bool,
+        }
+        let reply = self
+            .post(&format!("/api/session/{session}/interrupt?resume=false"))
             .send()
             .await?
-            .error_for_status()?;
-        Ok(())
+            .error_for_status()?
+            .json::<Reply>()
+            .await?;
+        Ok(reply.interrupted)
     }
     // Recordings have no length limit. Give up only when nothing moves anymore.
     async fn upload(
@@ -1200,6 +1206,38 @@ mod tests {
             Question::target(None, &draft),
             VoiceTarget::Closed
         ));
+    }
+
+    #[tokio::test]
+    async fn stop_does_not_resume_pending_input_and_reports_an_idle_session() -> Result<()> {
+        use std::io::{BufRead, BufReader};
+        let server = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let api = Client::authenticated(format!("http://{}", server.local_addr()?), "test", true)?;
+        let worker = std::thread::spawn(move || -> Result<()> {
+            for interrupted in [true, false] {
+                let (mut socket, _) = server.accept()?;
+                let mut lines = BufReader::new(&socket).lines();
+                assert_eq!(
+                    lines.next().unwrap()?,
+                    "POST /api/session/ses_a/interrupt?resume=false HTTP/1.1"
+                );
+                for line in lines {
+                    if line?.is_empty() {
+                        break;
+                    }
+                }
+                let body = json!({ "interrupted": interrupted }).to_string();
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )?;
+            }
+            Ok(())
+        });
+        assert!(api.interrupt("ses_a").await?);
+        assert!(!api.interrupt("ses_a").await?);
+        worker.join().unwrap()
     }
 
     #[tokio::test]

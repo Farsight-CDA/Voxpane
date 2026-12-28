@@ -731,8 +731,13 @@ pub fn snapshot(
         json!({"title":p.title,"model":p.model,"seconds":p.seconds,
             "html":(shown != Some(index)).then_some(&p.html)})
     });
+    let status = if card.status.is_empty() {
+        card.stop_notice.unwrap_or_default()
+    } else {
+        &card.status
+    };
     Ok(
-        json!({"title":card.title,"status":card.status,"busy":card.busy,"model":card.model,"windows":cfg!(windows),
+        json!({"title":card.title,"status":status,"busy":card.busy,"model":card.model,"windows":cfg!(windows),
         "pinned":card.view.pinned,"listeningModel":s.listener(),
         "composing":card.composing(),
         "progressText":card.voice.progress_text,"failedTurn":card.failed_turn,
