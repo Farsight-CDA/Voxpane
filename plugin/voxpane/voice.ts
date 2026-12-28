@@ -160,6 +160,8 @@ export async function registerVoice(ctx: Plugin.Context) {
     })
   })
 
+  // Keep just the active checkpoint's prompt in memory. The original WAV stays in OpenCode.
+  let retained: { sessionID: string; checkpointID: string; prompt?: UserMessage } | undefined
   await ctx.session.hook("context", async event => {
     if (!await voice(event.sessionID)) {
       delete event.tools.listen
@@ -167,9 +169,26 @@ export async function registerVoice(ctx: Plugin.Context) {
     }
     // The prompt hook marks every real prompt. Checkpoints and background results have no mark.
     const current = event.messages.findLast(m => m.role === "user" && typeof m.metadata?.voxpane === "boolean")
-    // Compaction can absorb the current request, even before its first answer. The checkpoint
-    // names a recording for the listen tool, but drops the audio for a model that hears it natively.
-    const absorbed = current ? undefined : await latestUser(await serviceClient(), event.sessionID)
+    const checkpoint = event.messages.findIndex(m => m.role === "user")
+    const summary = event.messages[checkpoint]
+    const first = summary?.content?.[0]
+    const checkpointID = summary?.role === "user" && first?.type === "text"
+      && first.text.startsWith("<conversation-checkpoint>") && summary.metadata?.voxpane === undefined
+      ? summary.id : undefined
+    // Compaction can absorb the current request before its first answer. Keep its audio
+    // in the same place even after later prompts arrive, so the prefix stays identical.
+    let absorbed: UserMessage | undefined
+    if (checkpointID) {
+      if (retained?.sessionID !== event.sessionID || retained.checkpointID !== checkpointID) {
+        const client = await serviceClient()
+        const prompt = current ? await userBeforeCheckpoint(client, event.sessionID, checkpointID)
+          : await latestUser(client, event.sessionID)
+        retained = { sessionID: event.sessionID, checkpointID, prompt }
+      }
+      absorbed = retained.prompt
+    } else if (!current) {
+      absorbed = await latestUser(await serviceClient(), event.sessionID)
+    }
     const metadata = (current ?? absorbed)?.metadata
     // The prompt records how the turn started. A tool continuation can run
     // on a different model without admitting another prompt.
@@ -177,14 +196,12 @@ export async function registerVoice(ctx: Plugin.Context) {
       .find(m => m.providerID === event.model.providerID && m.id === event.model.id)
     const textOnly = model ? !model.capabilities.input.includes("audio") : !!metadata?.voxpaneListener
     const active = metadata?.voxpane === true && textOnly
-    const checkpoint = event.messages.findIndex(m => m.role === "user")
-    const summary = event.messages[checkpoint]
-    if (absorbed && metadata?.voxpane === true && summary?.role === "user") {
+    if (absorbed?.metadata?.voxpane === true && summary?.role === "user") {
       const file = recording(absorbed)
-      if (textOnly && !metadata.voxpaneListener) {
+      if (textOnly && !current && !absorbed.metadata.voxpaneListener) {
         // The summary of a native prompt need not contain the recording ID.
         event.messages[checkpoint] = { ...summary, content: [...summary.content,
-          { type: "text", text: voiceText(metadata, true) },
+          { type: "text", text: voiceText(absorbed.metadata, true) },
         ] }
       } else if (!textOnly && file) {
         event.messages[checkpoint] = { ...summary, content: [...summary.content,
@@ -333,6 +350,26 @@ async function serviceClient() {
 }
 
 type UserMessage = Extract<SessionMessageInfo, { type: "user" }>
+
+// On reload the latest prompt may already be a follow-up. Walk back past this
+// exact checkpoint, including any intervening tool steps and background results.
+async function userBeforeCheckpoint(client: OpenCodeClient, sessionID: string, checkpointID: string) {
+  let cursor: string | undefined
+  let before = false
+  do {
+    const page = await client.message.list({ sessionID, limit: 32, ...(cursor ? { cursor } : { order: "desc" }) },
+      { headers: { "x-opencode-capabilities": "experimental-media-uri" } })
+    for (const message of page.data) {
+      if (message.type === "compaction" && message.id === checkpointID) before = true
+      if (!before || message.type !== "user") continue
+      if (message.metadata?.voxpane !== true) return
+      // Resolve only the selected recording, not all media in the pages above.
+      const prompt = await client.session.message.get({ sessionID, messageID: message.id })
+      return prompt.type === "user" ? prompt : undefined
+    }
+    cursor = page.cursor.next ?? undefined
+  } while (cursor)
+}
 
 async function latestUser(client: OpenCodeClient, sessionID: string, match: (message: UserMessage) => boolean = () => true, signal?: AbortSignal) {
   let cursor: string | undefined

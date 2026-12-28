@@ -916,6 +916,65 @@ test("a live model switch adapts the same recording without replaying the prompt
   }
 })
 
+test("native checkpoint audio stays in the same position across follow-ups, reloads and compactions", async () => {
+  const sessionID = "ses_checkpoint"
+  const setup = () => location({}, {}, { list: async () => ({ data: [audio, textModel] }) })
+  let plugin = await setup()
+  const voice = (id, data) => ({ id, type: "user", metadata: { voxpane: true, voxpaneInput: id },
+    files: [{ name: "question.wav", mime: "audio/wav", data }] })
+  const a = voice("msg_a", "YQ==")
+  const b = voice("msg_b", "Yg==")
+  const checkpoint = id => ({ id, role: "user", content: [{ type: "text", text: "<conversation-checkpoint>\nSummary\n</conversation-checkpoint>" }] })
+  const first = checkpoint("msg_checkpoint")
+  const history = [a, { type: "assistant" }, { type: "compaction", id: first.id, status: "completed" }]
+  const get = mock(async ({ messageID }) => history.find(m => m.id === messageID))
+  service.session = { message: { get } }
+  listMessages.mockImplementation(async ({ type, cursor }, options) => {
+    const messages = history.toReversed().filter(m => !type || m.type === type)
+    const at = Number(cursor ?? 0)
+    const refs = options?.headers?.["x-opencode-capabilities"] === "experimental-media-uri"
+    const data = messages.slice(at, at + 1).map(m => refs ? { ...m, files: undefined } : m)
+    return { data, cursor: { next: at + 1 < messages.length ? String(at + 1) : null } }
+  })
+  const request = async (messages, model = audio) => {
+    const event = { sessionID, model, tools: { ...plugin.tools }, messages: structuredClone(messages) }
+    await plugin.hooks.context(event)
+    return event.messages
+  }
+  try {
+    const background = { role: "user", content: [{ type: "text", text: "background result" }] }
+    const prefix = await request([first, background])
+    expect(prefix[0].content.at(-1).media).toBe("data:audio/wav;base64,YQ==")
+    const next = { id: b.id, role: "user", metadata: b.metadata,
+      content: [{ type: "media", filename: "question.wav", media: "data:audio/wav;base64,Yg==" }] }
+    history.push(b)
+    const reads = listMessages.mock.calls.length
+    const messages = [first, background, next]
+    expect(await request(messages)).toEqual([...prefix, next])
+    expect(listMessages.mock.calls.length).toBe(reads)
+    expect((await request(messages, textModel))[0]).toEqual(first)
+    plugin.dispose()
+    plugin = await setup()
+    expect(await request(messages)).toEqual([...prefix, next])
+    expect(get).toHaveBeenCalledWith({ sessionID, messageID: a.id })
+    const second = checkpoint("msg_second")
+    history.push({ type: "compaction", id: second.id, status: "completed" })
+    const [restored] = await request([second])
+    expect(restored.content).toHaveLength(3)
+    expect(restored.content.at(-1).media).toBe("data:audio/wav;base64,Yg==")
+    const third = checkpoint("msg_manual")
+    const followUp = { ...next, id: "msg_followup", metadata: { voxpane: true, voxpaneInput: "later" } }
+    history.push({ type: "user", metadata: { voxpane: false } }, { type: "compaction", id: third.id },
+      { ...b, id: followUp.id, metadata: followUp.metadata })
+    expect(await request([third, followUp])).toEqual([third, followUp])
+    expect(get).toHaveBeenCalledTimes(1)
+  } finally {
+    delete service.session
+    listMessages.mockReset()
+    plugin.dispose()
+  }
+})
+
 test("follow-up recordings leave the previous listening prompt and transcript unchanged", async () => {
   const { hooks, tools, dispose } = await location({}, {}, { list: async () => ({ data: [audio] }) })
   const sessionID = "voice"
