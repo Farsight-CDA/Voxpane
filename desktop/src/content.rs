@@ -71,6 +71,9 @@ pub fn resize(window: &Window) -> Result<()> {
     if size.width <= 1. || size.height <= 1. {
         return Ok(());
     }
+    // Tauri scales the shell with the window on Linux. Setting its size before GTK
+    // has resized the window would leave it at the wrong scale.
+    #[cfg(not(target_os = "linux"))]
     if let Some(shell) = window.get_webview(window.label()) {
         shell.set_size(size)?;
     }
