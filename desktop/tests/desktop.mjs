@@ -29,10 +29,10 @@ try {
         if (op === "model") window.choice = value
         if (cmd === "snapshot") return {
           windows: true, session: "ses_demo", model: "test/fast", title: "Test", connected: true,
-          progressText: window.progressText,
+          busy: false, progressText: window.progressText,
           models: [{ id: "test/fast", audio: true, variants: [], name: "Fast" }],
-          question: window.pendingQuestion, upload: window.pendingUpload, elapsed: window.working || window.pendingQuestion || window.pendingUpload ? 42000 : null, count: window.noPage ? 0 : 1, scroll: { 0: 260 }, index: 0, listeningModel: "", status: "",
-          page: window.noPage ? null : { html: window.answer ?? (shown === 0 ? null : "<p>Example</p>"), title: "Current answer", model: "test/fast", seconds: 1 },
+          question: window.pendingQuestion, upload: window.pendingUpload, elapsed: window.working || window.pendingQuestion || window.pendingUpload ? 42000 : null, count: window.noPage ? 0 : window.pages ?? 1, scroll: { 0: 260 }, index: window.noPage ? 0 : (window.pages ?? 1) - 1, listeningModel: "", status: "",
+          page: window.noPage ? null : { html: window.answer ?? (shown === (window.pages ?? 1) - 1 ? null : "<p>Example</p>"), title: "Current answer", model: "test/fast", seconds: 1 },
         }
         if (op === "display") { window.displayed = value; return }
         if (op === "answerPreview") {
@@ -98,19 +98,116 @@ try {
   assert.equal(await page.locator("#waitingProgress b").count(), 0)
   await progress("Running tests")
   assert.equal(await page.textContent("#waitingProgress"), "Running tests")
-  assert.ok(await page.isHidden("#followupProgress"))
   await page.evaluate(() => { window.noPage = false; window.progressText = null; return refresh() })
   await page.locator("#waiting").waitFor({ state: "hidden" })
   assert.equal(await page.textContent("#waitingProgress"), "")
   assert.ok(await page.isVisible("#time"))
   const revision = await page.evaluate(() => displayed.revision)
+  // Progress on a follow-up leaves the answer alone and waits on the next page.
+  await page.evaluate(() => contentEvent(displayed.revision, { type: "ready", height: 400 }))
   await progress("Checking results")
-  assert.ok(await page.isVisible("#followupProgress"))
+  const turned = (position, open) => page.waitForFunction(([position, open]) =>
+    document.querySelector("#position").textContent === position && layout.modal === open
+      && document.querySelector("#waiting").hidden !== open, [position, open])
+  await turned("1 / 2", false)
+  const unchanged = await page.evaluate(() => layout)
+  assert.equal(await page.textContent("#waitingProgress"), "")
+  assert.equal(await page.locator("#next.working").count(), 1)
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/desktop-followup.png` })
+  await page.click("#next")
+  await turned("2 / 2", true)
+  assert.equal(await page.textContent("#waitingProgress"), "Checking results")
+  assert.equal(await page.textContent("#elapsed"), "0:42")
+  assert.equal(await page.evaluate(() => layout.height), unchanged.height)
+  assert.ok(await page.locator("#next").isDisabled())
+  assert.equal(await page.locator("#next.working").count(), 0)
+  await progress("Running tests again")
+  await turned("2 / 2", true)
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/desktop-followup-progress.png` })
+  // There is no answer to capture behind the attachments.
+  await page.click("#attach")
+  await page.locator("#attachments").waitFor()
+  assert.equal(await page.locator("#attachments .region").count(), 0)
+  await page.keyboard.press("Escape")
+  await page.locator("#attachments").waitFor({ state: "hidden" })
+  await page.keyboard.press("ArrowLeft")
+  await turned("1 / 2", false)
+  await page.keyboard.press("ArrowRight")
+  await turned("2 / 2", true)
   assert.equal(await page.evaluate(() => displayed.revision), revision)
-  assert.ok(await page.evaluate(() => layout.bottom === innerHeight - document.querySelector("#followupProgress").offsetTop))
+  // A question needs the answer behind it. Afterwards the progress returns.
+  await page.evaluate(() => {
+    window.pendingQuestion = { id: "frm_work", fields: [{ key: "q0", title: "Go", text: "Continue?", multiple: false, options: [{ value: "Yes", text: "" }] }] }
+    return refresh()
+  })
+  await page.locator("#answer-preview").waitFor()
+  await page.locator("#waiting").waitFor({ state: "hidden" })
+  await page.evaluate(() => { window.pendingQuestion = undefined; return refresh() })
+  await turned("2 / 2", true)
+  // The new answer takes its place, also for someone still reading the old one.
+  for (const open of [true, false]) {
+    await page.evaluate(() => { window.pages = 2; window.answer = "<p>New answer</p>"; return refresh() })
+    await page.waitForFunction(() => displayed.index === 1)
+    await page.evaluate(() => contentEvent(displayed.revision, { type: "ready", height: 90 }))
+    await turned("2 / 3", false)
+    assert.equal(await page.textContent("#waitingProgress"), "")
+    await page.evaluate(() => { window.pages = 1; window.answer = "<p>Example</p>"; return refresh() })
+    await page.evaluate(() => { delete window.answer; return refresh() })
+    await turned("1 / 2", false)
+    if (open) assert.equal(await page.locator("#next.working").count(), 1)
+  }
+  // Without a new answer the last one returns.
+  await page.click("#next")
+  await turned("2 / 2", true)
   await page.evaluate(() => { window.working = false; return refresh() })
-  assert.ok(await page.isHidden("#followupProgress"))
+  await page.waitForFunction(() => !layout.modal)
+  await page.locator("#waiting").waitFor({ state: "hidden" })
+  assert.ok(await page.isHidden("nav"))
+  // The first recording after an answer opens its progress.
+  const deliver = item => page.evaluate(detail => {
+    window.pendingUpload = detail
+    window.dispatchEvent(new CustomEvent("upload", { detail }))
+    return refresh()
+  }, item)
+  const going = { progress: .5, waiting: 0, error: null }
+  await page.evaluate(() => { window.working = true })
+  await deliver(going)
+  await turned("2 / 2", true)
+  await deliver(null)
+  await turned("2 / 2", true)
+  // Whoever turns back can comment on the answer without leaving it again.
+  await page.keyboard.press("ArrowLeft")
+  await turned("1 / 2", false)
+  await deliver(going)
+  await deliver(null)
+  await turned("1 / 2", false)
+  // An answer that arrives during an upload stays on screen.
+  await deliver(going)
+  await page.evaluate(() => { window.pages = 2; window.answer = "<p>New answer</p>"; return refresh() })
+  await page.evaluate(() => { delete window.answer; return refresh() })
+  await turned("2 / 3", false)
+  await deliver(null)
+  await turned("2 / 3", false)
+  // The next recording follows again, even if it was delivered before the snapshot.
+  await page.evaluate(() => {
+    window.dispatchEvent(new CustomEvent("upload", { detail: { progress: 1, waiting: 0, error: null } }))
+    return refresh()
+  })
+  await turned("3 / 3", true)
+  // A failed upload needs its buttons, not the progress.
+  await deliver({ ...going, error: "Offline" })
+  await turned("2 / 2", false)
+  await deliver(null)
+  await page.evaluate(() => {
+    window.working = false
+    window.pages = 1
+    window.answer = "<p>Example</p>"
+    return refresh()
+  })
+  await page.evaluate(() => { delete window.answer; return refresh() })
+  await page.waitForFunction(() => !layout.modal && document.querySelector("nav").hidden)
   await progress(null)
+  await page.evaluate(() => { calls.length = 0 })
   await page.hover("#talk")
   await page.mouse.down()
   await page.evaluate(() => {
@@ -372,6 +469,9 @@ try {
   const line = page.getByRole("progressbar", { name: "Sending recording" })
   await line.waitFor()
   await page.evaluate(() => refresh())
+  await turned("2 / 2", true)
+  await page.keyboard.press("ArrowLeft")
+  await turned("1 / 2", false)
   assert.equal(await page.locator("#time").textContent(), "Sending…")
   assert.equal(await upload.isVisible(), false)
   assert.equal(await page.evaluate(() => layout.bottom), free)

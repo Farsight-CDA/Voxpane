@@ -1,9 +1,10 @@
 // Shared by scriptless answer documents (installed by their parent) and the
 // sandboxed PDF viewer. Leave horizontal scrolling and text selection alone.
-export function swipe(doc: Document, zoom: { scale: number }, move: (delta: number) => void) {
+export function swipe(doc: Document, zoom: { scale: number }, move: (delta: number) => void, target: Document | HTMLElement = doc) {
   let start: Touch | undefined
   let scrolled = 0
-  doc.addEventListener("touchstart", e => {
+  const listen: Document["addEventListener"] = target.addEventListener.bind(target)
+  listen("touchstart", e => {
     start = undefined
     if (e.touches.length !== 1 || zoom.scale > 1 || doc.getSelection()?.toString()) return
     let node = e.target as HTMLElement | null
@@ -15,11 +16,11 @@ export function swipe(doc: Document, zoom: { scale: number }, move: (delta: numb
     start = e.touches[0]
     scrolled = doc.defaultView!.scrollX
   }, { passive: true })
-  doc.addEventListener("touchcancel", () => { start = undefined })
-  doc.addEventListener("touchmove", e => {
+  listen("touchcancel", () => { start = undefined })
+  listen("touchmove", e => {
     if (start && Math.abs(e.touches[0].clientY - start.clientY) > 48) start = undefined
   }, { passive: true })
-  doc.addEventListener("touchend", e => {
+  listen("touchend", e => {
     if (!start || e.touches.length) return
     const dx = e.changedTouches[0].clientX - start.clientX
     const dy = e.changedTouches[0].clientY - start.clientY

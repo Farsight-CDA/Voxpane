@@ -1,25 +1,35 @@
-:is(#waitingProgress, #followupProgress) {
-  font: 14px/20px system-ui, sans-serif;
+#waitingProgress {
+  font: 16px/24px system-ui, sans-serif;
   color: var(--ink, #eef1f7);
+  max-width: min(48ch, 100vw - 48px);
+  max-height: 96px;
+  text-align: center;
   overflow: auto;
   overflow-wrap: anywhere;
   overscroll-behavior: contain;
   pointer-events: auto;
 }
-:is(#waitingProgress, #followupProgress):empty { display: none }
-#waitingProgress {
-  max-width: min(52ch, 100vw - 48px);
-  max-height: 80px;
-  text-align: center;
+#waitingProgress:empty { display: none }
+/* The page after the last answer shows what OpenCode is doing. */
+#next.working { position: relative }
+#next.working::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  right: 2px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
 }
-#followupProgress {
-  flex: none;
-  margin: auto 16px 0;
-  padding: 8px 0;
-  max-height: 76px;
-  border-top: 1px solid var(--line, #353c4b);
-  color: var(--secondary, #bec4d7);
+#position.working::after {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-left: 5px;
+  vertical-align: 1px;
+  border-radius: 50%;
+  background: #a4eff0;
 }
-#followupProgress:not(:empty) ~ footer { margin-top: 0 }
-#conversation #followupProgress { margin-bottom: env(safe-area-inset-bottom) }
-#conversation[inert] #followupProgress { visibility: hidden }
+#stage #waiting.followup { pointer-events: auto; touch-action: pan-x pan-y }

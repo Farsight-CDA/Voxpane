@@ -40,7 +40,7 @@ function replaceFrame(pdf: string | null) {
 window.addEventListener("message", e => {
   if (!pdfPath || e.source !== frame.contentWindow || e.origin !== "null") return
   const { delta, href } = e.data ?? {}
-  if (delta === -1 || delta === 1) void show(index + delta)
+  if (delta === -1 || delta === 1) turn(delta)
   else if (typeof href === "string" && /^https?:\/\//i.test(href)) {
     void withNavigationLock(() => invoke("link", { url: href }))
   }
@@ -53,7 +53,7 @@ const sheet = attachments(attach, {
   clipboard: () => invoke("clipboard"),
   sheetVisible: registerBack,
 })
-attach.onclick = () => sheet.open(frame.hidden || asked.covers ? undefined : captureAnswer)
+attach.onclick = () => sheet.open(frame.hidden || frame.inert || asked.covers ? undefined : captureAnswer)
 
 async function captureAnswer() {
   const version = generation
@@ -214,27 +214,63 @@ function elapsed(since: number) {
 
 const waiting = el("waiting")
 let waitClock: number
-function waitForFirstAnswer(visible: boolean) {
+let workingSince = 0
+function waitForAnswer(visible: boolean) {
   if (visible === !waiting.hidden) return
   waiting.hidden = !visible
   clearInterval(waitClock)
   if (!visible) return
-  const since = performance.now()
-  const tick = () => { el("elapsed").textContent = elapsed(since) }
+  const tick = () => { el("elapsed").textContent = elapsed(workingSince) }
   tick()
   waitClock = setInterval(tick, 1000)
 }
 
 const stopButton = button("stop")
 let working = false
+// A follow-up in progress gets a page after the last answer. The first recording
+// after an answer opens it. Whoever turns back stays there for the next ones.
+let pending = false
+let watching = false
+let followed = 0
+let sentAfter = 0
+let progress: string | null | undefined
 function workingState(active: boolean, progressText?: string | null) {
+  if (active && !working) workingSince = performance.now()
   working = active
+  progress = progressText
+  if (!active) {
+    watching = false
+    followed = 0
+  }
   const session = sessions.get(current)
   if (session) session.busy = active
-  waitForFirstAnswer(active && !pages.length && !session?.question)
-  showProgress(active && !session?.question ? progressText : null, !pages.length)
+  showWaiting()
   workingControls()
 }
+function showWaiting() {
+  const visible = working && !sessions.get(current)?.question
+  pending = visible && pages.length > 0
+  const followup = pending && watching
+  waiting.classList.toggle("followup", followup)
+  frame.inert = followup
+  waitForAnswer(visible && (!pages.length || watching))
+  showProgress(waiting.hidden ? null : progress)
+  showPosition()
+}
+function showPosition() {
+  const total = pages.length + Number(pending)
+  const position = el("position")
+  position.hidden = total < 2
+  position.textContent = `${pending && watching ? total : index + 1}/${total}`
+  position.classList.toggle("working", pending && !watching)
+}
+function turn(delta: number) {
+  if (pending && (watching ? delta < 0 : delta > 0 && index + 1 === pages.length)) {
+    watching = !watching
+    showWaiting()
+  } else if (!(pending && watching)) void show(index + delta)
+}
+swipe(document, { scale: 1 }, turn, waiting)
 function workingControls() {
   const active = working || upload.sending
   stopButton.hidden = !active
@@ -892,6 +928,12 @@ window.addEventListener("voice-upload", e => {
   }
   pendingSend = true
   sentAt = Date.now()
+  // An answer to a question continues the same request. Also never leave an
+  // answer that arrived while the recording was on its way.
+  if (!answered && !sessions.get(current)?.question && pages.length === sentAfter && followed !== sentAfter) {
+    followed = sentAfter
+    watching = true
+  }
   workingState(true)
   status("")
   schedule()
@@ -969,8 +1011,7 @@ async function show(i: number, page = pages[i], history: Visit[] = [], y = 0, ha
   if (pdf || pdfPath) replaceFrame(pdf)
   documentTitle(el("title"), pdf, pages[i].title ?? sessions.get(current)?.title ?? "")
   frame.hidden = false
-  el("position").hidden = pages.length < 2
-  el("position").textContent = `${i + 1}/${pages.length}`
+  showPosition()
   if (pdf) {
     frame.src = content
     return
@@ -980,7 +1021,7 @@ async function show(i: number, page = pages[i], history: Visit[] = [], y = 0, ha
     const doc = frame.contentDocument
     if (!doc || version !== generation) return
     zoom = zoomable(doc)
-    swipe(doc, zoom, delta => { if (version === generation) void show(index + delta) })
+    swipe(doc, zoom, delta => { if (version === generation) turn(delta) })
     if (hash) scrollToHash(doc, hash)
     else if (y) frame.contentWindow?.scrollTo(0, y)
     for (const link of doc.querySelectorAll("a,area")) {
@@ -1138,6 +1179,8 @@ async function updates() {
     const staleModel = delayed || choices.get(current) !== model
     remember(current, staleModel ? { ...update, model: "" } : update)
     if (update.pages.length) {
+      // The new answer takes the place of its progress.
+      watching = false
       pages.push(...update.pages)
       void show(pages.length - 1)
     }
@@ -1378,6 +1421,7 @@ async function finish(end: "send" | "keep" | "cancel") {
     await started
     // Multipart replies send their attachments once, with "Send all".
     const files = recordingDraft && asked.multipart ? [] : sheet.files
+    sentAfter = pages.length
     const result = await invoke<{ upload: Upload | null } | Draft | null>("send", {
       model: choices.get(current) || defaultModel, files, draft: recordingDraft, keep: end === "keep",
     })

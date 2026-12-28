@@ -383,6 +383,7 @@ try:
     assert not pinned(window)
     # Change reasoning while the first turn is still busy. A model change
     # must not mark the answer as finished (which would pin the window).
+    # The page navigation is visible because the progress has a page of its own.
     geo = geometry(window)
     def open_picker(offset):
         card = geometry(window)
@@ -391,25 +392,25 @@ try:
                                           "--name", "^Voxpane .* Model$"], timeout=4).decode().strip()
         assert run("xdotool", "getactivewindow") == picker
         return picker
-    picker = open_picker(70)
+    picker = open_picker(165)
     image = screenshot("picker-open")
     assert geometry(window) == geo
     assert image.getpixel((left + 650, y)) == (23, 184, 144)
     bounds = geometry(picker)
-    assert left < int(bounds["X"]) < left + 70
+    assert left + 70 < int(bounds["X"]) < left + 165
     shadow = 6 if shutil.which("xcompmgr") else 0
     assert int(bounds["WIDTH"]) == 372 + 2 * shadow
-    assert int(bounds["X"]) + shadow == left + 16
+    assert int(bounds["X"]) + shadow == left + 140
     assert int(bounds["HEIGHT"]) < 90
     assert int(bounds["Y"]) + int(bounds["HEIGHT"]) < int(geo["Y"]) + int(geo["HEIGHT"]) - 24
     # Clicking the uncovered part of the live answer dismisses the popover.
     assert activate(left + 650, y) == window
     assert not subprocess.run(["xdotool", "search", "--onlyvisible", "--name", "^Voxpane .* Model$"], capture_output=True).stdout
     # Clicking the same trigger again must close it, even when blur arrives first.
-    open_picker(70)
-    assert activate(left + 70, int(geo["Y"]) + int(geo["HEIGHT"]) - 24) == window
+    open_picker(165)
+    assert activate(left + 165, int(geo["Y"]) + int(geo["HEIGHT"]) - 24) == window
     assert not subprocess.run(["xdotool", "search", "--onlyvisible", "--name", "^Voxpane .* Model$"], capture_output=True).stdout
-    picker = open_picker(70)
+    picker = open_picker(165)
     run("xdotool", "key", "--delay", "120", "Return", "Tab", "Tab", "Tab", "Down")
     detail = screenshot("picker-detail")
     assert geometry(window) == geo
@@ -597,6 +598,21 @@ try:
     time.sleep(2)
     assert not subprocess.run(indicator, capture_output=True).stdout
     assert calls.count("voice_send")==2, calls
+    # The follow-up opens its progress, a page after the last answer that has to
+    # hide the native view. Turning back returns to the answer on screen before.
+    assert (23,184,144) not in screenshot("follow-up").get_flattened_data()
+    navigate(window,False)
+    color_region(screenshot("follow-up-answer"), (23,184,144))
+    navigate(window,True)
+    color_region(screenshot("follow-up-last"), (18,120,171))
+    geo = geometry(window)
+    navigate(window,True)
+    assert (18,120,171) not in screenshot("follow-up-progress").get_flattened_data()
+    assert geometry(window) == geo
+    navigate(window,False)
+    color_region(screenshot("follow-up-back"), (18,120,171))
+    navigate(window,False)
+    color_region(screenshot("follow-up-first"), (23,184,144))
     # A manual override should not survive restoration into a new window.
     toggle_pin(window)
     assert not pinned(window)

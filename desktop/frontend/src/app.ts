@@ -27,6 +27,11 @@ let current = 0,
   count = 0,
   revision = 0,
   initialized = false
+// A follow-up in progress gets a page after the last answer. The first recording
+// after an answer opens it. Whoever turns back stays there for the next ones.
+let pending = false, watching = false
+let followed = 0, sending = false, sent = false
+const following = () => watching && pending
 
 type Choice = [value: string, label: string]
 function options(select: HTMLSelectElement, choices: Choice[], selected: string) {
@@ -421,7 +426,7 @@ function uncover() {
 }
 attach.onclick = async () => {
   if (opening || sheet.dialog.open) return
-  if (displayed && !covering && !await still()) return
+  if (displayed && !covering && !following() && !await still()) return
   const preview = document.querySelector<HTMLImageElement>("#answer-preview")
   sheet.open(preview && !covering ? async () => preview.src : undefined)
 }
@@ -558,7 +563,18 @@ const upload = uploads({
   discard: () => action("discardUpload"),
   change: () => { layout()?.catch(error) },
 })
-window.addEventListener("upload", e => upload.render((e as CustomEvent<Upload | null>).detail))
+// A short recording can be delivered before the next snapshot. An answer to a
+// question continues the same request and is not a new message.
+function track(item: Upload | null | undefined, question: boolean) {
+  const active = !!item && !item.error && !question
+  if (active && !sending) sent = true
+  sending = active
+}
+window.addEventListener("upload", e => {
+  const item = (e as CustomEvent<Upload | null>).detail
+  track(item, !!asked.draft)
+  upload.render(item)
+})
 window.addEventListener("question-take", e => asked.take((e as CustomEvent<Draft>).detail))
 window.addEventListener("voice-recording", e => asked.live((e as CustomEvent<boolean>).detail))
 // The native view sits above the shell. Swap it for a still while the dialog is open.
@@ -584,13 +600,13 @@ async function cover(force = false) {
   requestAnimationFrame(() => requestAnimationFrame(() => { layout()?.catch(error) }))
 }
 function footerHeight() {
-  return (document.querySelector("footer")!.offsetHeight || 4) + $("followupProgress").offsetHeight
+  return document.querySelector("footer")!.offsetHeight || 4
 }
 function insets() {
   return {
     top: 46 + $("status").offsetHeight,
     bottom: footerHeight() + (asked.covers ? 0 : question.offsetHeight),
-    modal: modal(),
+    modal: modal() || following(),
   }
 }
 async function display(page: Page, index: number, request: number, hash: string | null = null, restore?: number) {
@@ -661,7 +677,9 @@ function layout(resized = false) {
   if (initialized) return
   const { top, bottom, modal } = insets()
   question.style.inset = asked.covers ? `${top}px 0 ${footerHeight()}px` : ""
-  const page = $("waiting").hidden ? displayed?.height || compose.scrollHeight : 190
+  // Leave room for the progress page, so that opening it does not move the buttons.
+  const page = pending ? Math.max(190, displayed?.height ?? 0)
+    : $("waiting").hidden ? displayed?.height || compose.scrollHeight : 190
   const content = asked.covers ? Math.max(page, asked.height + 32) : page + asked.height
   const height = Math.max(sheet.dialog.open ? 320 : 0, top + Math.max(bottom, content + footerHeight()))
   return action("layout", { index: current, height, top, bottom, modal, page: resized })
@@ -671,11 +689,26 @@ function scheduleLayout() {
   resize = setTimeout(() => layout(), 180)
 }
 function updateNavigation() {
-  document.querySelector("nav")!.hidden = count < 2 && !beforePdf
-  $("prev").disabled = current === 0 && !beforePdf
-  $("next").disabled = current + 1 >= count
+  const total = count + Number(pending)
+  const open = following()
+  const upcoming = pending && !open && current + 1 === count
+  document.querySelector("nav")!.hidden = total < 2 && !beforePdf
+  $("position").textContent = total ? `${open ? total : current + 1} / ${total}` : ""
+  $("prev").disabled = current === 0 && !beforePdf && !open
+  $("next").disabled = open || current + 1 >= total
+  $("next").title = upcoming ? "Show progress" : "Next answer"
+  $("next").classList.toggle("working", pending && !open)
 }
 function browse(delta: number) {
+  if (following()) {
+    if (delta > 0) return
+    watching = false
+    return refresh(current)
+  }
+  if (delta > 0 && pending && current + 1 === count) {
+    watching = true
+    return refresh(current)
+  }
   if (delta < 0 && beforePdf) {
     const { page, y, title } = beforePdf
     documentTitle($("title"), null, title)
@@ -768,11 +801,29 @@ async function refresh(index: number | null = null, opened = false): Promise<voi
   $("pin").setAttribute("aria-pressed", String(s.pinned))
   upload.render(s.upload)
   const running = s.elapsed !== null || s.busy
+  track(s.upload, !!(s.question || asked.draft))
+  // Never leave an answer that arrived while the recording was on its way.
+  if (sent && s.count && count === s.count && followed !== s.count) {
+    followed = s.count
+    watching = true
+  }
+  sent = false
+  if (!running) {
+    watching = false
+    followed = 0
+  }
+  if (watching && count !== s.count) {
+    // The new answer takes the place of its progress.
+    watching = false
+    if (index !== null) return refresh()
+  }
   // Upload completion can arrive without another snapshot. Keep the first
   // answer area visible throughout the upload and the subsequent work.
-  const waiting = running && !s.count && !s.question && !s.stopping && !upload.failed
+  const working = running && !s.question && !s.stopping && !upload.failed
+  pending = working && s.count > 0
+  const waiting = working && (!s.count || watching)
   $("waiting").hidden = !waiting
-  showProgress(running && s.connected && !s.stopping && !s.question && !upload.failed ? s.progressText : null, !s.count)
+  showProgress(waiting && s.connected ? s.progressText : null)
   $("time").hidden = waiting || s.composing
   document.body.classList.toggle("running", running)
   document.querySelector("footer")!.hidden = !conversation && !running && !upload.failed
@@ -799,7 +850,6 @@ async function refresh(index: number | null = null, opened = false): Promise<voi
   if (index === null && count === s.count && count && current !== s.index) return refresh(current)
   current = s.index
   count = s.count
-  $("position").textContent = count ? `${current + 1} / ${count}` : ""
   updateNavigation()
   trigger.disabled = !s.connected || !conversation || !s.models.length || s.stopping
   if (trigger.disabled && pickerOpen()) void closePicker()
@@ -813,8 +863,9 @@ async function refresh(index: number | null = null, opened = false): Promise<voi
     if (request === revision) asked.render(s.question, count > 0)
     return
   }
-  asked.render(s.question, count > 0)
-  return layout()
+  // A question captures the answer, so bring back its native view first.
+  await layout()
+  if (request === revision) asked.render(s.question, count > 0)
 }
 async function closeWindow() {
   await saving
