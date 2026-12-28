@@ -4,6 +4,7 @@ export interface Preferences {
   mic: string
   feedback_delay: number
   modifier_delay: number
+  escape_delay: number
   always_on_top: boolean | null
 }
 

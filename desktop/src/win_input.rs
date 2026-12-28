@@ -52,6 +52,7 @@ pub fn microphone_end() -> Option<Input> {
 struct Binding {
     shortcut: crate::shortcut::Shortcut,
     modifier_delay: Duration,
+    escape_delay: Duration,
     tx: Sender<Input>,
     gesture: Gesture,
     target: Option<String>,
@@ -60,6 +61,7 @@ struct Binding {
     timer: usize,
     modified: bool,
     pending: Option<Instant>,
+    released: Option<Instant>,
     escape: bool,
 }
 
@@ -185,6 +187,7 @@ fn install(prefs: &Preferences, tx: Sender<Input>) -> Result<()> {
         BINDING.set(Some(Binding {
             shortcut,
             modifier_delay: Duration::from_millis(prefs.modifier_delay),
+            escape_delay: Duration::from_millis(prefs.escape_delay),
             tx,
             gesture: Gesture::default(),
             target: None,
@@ -193,6 +196,7 @@ fn install(prefs: &Preferences, tx: Sender<Input>) -> Result<()> {
             timer: 0,
             modified: false,
             pending: None,
+            released: None,
             escape: false,
         }));
     }
@@ -217,6 +221,18 @@ impl Binding {
             return true;
         }
         false
+    }
+
+    // The worker still holds back a take whose release arrived just before Escape.
+    fn cancel_released(&mut self, now: Instant) -> bool {
+        let late = self
+            .released
+            .take()
+            .is_some_and(|at| now.duration_since(at) <= self.escape_delay);
+        if late {
+            let _ = self.tx.send(Input::Cancel);
+        }
+        late
     }
 
     // A focused webview can receive Escape without a keyboard hook callback.
@@ -260,7 +276,7 @@ impl Binding {
             if !down {
                 return std::mem::take(&mut self.escape);
             }
-            self.escape |= self.cancel();
+            self.escape |= self.cancel() || self.cancel_released(now);
             return self.escape;
         } else if key != self.shortcut.key {
             // Pressing a chord twice can include releasing and pressing Ctrl again.
@@ -295,12 +311,14 @@ impl Binding {
         } else {
             self.stop_timer();
             self.check_escape();
+            let started = self.pending.take().is_none();
+            self.released = started.then_some(now);
             self.gesture.up(
                 now,
                 Duration::from_millis(unsafe { GetDoubleClickTime() }.into()),
                 &self.tx,
                 self.target.take(),
-                self.pending.take().is_none(),
+                started,
             );
         }
         !modifier

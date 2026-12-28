@@ -53,6 +53,10 @@ struct Preferences {
     feedback_delay: u64,
     #[serde(default = "default_modifier_delay")]
     modifier_delay: u64,
+    // Mouse software can release an emulated key when Escape is pressed, so the
+    // release arrives first. Hold every take back this long before sending it.
+    #[serde(default = "default_escape_delay")]
+    escape_delay: u64,
     // None means "When ready"; preserve explicit booleans from older settings.
     #[serde(default)]
     always_on_top: Option<bool>,
@@ -63,6 +67,14 @@ fn default_feedback_delay() -> u64 {
 fn default_modifier_delay() -> u64 {
     220
 }
+fn default_escape_delay() -> u64 {
+    // global-hotkey polls X11 every 50 ms, so Linux needs longer to see both keys.
+    if cfg!(windows) {
+        50
+    } else {
+        100
+    }
+}
 impl Default for Preferences {
     fn default() -> Self {
         Self {
@@ -71,6 +83,7 @@ impl Default for Preferences {
             mic: String::new(),
             feedback_delay: default_feedback_delay(),
             modifier_delay: default_modifier_delay(),
+            escape_delay: default_escape_delay(),
             always_on_top: None,
         }
     }
@@ -726,6 +739,32 @@ fn feedback_checks_for_a_queued_release_even_after_the_deadline() {
         .is_none());
 }
 
+fn escape_follows(rx: &mpsc::Receiver<Input>, delay: Duration) -> bool {
+    let end = Instant::now() + delay;
+    // An Escape from a focused window is remembered by State::cancel_recording.
+    while let Ok(input) = rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
+        if matches!(input, Input::Cancel) {
+            return true;
+        }
+    }
+    false
+}
+
+#[test]
+fn escape_shortly_after_release_discards_the_take() {
+    let (tx, rx) = mpsc::channel();
+    let delay = Duration::from_millis(100);
+    assert!(!escape_follows(&rx, delay));
+    tx.send(Input::WindowCancel).unwrap();
+    let late = tx.clone();
+    let sender = std::thread::spawn(move || {
+        std::thread::sleep(delay / 4);
+        late.send(Input::Cancel).unwrap();
+    });
+    assert!(escape_follows(&rx, delay));
+    sender.join().unwrap();
+}
+
 fn record(
     app: &AppHandle,
     rx: &mpsc::Receiver<Input>,
@@ -816,6 +855,7 @@ fn record(
     } else {
         "Recording follow-up"
     };
+    let escape_delay = Duration::from_millis(prefs.escape_delay.min(250));
     let mut indicator = None;
     let mut interrupted = false;
     let end = loop {
@@ -858,6 +898,9 @@ fn record(
             Input::Release | Input::Tap if matches!(trigger, Trigger::Button(_)) => continue,
             Input::Tap => break Ok(Input::Cancel),
             Input::Press(..) | Input::Open(_) => continue,
+            Input::Release if !button && escape_follows(rx, escape_delay) => {
+                break Ok(Input::Cancel)
+            }
             event => break Ok(event),
         }
     };

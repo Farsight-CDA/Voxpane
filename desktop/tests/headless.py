@@ -369,14 +369,17 @@ try:
     # Escape in the answer and immediate hotkey release must leave the card
     # open without sending a follow-up.
     indicator = ["xdotool", "search", "--onlyvisible", "--name", "^Recording follow-up"]
-    run("xdotool", "keydown", "ctrl+shift+k")
-    time.sleep(1)
-    assert run(*indicator)
-    run("xdotool", "keydown", "Escape", "keyup", "ctrl+shift+k", "keyup", "Escape")
-    time.sleep(1)
-    assert not subprocess.run(indicator, capture_output=True).stdout
-    assert run("xdotool", "getactivewindow") == window
-    assert calls.count("voice_send") == 1, calls
+    # Mouse software can also release the emulated hotkey just before Escape.
+    for keys in (("keydown", "Escape", "keyup", "ctrl+shift+k"),
+                 ("keyup", "ctrl+shift+k", "keydown", "Escape")):
+        run("xdotool", "keydown", "ctrl+shift+k")
+        time.sleep(1)
+        assert run(*indicator)
+        run("xdotool", *keys, "keyup", "Escape")
+        time.sleep(1)
+        assert not subprocess.run(indicator, capture_output=True).stdout
+        assert run("xdotool", "getactivewindow") == window
+        assert calls.count("voice_send") == 1, calls
     assert not pinned(window)
     # Change reasoning while the first turn is still busy. A model change
     # must not mark the answer as finished (which would pin the window).

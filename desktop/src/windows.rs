@@ -769,6 +769,7 @@ fn save(app: &AppHandle, prefs: Preferences) -> Result<()> {
         prefs.feedback_delay <= 250,
         "Feedback delay must be 0–250 ms"
     );
+    ensure!(prefs.escape_delay <= 250, "Escape delay must be 0–250 ms");
     let old = {
         let s = state(app);
         ensure!(!s.recording, "Finish recording first");
@@ -1123,12 +1124,14 @@ mod registration_tests {
         }
         settings.as_object_mut().unwrap().remove("always_on_top");
         settings.as_object_mut().unwrap().remove("feedback_delay");
+        settings.as_object_mut().unwrap().remove("escape_delay");
         settings["delay"] = json!(350);
         settings["tap"] = json!(true);
         settings["forward"] = json!(124);
         let prefs: Preferences = serde_json::from_value(settings).unwrap();
         assert_eq!(prefs.always_on_top, None);
         assert_eq!(prefs.feedback_delay, 75);
+        assert_eq!(prefs.escape_delay, if cfg!(windows) { 50 } else { 100 });
     }
 
     #[test]

@@ -18,6 +18,7 @@ body.settings {
 #settings [role=tabpanel] { padding:21px 23px; scrollbar-width:thin; scrollbar-gutter:auto; overflow-wrap:anywhere }
 #currentName { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
 #settings h2 { font-size:22px; margin:0; line-height:1.35 }
+#settings h2 + label { margin-top:14px }
 #settings section h3 { color:var(--accent); margin:15px 0 8px; font-size:13px }
 #settings .heading, #listHeader, #editCurrent { display:flex; align-items:center; gap:9px }
 #settings .heading, #listHeader { margin:0; justify-content:space-between }
@@ -66,7 +67,6 @@ body.settings {
 #settings .modelCard .cardLevel { color:var(--accent) }
 #modelPanel:has(.modelTools:not([hidden])) #currentInfo { display:none }
 #settings #modelHint { font-size:12px; margin:13px 2px }
-#modelPanel:has(.modelCard:last-child[hidden]) #modelHint { display:none }
 #defaultPicker:has(.modelTools:not([hidden])) { height:100% }
 #defaultPicker .modelTools { margin-top:0 }
 #defaultPicker .modelPicker { min-height:0; height:auto; flex:1; display:flex; flex-direction:column; background:var(--tint) }

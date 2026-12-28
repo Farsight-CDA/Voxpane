@@ -624,23 +624,24 @@ input[type="checkbox"] {
   margin-right: 6px;
   color: var(--ink);
 }
-#feedbackControls {
+.delay {
   display: flex;
   align-items: center;
+  margin-top: 14px;
   gap: 10px;
   color: var(--secondary);
 }
-#feedbackControls label {
+.delay label {
   display: block;
   margin: 0;
 }
-#feedbackRange {
+.delay input[type=range] {
   flex: 1;
   width: 0;
   padding: 0;
   accent-color: var(--accent);
 }
-#feedbackDelay {
+.delay input[type=number] {
   width: 78px;
   color: var(--ink);
 }

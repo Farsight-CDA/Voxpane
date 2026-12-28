@@ -10,7 +10,7 @@ import { questions, type Draft } from "./question"
 import { uploads, type Upload } from "./upload"
 import { showProgress } from "./progress"
 
-function $(id: "modifierDelay" | "feedbackDelay" | "feedbackRange" | "link" | "launch" | "newName" | "profileName"): HTMLInputElement
+function $(id: "modifierDelay" | "feedbackDelay" | "feedbackRange" | "escapeDelay" | "escapeRange" | "link" | "launch" | "newName" | "profileName"): HTMLInputElement
 function $(id: "mic" | "alwaysOnTop"): HTMLSelectElement
 function $(id: "stop" | "prev" | "next" | "pair" | "clear" | "pin" | "sessionModel" | "talk" | "attach"): HTMLButtonElement
 function $(id: string): HTMLElement
@@ -60,6 +60,7 @@ function gestures() {
   const reserved = isWindows && modifier.test(prefs.shortcut)
   $("modifierWarning").hidden = !reserved
   $("feedbackDelay").value = $("feedbackRange").value = String(prefs.feedback_delay)
+  $("escapeDelay").value = $("escapeRange").value = String(prefs.escape_delay)
   $("modifierDelay").value = String(prefs.modifier_delay)
   $("pick").textContent = prefs.shortcut || "Set shortcut"
   $("clear").disabled = !prefs.shortcut
@@ -328,9 +329,7 @@ function configure(s: Settings, opened = false) {
   $("status").textContent = ["Ready", "Connecting…", "Disconnected"].includes(s.status) ? "" : s.status
   if (!initialized) prefs = s.settings
   $("alwaysOnTop").value = prefs.always_on_top == null ? "ready" : prefs.always_on_top ? "always" : "never"
-  $("modelHint").textContent = s.models.length
-    ? `The listening model transcribes voice for text-only conversations on ${name}.`
-    : "Connect to OpenCode to see available voice models."
+  $("modelHint").hidden = !!s.models.length
   $("defaultPicker").hidden = !s.models.length
   defaults.render(s.models, prefs.model || s.models[0]?.id || "", s.listeningModel, s.connectionId)
   if (!initialized) {
@@ -862,15 +861,17 @@ $("modifierDelay").onchange = () => {
   prefs.modifier_delay = field.valueAsNumber
   save()
 }
-$("feedbackRange").oninput = () => { $("feedbackDelay").value = $("feedbackRange").value }
-$("feedbackRange").onchange = $("feedbackDelay").onchange = () => {
-  const field = $("feedbackDelay")
-  if (!field.reportValidity()) {
-    field.value = String(prefs.feedback_delay)
-    return
+for (const name of ["feedback", "escape"] as const) {
+  const range = $(`${name}Range`), field = $(`${name}Delay`)
+  range.oninput = () => { field.value = range.value }
+  range.onchange = field.onchange = () => {
+    if (!field.reportValidity()) {
+      field.value = String(prefs[`${name}_delay`])
+      return
+    }
+    prefs[`${name}_delay`] = field.valueAsNumber
+    save()
   }
-  prefs.feedback_delay = field.valueAsNumber
-  save()
 }
 for (const id of ["mic", "alwaysOnTop"]) $(id).onchange = () => save()
 function picked(value?: string) {

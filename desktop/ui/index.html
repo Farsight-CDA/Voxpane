@@ -120,19 +120,17 @@
     <p id="connectionMessage" role="status"></p>
   </section>
   <section id="generalPanel" role="tabpanel" aria-labelledby="generalTab" hidden>
-    <h2>General</h2>
-    <p>These preferences apply to all connections on this computer.</p>
+    <h2 title="These preferences apply to all connections on this computer.">General</h2>
     <h3 id="startupHeading" hidden>Startup</h3>
     <label class="launch" hidden><input id="launch" type="checkbox" disabled /> Start at login</label>
     <h3>Answer windows</h3>
-    <label class="launch" for="alwaysOnTop">Always on top
-      <select id="alwaysOnTop" style="margin-left:auto; width:155px" title="For new popups. When ready keeps new conversations, answers and questions on top until the next request. Use the pin to override this for one window.">
+    <label class="launch" for="alwaysOnTop" title="For new popups. When ready keeps new conversations, answers and questions on top until the next request. Use the pin to override this for one window.">Always on top
+      <select id="alwaysOnTop" style="margin-left:auto; width:155px">
         <option value="never">Never</option>
         <option value="ready">When ready</option>
         <option value="always">Always</option>
       </select>
     </label>
-    <p>When ready keeps new conversations, answers and questions on top until the next request. Use the pin to override this for one window.</p>
   </section>
   <section id="modelPanel" role="tabpanel" aria-labelledby="modelTab" hidden>
   <div id="currentInfo">
@@ -142,31 +140,33 @@
       <div><b id="host"></b><small id="protectionType"></small></div>
       <button id="disconnectCurrent">Disconnect</button>
     </div>
-    <h3>Models</h3>
+    <h3 title="Choose the default for new conversations. The listening model transcribes voice for text-only models.">Models</h3>
   </div>
   <div id="defaultPicker"></div>
-  <p id="modelHint"></p>
+  <p id="modelHint">Connect to OpenCode to see available voice models.</p>
   </section>
   <section id="recordingPanel" role="tabpanel" aria-labelledby="recordingTab" hidden>
   <h2>Recording</h2>
-  <p>Choose your microphone and how to start recording.</p>
   <label>Microphone<select id="mic"></select></label>
   <h3>Global shortcut</h3>
   <section id="modifierWarning" hidden>
-    <label>Recording delay (ms)<input id="modifierDelay" type="number" min="0" max="1000" required /></label>
-    <p>Press another key during the delay to use a shortcut. Set to 0 to record immediately.</p>
+    <label title="Press another key during the delay to use a shortcut. Set to 0 to record immediately.">Recording delay (ms)<input id="modifierDelay" type="number" min="0" max="1000" required /></label>
   </section>
-  <div class="binding">
+  <div class="binding" title="Hold to speak. Press twice to open a new conversation or choose a model in the focused conversation.">
     <span>Shortcut</span><button id="pick">Set shortcut</button><button id="clear">Clear</button>
   </div>
-  <p>Hold to speak. Press twice to open a new conversation or choose a model in the focused conversation.</p>
-  <div id="feedbackControls">
+  <div class="delay" title="Delay the start sound and indicator for short clicks. This doesn’t delay recording. Set to 0 for immediate feedback.">
     <label for="feedbackDelay">Feedback delay</label>
     <input id="feedbackRange" type="range" min="0" max="250" aria-label="Feedback delay in milliseconds" />
     <input id="feedbackDelay" type="number" min="0" max="250" required aria-describedby="feedbackUnit" />
     <span id="feedbackUnit">ms</span>
   </div>
-  <p>Delay the start sound and indicator for short clicks. This doesn’t delay recording. Set to 0 for immediate feedback.</p>
+  <div class="delay" title="Wait before sending so Escape can still cancel. Increase this if your mouse software releases the shortcut when you press Escape. Set to 0 to send immediately.">
+    <label for="escapeDelay">Escape delay</label>
+    <input id="escapeRange" type="range" min="0" max="250" aria-label="Escape delay in milliseconds" />
+    <input id="escapeDelay" type="number" min="0" max="250" required aria-describedby="escapeUnit" />
+    <span id="escapeUnit">ms</span>
+  </div>
   </section>
 </main>
 <div id="compose" role="radiogroup" aria-label="Model for this conversation" hidden></div>
