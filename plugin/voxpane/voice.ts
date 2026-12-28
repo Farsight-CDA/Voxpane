@@ -9,6 +9,8 @@ import { viewTitle } from "./response.ts"
 const marker = "[Voxpane]"
 const defaultTitle = "Voxpane voice question"
 const maxAnswerBytes = 1024 * 1024
+// History scans and publication only need text and metadata. Keep audio reads inline.
+const mediaRefs = { headers: { "x-opencode-capabilities": "experimental-media-uri" } }
 
 const instructions = `Use the following response format for ${marker} requests and their subsequent background results. Reply normally to other messages.
 Final response = Actions* View? (nonempty, no text outside).
@@ -264,7 +266,7 @@ export async function registerVoice(ctx: Plugin.Context) {
     try {
       client = await serviceClient()
       // Avoid loading the entire conversation on every tool step.
-      const [last] = (await client.message.list({ sessionID, order: "desc", limit: 1 })).data
+      const [last] = (await client.message.list({ sessionID, order: "desc", limit: 1 }, mediaRefs)).data
       if (!last || !stopped(last)) return
       const text = last.content.filter(part => part.type === "text").map(part => part.text).join("\n").trim()
       if (!text || Buffer.byteLength(text) > maxAnswerBytes || text.includes("\0")) return
@@ -272,7 +274,7 @@ export async function registerVoice(ctx: Plugin.Context) {
       if (!title) return
       messageId = last.id
       // Background results inherit the last delivered user across compaction.
-      const { data } = await client.message.list({ sessionID, type: "user", order: "desc", limit: 1 })
+      const { data } = await client.message.list({ sessionID, type: "user", order: "desc", limit: 1 }, mediaRefs)
       if (data[0]?.metadata?.voxpane !== true) return
     } catch (error) {
       console.warn("Voxpane could not determine snapshot ownership", error)
@@ -303,13 +305,11 @@ export async function registerVoice(ctx: Plugin.Context) {
     let current = messages.findLast(message => message.type === "user" || message.type === "idle")
     if (!current && messages.some(message => message.type === "compaction")) {
       // Unlike publication, permission restrictions end at the first idle boundary.
-      const client = await serviceClient()
-      let cursor: string | undefined
-      do {
-        const page = await client.message.list({ sessionID: event.sessionID, limit: 12, ...(cursor ? { cursor } : { order: "desc" }) })
-        current = page.data.find(message => message.type === "user" || message.type === "idle")
-        cursor = page.cursor.next ?? undefined
-      } while (!current && cursor)
+      for await (const message of history(await serviceClient(), event.sessionID, 12)) {
+        if (message.type !== "user" && message.type !== "idle") continue
+        current = message
+        break
+      }
     }
     if (current?.type !== "user" || current.metadata?.voxpane !== true) return
     // Older clients never show the question, so the turn would wait forever.
@@ -334,23 +334,27 @@ async function serviceClient() {
 
 type UserMessage = Extract<SessionMessageInfo, { type: "user" }>
 
+async function* history(client: OpenCodeClient, sessionID: string, limit: number, signal?: AbortSignal) {
+  const options = { ...mediaRefs, signal }
+  let cursor: string | undefined
+  do {
+    signal?.throwIfAborted()
+    const page = await client.message.list({ sessionID, limit, ...(cursor ? { cursor } : { order: "desc" }) }, options)
+    yield* page.data
+    cursor = page.cursor.next ?? undefined
+  } while (cursor)
+}
+
 // On reload the latest prompt may already be a follow-up. Walk back past this
 // exact checkpoint, including any intervening tool steps and background results.
 async function userBeforeCheckpoint(client: OpenCodeClient, sessionID: string, checkpointID: string) {
-  let cursor: string | undefined
   let before = false
-  do {
-    const page = await client.message.list({ sessionID, limit: 32, ...(cursor ? { cursor } : { order: "desc" }) },
-      { headers: { "x-opencode-capabilities": "experimental-media-uri" } })
-    for (const message of page.data) {
-      if (message.type === "compaction" && message.id === checkpointID) before = true
-      if (!before || message.type !== "user") continue
-      if (message.metadata?.voxpane !== true) return
-      // Resolve only the selected recording, not all media in the pages above.
-      return voiceMessage(client, sessionID, message.id)
-    }
-    cursor = page.cursor.next ?? undefined
-  } while (cursor)
+  for await (const message of history(client, sessionID, 32)) {
+    if (message.type === "compaction" && message.id === checkpointID) before = true
+    if (!before || message.type !== "user") continue
+    if (message.metadata?.voxpane !== true) return
+    return voiceMessage(client, sessionID, message.id)
+  }
 }
 
 async function latestUser(client: OpenCodeClient, sessionID: string, signal?: AbortSignal) {
@@ -446,33 +450,26 @@ function commentary(message: Extract<SessionMessageInfo, { type: "assistant" }>)
 
 async function completed(client: OpenCodeClient, sessionID: string, after: string | undefined, signal: AbortSignal) {
   const messages: SessionMessageInfo[] = []
-  let cursor: string | undefined
   let collecting = after !== undefined
   let voice: boolean | undefined
   let candidate = ""
   let lastAnswerId = ""
-  // Only text is needed. Ask for references instead of every recording and image.
-  const options = { signal, headers: { "x-opencode-capabilities": "experimental-media-uri" } }
   // Scan newest first. Even a status-only read needs the user marker behind
   // the latest successful answer, which may follow several synthetic turns.
-  scan: do {
-    const page = await client.message.list({ sessionID, limit: 12, ...(cursor ? { cursor } : { order: "desc" }) }, options)
-    for (const message of page.data) {
-      if (message.id === after) collecting = false
-      if (collecting) messages.push(message)
-      if (!candidate && stopped(message)
-        && message.content.some(p => p.type === "text" && p.text.trim())) {
-        candidate = message.id
-      }
-      if (message.type !== "user") continue
-      const marked = message.metadata?.voxpane === true
-      if (marked && candidate && !lastAnswerId) lastAnswerId = candidate
-      if (!collecting) voice ??= marked
-      if (!collecting && lastAnswerId) break scan
-      candidate = ""
+  for await (const message of history(client, sessionID, 12, signal)) {
+    if (message.id === after) collecting = false
+    if (collecting) messages.push(message)
+    if (!candidate && stopped(message)
+      && message.content.some(p => p.type === "text" && p.text.trim())) {
+      candidate = message.id
     }
-    cursor = page.cursor.next ?? undefined
-  } while (cursor)
+    if (message.type !== "user") continue
+    const marked = message.metadata?.voxpane === true
+    if (marked && candidate && !lastAnswerId) lastAnswerId = candidate
+    if (!collecting) voice ??= marked
+    if (!collecting && lastAnswerId) break
+    candidate = ""
+  }
   if (after && collecting) throw new Error("Conversation checkpoint missing.")
   if (after === undefined) return { lastAnswerId }
 

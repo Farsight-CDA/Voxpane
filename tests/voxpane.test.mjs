@@ -31,6 +31,7 @@ const { readUpdate } = await import("../plugin/voxpane/voice.ts")
 if (original === undefined) delete process.env.XDG_DATA_HOME
 else process.env.XDG_DATA_HOME = original
 const context = { signal: new AbortController().signal }
+const mediaRefs = { headers: { "x-opencode-capabilities": "experimental-media-uri" } }
 
 test("voice_update mixes status, history and isolated errors in request order", async () => {
   const { handlers, methods, dispose } = await location()
@@ -68,6 +69,31 @@ test("voice_update mixes status, history and isolated errors in request order", 
     delete service.session
     delete service.experimental
   }
+})
+
+test("status scans request media references and stop at the owner of the last answer or on cancellation", async () => {
+  const sessionID = "ses_test"
+  const list = mock()
+    .mockResolvedValueOnce({ data: [{ type: "assistant", id: "msg_answer", finish: "stop",
+      time: { completed: 1 }, content: [{ type: "text", text: "Hello" }] }], cursor: { next: "older" } })
+    .mockResolvedValueOnce({ data: [{ type: "user", metadata: { voxpane: true } }], cursor: { next: "unused" } })
+  const client = {
+    session: { get: async () => ({ ...voiceInfo(sessionID), time: {} }), inbox: { list: async () => [] } },
+    message: { list },
+    experimental: { job: { list: async () => [] } },
+  }
+  expect((await readUpdate(client, sessionID, undefined, context.signal)).lastAnswerId).toBe("msg_answer")
+  expect(list.mock.calls).toEqual([
+    [{ sessionID, order: "desc", limit: 12 }, { ...context, ...mediaRefs }],
+    [{ sessionID, cursor: "older", limit: 12 }, { ...context, ...mediaRefs }],
+  ])
+  const controller = new AbortController()
+  list.mockImplementationOnce(async () => {
+    controller.abort(new Error("cancelled"))
+    return { data: [], cursor: { next: "unused" } }
+  })
+  await expect(readUpdate(client, sessionID, undefined, controller.signal)).rejects.toThrow("cancelled")
+  expect(list).toHaveBeenCalledTimes(3)
 })
 
 test("voice updates omit the default variant from model choices", async () => {
@@ -666,7 +692,8 @@ test("compacted inline answers follow delivered voice prompts across background 
   try {
     await hooks.prompt({ sessionID: sessionId, prompt: { text: "queued manual input" } })
     await idle()
-    expect(listMessages).toHaveBeenCalledWith({ sessionID: sessionId, type: "user", order: "desc", limit: 1 })
+    expect(listMessages).toHaveBeenCalledWith({ sessionID: sessionId, order: "desc", limit: 1 }, mediaRefs)
+    expect(listMessages).toHaveBeenCalledWith({ sessionID: sessionId, type: "user", order: "desc", limit: 1 }, mediaRefs)
     expect((await file()).toString()).toBe("<svg/>")
     messages.splice(1, 0, { type: "idle" }, { type: "synthetic" })
     assistant.id = "msg_background"
@@ -812,11 +839,14 @@ test("voice turns deny approvals and interactive questions without changing manu
     messages.push({ type: "idle" })
     expect(await check("ask")).toBe("ask")
     messages.splice(0, messages.length, { type: "compaction" })
+    listMessages.mockReset()
     listMessages.mockResolvedValueOnce({ data: messages, cursor: { next: "older" } })
-      .mockResolvedValueOnce({ data: [{ type: "user", metadata: event.metadata }], cursor: {} })
-      .mockResolvedValueOnce({ data: [{ type: "idle" }, { type: "user", metadata: event.metadata }], cursor: {} })
+      .mockResolvedValueOnce({ data: [{ type: "user", metadata: event.metadata }], cursor: { next: "unused" } })
+      .mockResolvedValueOnce({ data: [{ type: "idle" }, { type: "user", metadata: event.metadata }], cursor: { next: "unused" } })
     expect(await check("ask")).toBe("deny")
     expect(await check("ask")).toBe("ask")
+    expect(listMessages).toHaveBeenCalledTimes(3)
+    for (const [, options] of listMessages.mock.calls) expect(options.headers).toEqual(mediaRefs.headers)
     messages.push({ type: "user", metadata: manual.metadata })
     expect(await check("ask")).toBe("ask")
     expect(await check("allow", "question")).toBe("allow")
@@ -993,6 +1023,7 @@ test("native checkpoint audio stays in the same position across follow-ups, relo
     const messages = history.toReversed().filter(m => !type || m.type === type)
     const at = Number(cursor ?? 0)
     const refs = options?.headers?.["x-opencode-capabilities"] === "experimental-media-uri"
+    expect(refs).toBe(type !== "user")
     const data = messages.slice(at, at + 1).map(m => refs ? { ...m, files: undefined } : m)
     return { data, cursor: { next: at + 1 < messages.length ? String(at + 1) : null } }
   })
