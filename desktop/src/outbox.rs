@@ -14,6 +14,8 @@ pub struct Recording {
     pub id: String,
     pub wav: Vec<u8>,
     pub listener: Option<String>,
+    // Used only if a later model call cannot accept the original audio.
+    pub fallback_listener: Option<String>,
     pub files: Arc<Vec<Upload>>,
     // A model to select before delivery.
     pub model: Option<String>,
@@ -27,6 +29,7 @@ impl Recording {
             id: format!("msg_{}", uuid::Uuid::new_v4()),
             wav,
             listener,
+            fallback_listener: None,
             files,
             model: None,
             reply: None,

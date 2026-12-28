@@ -407,7 +407,7 @@ test("region labels follow the final attachment paths in native and listening pr
       "\n- attachments/region-1-2.png (User-selected region of your response)" +
       "\n- attachments/region-1-3.png (User-selected region of your response)"
     expect(event.prompt.text).toBe("[Voxpane]" + paths)
-    const replay = { sessionID: sessionId, tools: {}, messages: [
+    const replay = { sessionID: sessionId, model: textModel, tools: {}, messages: [
       { role: "user", metadata: { ...event.metadata, voxpaneListener: "test/fast" } },
     ] }
     await hooks.context(replay)
@@ -456,7 +456,7 @@ test("input originals precede delivery, survive edits and never replace the work
     expect(await manifest({ sessionId, messageId: "latest" })).toEqual(await manifest(output))
     const paths = "\nAttachments:\n- attachments/a_b.txt\n- attachments/a_b-2.txt"
     expect(prompt.prompt.text.endsWith(paths)).toBe(true)
-    const event = { sessionID: sessionId, tools: {}, messages: [{ role: "user", metadata: prompt.metadata }] }
+    const event = { sessionID: sessionId, model: textModel, tools: {}, messages: [{ role: "user", metadata: prompt.metadata }] }
     await hooks.context(event)
     expect(event.messages[0].content[0].text).toBe(prompt.prompt.text)
     const native = { sessionID: sessionId, messageID: messageId,
@@ -669,6 +669,7 @@ const audio = {
   providerID: "test", id: "fast", name: "Fast", enabled: true, type: "chat", variants: [{ id: "low" }],
   package: "@opencode/ai/providers/openai-compatible", capabilities,
 }
+const textModel = { ...audio, id: "text", capabilities: { ...capabilities, input: ["text"] } }
 
 test("create_session inherits OpenCode permissions and scopes popup instructions to marked turns", async () => {
   const put = mock(async () => {})
@@ -805,7 +806,7 @@ test("native and external models are separate for older desktops and validated a
   try {
     expect(await handlers.list_models({}, context)).toEqual({ models: [
       { id: "test/fast", name: "Fast", variants: ["low"] }, { id: "test/new", name: "Fast", variants: [] },
-    ], externalModels: [{ id: "test/default", name: "Fast", variants: ["low"] }], lastAudioModel: "" })
+    ], externalModels: [{ id: "test/default", name: "Fast", variants: ["low"] }], lastAudioModel: "", liveModelSwitch: true })
     expect(list).toHaveBeenCalledWith({ location: expect.objectContaining({ directory: "/workspace" }), types: ["chat"] }, context)
     for (const model of [undefined, "", "bad", "test/fast#max", "test/default#max", "test/disabled", "test/image", "test/old", "test/no-tools", "test/no-text", "other/unknown"]) {
       await expect(handlers.create_session({ location: workspace, model }, context)).rejects.toThrow()
@@ -865,6 +866,65 @@ test("list_models names the native audio model used last", async () => {
   }
 })
 
+test("a live model switch adapts the same recording without replaying the prompt or the tools", async () => {
+  const sessionId = "ses_live"
+  const workspace = await scratch()
+  const create = mock(async () => ({ id: "temporary" }))
+  const generate = mock(async () => ({ text: "Continue." }))
+  const history = []
+  listMessages.mockResolvedValue({ data: history, cursor: {} })
+  const { handlers, hooks, tools, dispose } = await location({}, {
+    get: async () => ({ ...voiceInfo(sessionId), location: workspace, model: audio }),
+    prompt: async ({ sessionID, id, text, metadata }) => {
+      const prompt = { text, files: [{ name: "question.wav", mime: "audio/wav", data: "YQ==" }] }
+      const event = { sessionID, metadata, prompt }
+      await hooks.prompt(event)
+      history.unshift({ type: "user", id, metadata: event.metadata, ...prompt })
+      return { id }
+    },
+    create, generate, remove: async () => {},
+  }, { list: async () => ({ data: [audio, textModel] }) }, workspace.directory)
+  const media = { type: "media", media: "data:audio/wav;base64,YQ==", filename: "question.wav" }
+  const tool = { role: "tool", content: [{ type: "tool-result", name: "read", result: "already done" }] }
+  const request = async (model, messages) => {
+    const event = { sessionID: sessionId, model, tools: { ...tools }, messages: structuredClone(messages) }
+    await hooks.context(event)
+    expect(event.messages.at(-1)).toEqual(tool)
+    return event
+  }
+  try {
+    const input = { sessionId, wav: "YQ==", files: [], listener: "", fallbackListener: "test/fast#low", question: "Proceed?" }
+    await handlers.voice_send(input, context)
+    const { metadata, text } = history[0]
+    const id = metadata.voxpaneInput
+    const messages = [{ role: "user", metadata, content: [{ type: "text", text }, media] }, tool]
+    expect((await request(audio, messages)).messages).toEqual(messages)
+    const switched = await request(textModel, messages)
+    expect(switched.messages[0].content).toEqual([{ type: "text", text: `[Voxpane] Listen to ${id}.\nAnswers your question: "Proceed?"` }])
+    expect(await switched.tools.listen.execute({ id }, { sessionID: sessionId, ...context })).toEqual({ content: "Continue." })
+    expect(create.mock.calls[0][0].model).toEqual({ providerID: "test", id: "fast", variant: "low" })
+    expect(generate.mock.calls[0][0].files[0].uri).toBe(media.media)
+    const checkpoint = [{ role: "user", content: [{ type: "text", text: "Summary" }] }, tool]
+    expect((await request(textModel, checkpoint)).messages[0].content.at(-1)).toEqual(switched.messages[0].content[0])
+    const back = await request(audio, switched.messages)
+    expect(back.messages).toEqual(messages)
+    expect(back.tools.listen).toBeUndefined()
+    expect(history).toHaveLength(1)
+
+    // A turn admitted for a text model can recover the audio after eviction.
+    await handlers.voice_send({ ...input, listener: "test/fast" }, context)
+    const second = history[0]
+    const native = await request(audio, [{ role: "user", metadata: second.metadata,
+      content: [{ type: "text", text: second.text }] }, tool])
+    expect(native.messages[0].content).toEqual(messages[0].content)
+    expect(native.tools.listen).toBeUndefined()
+    expect(generate).toHaveBeenCalledTimes(1)
+  } finally {
+    listMessages.mockReset()
+    dispose()
+  }
+})
+
 test("follow-up recordings leave the previous listening prompt and transcript unchanged", async () => {
   const { hooks, tools, dispose } = await location({}, {}, { list: async () => ({ data: [audio] }) })
   const sessionID = "voice"
@@ -875,7 +935,7 @@ test("follow-up recordings leave the previous listening prompt and transcript un
     return { role: "user", metadata: event.metadata, content: [{ type: "text", text: prompt.text }] }
   }
   const request = async history => {
-    const event = { sessionID, tools: { ...tools }, messages: structuredClone(history) }
+    const event = { sessionID, model: textModel, tools: { ...tools }, messages: structuredClone(history) }
     await hooks.context(event)
     return event.messages
   }
@@ -929,8 +989,9 @@ test("listen resolves the requested attachment, isolates generation and cleans u
     history.push({ type: "user", id: crypto.randomUUID(), ...prompt, metadata: event.metadata })
     return event.metadata.voxpaneInput
   }
-  const request = async (messages = history.map(m => ({ role: "user", metadata: m.metadata, content: m.files }))) => {
-    const event = { sessionID, tools: { ...tools }, messages }
+  const request = async (messages = history.map(m => ({ role: "user", metadata: m.metadata,
+    content: m.files.map(file => ({ type: "media", media: `data:${file.mime};base64,${file.data}` })) }))) => {
+    const event = { sessionID, model: history.at(-1)?.metadata?.voxpaneListener ? textModel : audio, tools: { ...tools }, messages }
     await hooks.context(event)
     return event
   }
@@ -957,8 +1018,10 @@ test("listen resolves the requested attachment, isolates generation and cleans u
     await expect(listen(first)).rejects.toThrow("Recording unavailable")
     history[1].files = files
     expect(remove).toHaveBeenCalledTimes(2)
+    expect(await listen(first)).toEqual({ content: "transcript" })
+    expect(generate).toHaveBeenCalledTimes(2)
     generate.mockResolvedValueOnce({ text: " " })
-    await expect(listen(first)).rejects.toThrow("No speech recognized")
+    await expect(tools.listen.execute({ id: first }, { sessionID, ...context })).rejects.toThrow("No speech recognized")
     expect(remove).toHaveBeenCalledTimes(3)
     const unrelated = { sessionID: "temporary", tools: { shell: {} } }
     await hooks.generate(unrelated)
@@ -966,7 +1029,7 @@ test("listen resolves the requested attachment, isolates generation and cleans u
     await record("Yw==", undefined)
     const native = await request()
     expect(native.tools.listen).toBeUndefined()
-    expect(native.messages.at(-1).content[0].data).toBe("Yw==")
+    expect(native.messages.at(-1).content[0].media).toBe("data:audio/wav;base64,Yw==")
     await expect(listen(first)).rejects.toThrow("listening model")
     // Compaction can absorb a request before its first answer.
     const compacted = () => [{ role: "user", metadata: { keepID: "msg_kept" }, content: [{ type: "text", text: "checkpoint" }] },

@@ -40,7 +40,7 @@ const rpc = Rpc.define({
   id: "voxpane",
   methods: {
     voice_send: {
-      input: { ...object({ sessionId: text, id: text, wav: text, listener: string, questions: { type: "boolean" }, question: string,
+      input: { ...object({ sessionId: text, id: text, wav: text, listener: string, fallbackListener: text, questions: { type: "boolean" }, question: string,
         files: { type: "array", maxItems: 16, items: {
           ...object({ name: text, data: string, region: { type: "boolean" } }), required: ["name", "data"],
         } } }),
@@ -64,6 +64,7 @@ const rpc = Rpc.define({
       models: { type: "array", items: modelInfo },
       externalModels: { type: "array", items: modelInfo },
       lastAudioModel: string,
+      liveModelSwitch: { type: "boolean" },
     }) },
     recent_models: { input: object({}), output: object({ models: { type: "array", items: text } }) },
     create_session: {

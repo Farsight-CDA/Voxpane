@@ -118,7 +118,8 @@ class API(BaseHTTPRequestHandler):
                 {"id": model, "name": "Test", "variants": ["high"]},
                 {"id": "test/other", "name": "Very long model display name", "variants": ["extended-reasoning"]},
                 {"id": "voice/demo", "name": "Demo", "variants": []},
-            ], "externalModels": [{"id": "test/text", "name": "Text agent", "variants": []}]})
+            ], "externalModels": [{"id": "test/text", "name": "Text agent", "variants": []}],
+                "liveModelSwitch": True})
         elif op == "model":
             assert self.path == f"/api/session/{session}/model"
             model_choices.put(data["model"])
@@ -159,8 +160,11 @@ class API(BaseHTTPRequestHandler):
             n = len(turns)
             if n in (1, 2):
                 assert data["listener"] == "test/audio#high"
+                assert "fallbackListener" not in data
             else:
                 assert data["listener"] == ""
+                if not n:
+                    assert data["fallbackListener"] == "test/audio"
             result = ('<view title="Demo" size="large"><h1>Voxpane</h1>'
                       '<div style="background:#17b890;height:70px">Audio received</div></view>'
                       if not n else '<view title="Old">Superseded</view>' if n == 1 else
@@ -357,6 +361,16 @@ try:
     assert not subprocess.run(indicator, capture_output=True).stdout
     assert run("xdotool", "getactivewindow") == window
     assert calls.count("voice_send") == 1, calls
+    assert not pinned(window)
+    # Change reasoning while the first turn is still busy. A model change
+    # must not mark the answer as finished (which would pin the window).
+    geo = geometry(window)
+    activate(int(geo["X"]) + 70, int(geo["Y"]) + int(geo["HEIGHT"]) - 24)
+    run("xdotool", "key", "--delay", "120", "Return", "Tab", "Tab", "Tab", "Down")
+    assert model_choices.get(timeout=3) == {"providerID": "test", "id": "audio", "variant": "high"}
+    run("xdotool", "key", "--delay", "120", "Up", "Escape", "Escape")
+    assert model_choices.get(timeout=3) == {"providerID": "test", "id": "audio"}
+    time.sleep(.5)
     assert not pinned(window)
     toggle_pin(window)
     assert pinned(window)

@@ -235,9 +235,6 @@ function workingState(active: boolean) {
   stopButton.hidden = !active
   button("switcher").setAttribute("aria-busy", String(active))
   el("sessions").querySelector('[aria-current="true"]')?.setAttribute("aria-busy", String(active))
-  const edit = el("sessions").querySelector<HTMLButtonElement>(".active .edit-session")
-  if (edit) edit.disabled = active
-  el("sessionPicker").inert = !!sessions.get(editing)?.busy
 }
 let reading = false
 let dirty = false
@@ -622,7 +619,6 @@ function cacheSummaries(items: Summary[]) {
     if (applySnapshot(info.id, info)) changed = true
   }
   updateBadge()
-  el("sessionPicker").inert = !!sessions.get(editing)?.busy
   if (changed && menu.open && !editing) renderSessions()
 }
 
@@ -664,7 +660,6 @@ function sessionOptions(item: HTMLElement, id: string, title: string) {
   const summary = item.querySelector("small")!
   edit.append(button("settings").querySelector("svg")!.cloneNode(true))
   edit.setAttribute("aria-label", `Model settings: ${title}`)
-  edit.disabled = sessions.get(id)!.busy
   const known = choices.get(id)
   if (known) modelSummary(summary, models, known)
   else {
@@ -679,7 +674,6 @@ function sessionOptions(item: HTMLElement, id: string, title: string) {
     el("menuHeader").hidden = el("new").hidden = el("sessions").hidden = true
     el("editor").hidden = false
     el("sessionError").textContent = ""
-    el("sessionPicker").inert = false
     renderModels()
     button("backModels").focus()
   }
@@ -1114,6 +1108,7 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) refr
 async function updates() {
   if (!current || reading || busy || document.hidden) return
   const version = epoch
+  const model = choices.get(current)
   reading = true
   dirty = false
   try {
@@ -1133,7 +1128,10 @@ async function updates() {
     deferred = undefined
     if (update.busy || update.pages.length) blocked = undefined
     offerBlocked()
-    remember(current, update)
+    // A read can finish during a model change or after it was acknowledged.
+    // Keep its pages without reverting the selection.
+    const staleModel = delayed || choices.get(current) !== model
+    remember(current, staleModel ? { ...update, model: "" } : update)
     if (update.pages.length) {
       pages.push(...update.pages)
       void show(pages.length - 1)
@@ -1147,7 +1145,7 @@ async function updates() {
     workingState(update.busy || pendingSend)
     asked.render(update.question, pages.length > 0)
     status(update.errors.join(" · ") || blocked?.reason || (working || ready ? "" : "Tap to enable the microphone"))
-    if (delayed || update.refresh) schedule()
+    if (staleModel || update.refresh) schedule()
     // The app checks working conversations. It does not know yet that this one will start.
     else if (pendingSend) schedule(5000)
   } catch (e) {

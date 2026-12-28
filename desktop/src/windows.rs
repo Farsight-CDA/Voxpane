@@ -1046,24 +1046,13 @@ async fn run(window: &Popup, op: &str, value: Value) -> Result<Value> {
             }
             "model" => {
                 let selection = value.as_str().context("Missing model")?;
-                {
-                    let mut s = state(app);
-                    ensure!(
-                        s.models.iter().any(|m| m.supports(selection)),
-                        "Unknown model"
-                    );
-                    let card = s.cards.get_mut(label).context("Card closed")?;
-                    ensure!(!card.busy, "Busy");
-                    card.busy = true;
-                }
-                let result = async { connected(app)?.set_model(&session, selection).await }.await;
+                state(app).listener_for(selection)?;
+                // OpenCode applies the choice on the next call, even within a turn.
+                // Only conversation updates and uploads own the running state.
+                connected(app)?.set_model(&session, selection).await?;
                 if let Some(card) = state(app).cards.get_mut(label) {
-                    card.busy = false;
-                    if result.is_ok() {
-                        card.model = selection.into()
-                    }
+                    card.model = selection.into();
                 }
-                result?;
             }
             _ => bail!("Unknown action"),
         }

@@ -521,14 +521,9 @@ impl Connection {
             "sessionModel" => {
                 let id = input["id"].as_str().context("Missing session ID")?;
                 let model = input["model"].as_str().context("Missing model")?;
-                ensure!(
-                    self.models.iter().any(|m| m.supports(model)),
-                    "Invalid voice model"
-                );
+                client::listener_for(&self.models, model, &self.listening_model)?;
                 let active = self.outbox.session().as_deref() == Some(id);
-                if active {
-                    ensure!(!self.voice.busy, "Wait for the current response");
-                } else {
+                if !active {
                     ensure!(api.exists(id).await?, "Not a voice conversation");
                 }
                 tokio::time::timeout(Duration::from_secs(10), api.set_model(id, model)).await??;
@@ -577,6 +572,10 @@ impl Connection {
                 let listener = client::listener_for(&self.models, model, &self.listening_model)
                     .unwrap_or_else(|_| self.models.iter().find(|m| m.audio).map(|m| m.id.clone()));
                 let mut recording = Recording::new(wav, listener, Default::default());
+                if recording.listener.is_none() {
+                    recording.fallback_listener =
+                        client::fallback_listener(&self.models, &self.listening_model);
+                }
                 let mut held =
                     (input["keep"] == true || finished.is_err()).then_some("Interrupted");
                 match Question::target(self.voice.question.as_ref(), &input["draft"]) {

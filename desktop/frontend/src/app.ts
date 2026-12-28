@@ -774,7 +774,7 @@ async function refresh(index: number | null = null, opened = false): Promise<voi
     clock = setInterval(tick, 250)
   } else $("time").textContent = s.page ? `◷  ${s.page.seconds.toFixed(1)}s` : ""
   if (!pendingModel) {
-    trigger.disabled = s.busy || !s.session || !s.models.length
+    trigger.disabled = !s.connected || !s.session || !s.models.length || s.stopping
     if (trigger.disabled) togglePicker(false)
     trigger.title = `Session: ${s.model}\nAnswer: ${s.page?.model || s.model}`
     conversation.render(s.models, s.model, s.listeningModel, s.session ?? "")

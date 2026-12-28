@@ -21,7 +21,7 @@ try {
           tray: { id:"one", kind:"ready", text:"Connected", command:"disconnect", action:"Disconnect" },
           settings: { model: "test/text", mic: "", shortcut: "", forward: 0 },
         } : {
-          session: "one", title: "Test conversation", count: 0, index: 0, scroll: {}, elapsed: null,
+          session: "one", title: "Test conversation", count: 0, index: 0, scroll: {}, busy: true, elapsed: 42000,
         }),
       }
       window.__TAURI_INTERNALS__ = {
@@ -64,6 +64,11 @@ try {
     await panel.locator(".textOnly label").click()
     await finish()
     await cards.nth(1).getByText("Low").waitFor()
+    if (!settings) {
+      await page.locator("#sessionModel[title^='Session: test/text']").waitFor()
+      assert.ok(await page.locator("#stop").isEnabled())
+      assert.ok(await page.locator("#waiting").isVisible())
+    }
     assert.deepEqual(errors, [])
     await page.close()
   }

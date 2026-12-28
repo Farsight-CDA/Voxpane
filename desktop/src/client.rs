@@ -169,6 +169,8 @@ pub struct Model {
     pub audio: bool,
     #[serde(skip)]
     pub last_used: bool,
+    #[serde(skip)]
+    live_switch: bool,
 }
 // Without a choice, the audio model used last listens. Low reasoning keeps the transcription fast.
 pub fn listening_choice(models: &[Model], saved: &str) -> String {
@@ -203,6 +205,16 @@ pub fn listener_for(models: &[Model], choice: &str, saved: &str) -> Result<Optio
     Ok(Some(listener))
 }
 
+// Older plugins reject unrecognized voice_send fields. Native recordings
+// still work with them, even if a saved listening model is no longer available.
+pub fn fallback_listener(models: &[Model], saved: &str) -> Option<String> {
+    let choice = listening_choice(models, saved);
+    models
+        .iter()
+        .any(|m| m.live_switch && m.audio && m.supports(&choice))
+        .then_some(choice)
+}
+
 #[test]
 fn listener_selection() {
     let model = |id: &str, audio| Model {
@@ -211,6 +223,7 @@ fn listener_selection() {
         audio,
         variants: vec!["low".into()],
         last_used: false,
+        live_switch: false,
     };
     let mut models = [
         model("text", false),
@@ -220,6 +233,10 @@ fn listener_selection() {
     assert_eq!(listener_for(&models, "voice", "missing").unwrap(), None);
     let automatic = |models: &[Model]| listener_for(models, "text", "").unwrap().unwrap();
     assert_eq!(automatic(&models), "voice#low");
+    assert_eq!(fallback_listener(&models, ""), None);
+    models[1].live_switch = true;
+    assert_eq!(fallback_listener(&models, "").as_deref(), Some("voice#low"));
+    assert_eq!(fallback_listener(&models, "missing"), None);
     models[2].last_used = true;
     assert_eq!(automatic(&models), "last#low");
     models[2].variants.clear();
@@ -663,6 +680,7 @@ impl Client {
         for model in &mut models {
             model.audio = true;
             model.last_used = result["lastAudioModel"] == model.id.as_str();
+            model.live_switch = result["liveModelSwitch"] == true;
         }
         if let Some(external) = result.get_mut("externalModels") {
             models.extend(serde_json::from_value::<Vec<Model>>(external.take())?);
@@ -793,6 +811,8 @@ impl Client {
             id: &'a str,
             wav: String,
             listener: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            fallback_listener: Option<&'a str>,
             questions: bool,
             #[serde(skip_serializing_if = "Option::is_none")]
             question: Option<&'a str>,
@@ -803,6 +823,7 @@ impl Client {
             id,
             wav: STANDARD.encode(wav),
             listener: listener.as_deref().unwrap_or_default(),
+            fallback_listener: recording.fallback_listener.as_deref(),
             questions: true,
             question,
             files,

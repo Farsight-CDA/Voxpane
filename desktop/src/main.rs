@@ -550,12 +550,19 @@ fn submit(
 ) -> Result<()> {
     let mut recording = Recording::new(wav, listener, Default::default());
     let mut held = interrupted.then_some("Interrupted");
+    {
+        let s = state(app);
+        if let Some(card) = target.as_ref().and_then(|label| s.cards.get(label)) {
+            if let Ok(listener) = s.listener_for(&card.model) {
+                recording.listener = listener;
+            }
+        }
+        if recording.listener.is_none() {
+            recording.fallback_listener = client::fallback_listener(&s.models, &s.listening_model);
+        }
+    }
     let label = if let Some(label) = target {
         let mut s = state(app);
-        let listener = s.cards.get(&label).map(|c| s.listener_for(&c.model));
-        if let Some(Ok(listener)) = listener {
-            recording.listener = listener;
-        }
         let card = s.cards.get_mut(&label).context("Card closed")?;
         match Question::target(card.voice.question.as_ref(), &draft) {
             VoiceTarget::Message => {}
