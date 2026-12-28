@@ -1,3 +1,4 @@
+import type { MediaPart, MediaPartInput } from "@opencode/ai/effect"
 import type { Plugin } from "@opencode/plugin"
 import type { SessionContext } from "@opencode/plugin/promise/session"
 import type { OpenCodeClient, SessionMessageInfo } from "@opencode/client"
@@ -63,12 +64,12 @@ export async function sendVoice(ctx: Plugin.Context, signal: AbortSignal, input:
   if (!isVoice(session) || !isScratch(workspace)) throw Error("Expected a Voxpane conversation.")
   const { model } = session
   const models = await listModels(ctx, signal, session.location)
-  const listener = input.listener || input.fallbackListener || ""
-  const listens = audioChoice(models, listener)
-  const textOnly = models.some(m => !m.audio && m.id === `${model?.providerID}/${model?.id}`)
-  if (textOnly && !listens) throw Error("Unavailable listening model.")
-  // A native recording needs a listener only if a later model call cannot accept audio.
-  const fallback = listens ? listener : model && modelChoice(model)
+  // Only a verified audio target can serve as its own listener. The catalog may be incomplete.
+  const target = model && modelChoice(model)
+  const native = audioChoice(models, target)
+  const requested = input.listener || input.fallbackListener
+  const listener = audioChoice(models, requested) ? requested : native && target
+  if (!listener) throw Error("Unavailable listening model.")
   // Reuse the client's ID for both attachments and prompt across retries.
   return receive({ sessionId, messageId }, workspace, files, async attachments => {
     const paths = attachments.map(file => file.path)
@@ -78,7 +79,7 @@ export async function sendVoice(ctx: Plugin.Context, signal: AbortSignal, input:
       metadata: {
         ...(paths.length && { voxpanePaths: paths }),
         ...(regions.length && { voxpaneRegions: regions }),
-        ...(textOnly ? { voxpaneListener: listener } : fallback && { voxpaneFallbackListener: fallback }),
+        ...(native ? { voxpaneFallbackListener: listener } : { voxpaneListener: listener }),
         ...(question && { voxpaneQuestion: question }),
       },
       files: [{ name: "question.ogg", uri: `data:audio/ogg;base64,${ogg}` }],
@@ -180,7 +181,8 @@ export async function registerVoice(ctx: Plugin.Context) {
       if (absorbed?.metadata?.voxpane === true) {
         const file = recording(absorbed)
         if (!audio || file) {
-          event.messages[checkpoint] = { ...summary, content: [...summary.content,
+          // OpenCode 2.6 normalizes media in Message.make only when stripping hook metadata.
+          event.messages[checkpoint] = { ...summary, metadata: summary.metadata ?? {}, content: [...summary.content,
             { type: "text", text: voiceText(absorbed.id, absorbed.metadata, audio) },
             ...(audio && file ? [audioPart(file)] : []),
           ] }
@@ -336,8 +338,9 @@ function recording(message: UserMessage) {
 }
 
 function audioPart(file: NonNullable<ReturnType<typeof recording>>) {
-  // OpenCode converts data URLs, but its type only names the converted form.
-  return { type: "media" as const, media: `data:${file.mime};base64,${file.data}` as never, filename: file.name }
+  // Let the host construct its own Media.Asset: an instance from a plugin's SDK fails its instanceof check.
+  const part: MediaPartInput = { type: "media", media: `data:${file.mime};base64,${file.data}`, filename: file.name }
+  return part as MediaPart
 }
 
 export async function voiceUpdate(requests: readonly UpdateRequest[], signal: AbortSignal) {

@@ -3,15 +3,17 @@ import { link, mkdir, mkdtemp, readdir, rm, stat, symlink, truncate, writeFile }
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
+// Resolve from the plugin so a second SDK installation cannot bypass the service mocks.
+const pluginModule = name => Bun.resolveSync(name, join(import.meta.dir, "../plugin/voxpane"))
 const identity = value => value
-mock.module("@opencode/plugin", () => ({
+mock.module(pluginModule("@opencode/plugin"), () => ({
   Plugin: { define: identity },
 }))
-mock.module("@opencode/plugin/rpc", () => ({ Rpc: { define: identity } }))
+mock.module(pluginModule("@opencode/plugin/rpc"), () => ({ Rpc: { define: identity } }))
 const listMessages = mock()
-mock.module("@opencode/client/service", () => ({ Service: { discover: async () => ({ url: "local" }), headers: () => ({}) } }))
+mock.module(pluginModule("@opencode/client/service"), () => ({ Service: { discover: async () => ({ url: "local" }), headers: () => ({}) } }))
 const service = { message: { list: listMessages } }
-mock.module("@opencode/client", () => ({ OpenCode: { make: () => service } }))
+mock.module(pluginModule("@opencode/client"), () => ({ OpenCode: { make: () => service } }))
 
 const data = await mkdtemp(join(tmpdir(), "voxpane-data-"))
 afterAll(() => rm(data, { recursive: true, force: true }))
@@ -28,6 +30,7 @@ const { rpc } = await import("../plugin/voxpane/rpc.ts")
 const { viewTitle } = await import("../plugin/voxpane/response.ts")
 const { answerManifest, createSnapshot } = await import("../plugin/voxpane/artifacts.ts")
 const { readUpdate } = await import("../plugin/voxpane/voice.ts")
+const { Message } = await import(pluginModule("@opencode/ai/effect"))
 if (original === undefined) delete process.env.XDG_DATA_HOME
 else process.env.XDG_DATA_HOME = original
 const context = { signal: new AbortController().signal }
@@ -492,12 +495,40 @@ test("voice_send delivers audio alone without staging attachments or archiving t
   } finally { rpc.dispose(); session.dispose() }
 })
 
+test("voice_send requires a verified audio route before accepting a recording during a catalog gap", async () => {
+  const workspace = await scratch()
+  const sessionId = "ses_gap"
+  const input = { sessionId, id: "msg_gap", listener: "test/fast#low", ogg: "T2dnUw==",
+    files: [{ name: "note.txt", data: "YQ==" }] }
+  let catalog = []
+  let model = textModel
+  const prompt = mock(async ({ id }) => ({ id }))
+  const { handlers, dispose } = await location({}, {
+    get: async () => ({ ...voiceInfo(sessionId), location: workspace, model }), prompt,
+  }, { list: async () => ({ data: catalog }) }, "/root", "default")
+  try {
+    await expect(handlers.voice_send(input, context)).rejects.toThrow("Unavailable listening model")
+    catalog = [{ ...audio, enabled: false }]
+    await expect(handlers.voice_send(input, context)).rejects.toThrow("Unavailable listening model")
+    expect(prompt).not.toHaveBeenCalled()
+    expect(await readdir(workspace.directory)).toEqual([])
+
+    // The target is still missing, but the client can retry with the same ID and a working listener.
+    catalog = [audio]
+    expect((await handlers.voice_send(input, context)).messageId).toBe(input.id)
+    expect(prompt.mock.calls[0][0].metadata).toEqual({ voxpaneListener: input.listener, voxpanePaths: ["attachments/note.txt"] })
+    model = { ...audio, variant: "low" }
+    await handlers.voice_send({ ...input, id: "msg_native", files: [], listener: "test/gone" }, context)
+    expect(prompt.mock.calls[1][0].metadata).toEqual({ voxpaneFallbackListener: "test/fast#low" })
+  } finally { dispose() }
+})
+
 test("region labels follow the final attachment paths in native and listening prompts", async () => {
   const workspace = await scratch()
   const sessionId = "ses_regions"
   let event
   const { handlers, hooks, dispose } = await location({}, {
-    get: async () => ({ ...voiceInfo(sessionId), location: workspace }),
+    get: async () => ({ ...voiceInfo(sessionId), location: workspace, model: audio }),
     prompt: async ({ sessionID, id, files, text, metadata }) => {
       event = { sessionID, messageID: id, prompt: { files, text }, metadata }
       await hooks.prompt(event)
@@ -586,7 +617,7 @@ test("inputs and answers serialize by session only, including after a rejected w
   const entered = Promise.withResolvers()
   const release = Promise.withResolvers()
   const { handlers, dispose } = await location({}, {
-    get: async () => ({ ...voiceInfo(sessionId), location: workspace }),
+    get: async () => ({ ...voiceInfo(sessionId), location: workspace, model: audio }),
     prompt: async () => { entered.resolve(); await release.promise; throw Error("Rejected") },
   })
   const sending = handlers.voice_send({ sessionId, id: "msg_lock", listener: "", ogg: "T2dnUw==", files: [{ name: "f", data: "" }] }, context)
@@ -609,7 +640,7 @@ test("the 64 MiB attachment limit is cumulative and excludes the recording", asy
   const sessionId = "ses_attachment_limit"
   const prompt = mock(async ({ id }) => ({ id }))
   const { handlers, dispose } = await location({}, {
-    get: async () => ({ ...voiceInfo(sessionId), location: workspace }), prompt,
+    get: async () => ({ ...voiceInfo(sessionId), location: workspace, model: audio }), prompt,
   })
   const data = Buffer.alloc(16 * 1024 * 1024).toString("base64")
   const files = Array.from({ length: 4 }, (_, i) => ({ name: `${i}.bin`, data }))
@@ -627,7 +658,7 @@ test("uploads refuse linked folders and malformed data before delivery", async (
   const sessionId = "ses_invalid"
   const prompt = mock()
   const { handlers, dispose } = await location({}, {
-    get: async () => ({ ...voiceInfo(sessionId), location: workspace }), prompt,
+    get: async () => ({ ...voiceInfo(sessionId), location: workspace, model: audio }), prompt,
   })
   const send = data => handlers.voice_send({ sessionId, id: "msg_invalid", listener: "", ogg: "T2dnUw==", files: [{ name: "f", data }] }, context)
   try {
@@ -967,6 +998,14 @@ test("recent models of voice conversations are found across pages, including one
   }
 })
 
+// OpenCode 2.6.7 normalizes media while stripping hook metadata (SessionModelRequest.prepare).
+function preparedAudio({ metadata, ...message }) {
+  const prepared = metadata === undefined ? message : Message.make(message)
+  const { media } = prepared.content.at(-1)
+  expect(media.source.type).toBe("base64")
+  return media.inline().dataUrl
+}
+
 test("a live model switch adapts the same Ogg recording without replaying the prompt or the tools", async () => {
   const sessionId = "ses_live"
   const data = "T2dnUw=="
@@ -1016,6 +1055,7 @@ test("a live model switch adapts the same Ogg recording without replaying the pr
     const back = await request(audio, switched.messages)
     expect(get.mock.calls[0][0]).toEqual({ sessionID: sessionId, messageID: id })
     expect(back.messages).toEqual(messages)
+    expect(preparedAudio(back.messages[0])).toBe(media.media)
     expect(back.tools.listen).toBeUndefined()
     expect(history).toHaveLength(1)
 
@@ -1159,7 +1199,9 @@ test("checkpoint recordings stay in the same position across follow-ups, reloads
   try {
     const background = { role: "user", content: [{ type: "text", text: "background result" }] }
     const prefix = await request([first, background])
-    expect(prefix[0].content.at(-1)).toEqual({ type: "media", filename: "question.ogg", media: "data:audio/ogg;base64,T2dnUw==" })
+    expect(first.metadata).toBeUndefined()
+    expect(preparedAudio(prefix[0])).toBe("data:audio/ogg;base64,T2dnUw==")
+    expect(prefix[0].content.at(-1).filename).toBe("question.ogg")
     const listening = await request([first, background], textModel)
     expect(listening[0].content.at(-1)).toEqual({ type: "text", text: "[Voxpane] Listen to msg_a." })
     const next = { id: b.id, role: "user", metadata: b.metadata,
@@ -1179,10 +1221,12 @@ test("checkpoint recordings stay in the same position across follow-ups, reloads
     expect(await request(messages)).toEqual([...prefix, next])
     expect(get.mock.calls.at(-1)[0]).toEqual({ sessionID, messageID: a.id })
     const second = checkpoint("msg_second")
+    second.metadata = { keepID: b.id }
     history.push({ type: "compaction", id: second.id, status: "completed" })
     const [restored] = await request([second])
     expect(restored.content).toHaveLength(3)
-    expect(restored.content.at(-1).media).toBe("data:audio/wav;base64,Yg==")
+    expect(restored.metadata).toEqual(second.metadata)
+    expect(preparedAudio(restored)).toBe("data:audio/wav;base64,Yg==")
     expect((await request([second], textModel))[0].content.at(-1).text).toBe("[Voxpane] Listen to msg_b.")
     const third = checkpoint("msg_manual")
     const followUp = { ...next, id: "msg_followup" }

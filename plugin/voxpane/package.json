@@ -17,6 +17,9 @@
     "@opencode/client": "2.6.4",
     "effect": "4.1.0"
   },
+  "devDependencies": {
+    "@opencode/ai": "^2.6.4"
+  },
   "peerDependencies": {
     "@opencode/plugin": "^2.6.4"
   }
