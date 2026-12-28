@@ -10,10 +10,8 @@ permissions:
 env:
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: "0"
-  # Apply the same distribution settings to Windows, Linux and Android.
-  CARGO_PROFILE_RELEASE_LTO: "fat"
-  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
 
+# Everything runs at once. Only publish waits for the tests.
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -47,7 +45,6 @@ jobs:
           bash tests/headless.sh
 
   build:
-    needs: test
     strategy:
       fail-fast: false
       matrix:
@@ -94,7 +91,6 @@ jobs:
           overwrite: true
 
   android:
-    needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 60
     defaults:
@@ -149,7 +145,7 @@ jobs:
           overwrite: true
 
   publish:
-    needs: [build, android]
+    needs: [test, build, android]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

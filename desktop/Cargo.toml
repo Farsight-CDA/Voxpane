@@ -6,7 +6,6 @@ publish = false
 
 [lib]
 name = "voxpane_lib"
-# Also producing an rlib prevents Cargo from applying full LTO to the Android .so.
 crate-type = ["cdylib"]
 path = "src/android.rs"
 
@@ -70,8 +69,7 @@ default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
 integration-test = []
 
-# Local binaries and APKs use release behavior with fast rebuilds. The GitHub
-# release workflow enables full LTO and a single codegen unit for distribution.
+# LTO would shrink the binaries by 17 to 30% but double the Windows build time.
 [profile.release]
 strip = true
 opt-level = "s"

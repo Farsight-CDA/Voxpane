@@ -30,6 +30,10 @@ if ! grep -q 'com.yubico.yubikit:fido:' "$gradle"; then
     implementation("com.yubico.yubikit:android:3.4.0")\
     implementation("com.yubico.yubikit:fido:3.4.0")' "$gradle"
 fi
+# Tauri builds the library before it starts Gradle, which would build it again.
+if ! grep -q rustBuild "$gradle"; then
+  printf '\ntasks.matching { it.name.startsWith("rustBuild") }.configureEach { enabled = false }\n' >> "$gradle"
+fi
 cp android/*.kt "$main/java/de/farsightcda/voxpane/"
 if ! grep -q android.permission.NFC "$main/AndroidManifest.xml"; then
   sed -i '/android.permission.INTERNET/a\
