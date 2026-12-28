@@ -4,19 +4,21 @@ use ogg::{
     PacketWriter,
 };
 use opus::{Application, Bitrate, Channels, Encoder};
-use std::io::Cursor;
 
 pub const OPUS_RATES: [u32; 5] = [48000, 24000, 16000, 12000, 8000];
 
-pub enum Audio {
-    Ogg(Vec<u8>),
-    Wav(Vec<u8>),
+pub fn check_rate(rate: u32) -> Result<()> {
+    ensure!(
+        OPUS_RATES.contains(&rate),
+        "Unsupported microphone rate ({rate} Hz). Select 48, 24, 16, 12 or 8 kHz for Opus."
+    );
+    Ok(())
 }
 
 // Require 200 ms and three complete 20 ms frames above -45 dBFS RMS.
-// Keep the entire take, including pauses. The input rate can be a WAV-only rate.
-pub fn encode(samples: &[i16], rate: u32) -> Result<Option<Audio>> {
-    ensure!(rate >= 50, "Invalid microphone sample rate");
+// Keep the entire take, including pauses.
+pub fn encode(samples: &[i16], rate: u32) -> Result<Option<Vec<u8>>> {
+    check_rate(rate)?;
     let frame = rate as usize / 50;
     let threshold = 10f64.powf(-4.5) * 32768. * 32768. * frame as f64;
     if samples.len() * 5 < rate as usize
@@ -30,24 +32,7 @@ pub fn encode(samples: &[i16], rate: u32) -> Result<Option<Audio>> {
     {
         return Ok(None);
     }
-    if OPUS_RATES.contains(&rate) {
-        return Ok(Some(Audio::Ogg(ogg_opus(samples, rate)?)));
-    }
-    let mut wav = Cursor::new(Vec::with_capacity(44 + samples.len() * 2));
-    let mut writer = hound::WavWriter::new(
-        &mut wav,
-        hound::WavSpec {
-            channels: 1,
-            sample_rate: rate,
-            bits_per_sample: 16,
-            sample_format: hound::SampleFormat::Int,
-        },
-    )?;
-    for &s in samples {
-        writer.write_sample(s)?
-    }
-    writer.finalize()?;
-    Ok(Some(Audio::Wav(wav.into_inner())))
+    ogg_opus(samples, rate).map(Some)
 }
 
 fn ogg_opus(samples: &[i16], rate: u32) -> Result<Vec<u8>> {
@@ -112,10 +97,17 @@ fn ogg_opus(samples: &[i16], rate: u32) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Cursor;
 
     #[test]
-    fn activity_and_wav_fallback() {
-        for rate in [8000, 16000, 44100, 48000] {
+    fn unsupported_rate_is_reported_even_for_silence() {
+        let error = encode(&[0; 8820], 44100).unwrap_err().to_string();
+        assert!(error.contains("44100 Hz") && error.contains("48, 24, 16, 12 or 8 kHz"));
+    }
+
+    #[test]
+    fn activity_at_every_input_rate() {
+        for rate in OPUS_RATES {
             let frame = rate as usize / 50;
             let mut take = vec![184; frame * 10];
             assert!(encode(&take, rate).unwrap().is_none());
@@ -123,21 +115,7 @@ mod tests {
                 take[n * frame..(n + 1) * frame].fill(-185);
             }
             assert!(encode(&take[1..], rate).unwrap().is_none());
-            match encode(&take, rate).unwrap().unwrap() {
-                Audio::Ogg(_) => assert_ne!(rate, 44100),
-                Audio::Wav(bytes) => {
-                    assert_eq!(rate, 44100);
-                    let reader = hound::WavReader::new(Cursor::new(bytes)).unwrap();
-                    assert_eq!(reader.spec().sample_rate, rate);
-                    assert_eq!(
-                        reader
-                            .into_samples::<i16>()
-                            .collect::<Result<Vec<_>, _>>()
-                            .unwrap(),
-                        take
-                    );
-                }
-            }
+            assert!(encode(&take, rate).unwrap().unwrap().starts_with(b"OggS"));
         }
     }
 
@@ -148,9 +126,7 @@ mod tests {
                 let samples: Vec<_> = (0..len)
                     .map(|i| if i % 80 < 40 { 3000 } else { -3000 })
                     .collect();
-                let Some(Audio::Ogg(bytes)) = encode(&samples, rate)? else {
-                    panic!()
-                };
+                let bytes = encode(&samples, rate)?.unwrap();
                 let mut reader = ogg::PacketReader::new(Cursor::new(bytes));
                 let header = reader.read_packet_expected()?;
                 assert!(header.first_in_stream() && header.last_in_page());

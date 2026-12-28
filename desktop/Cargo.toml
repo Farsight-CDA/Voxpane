@@ -16,7 +16,6 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 anyhow = "1"
 base64 = "0.22"
-hound = "3"
 ogg = "0.9"
 opus = "0.4"
 uuid = { version = "1", features = ["v4"] }

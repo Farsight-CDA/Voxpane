@@ -2,7 +2,6 @@
 //! A recording leaves it only when it was delivered or the user discards it.
 use crate::client::{Client, Upload, VoiceReply};
 use crate::conversation::reconnect_delay;
-use crate::recording::Audio;
 use anyhow::{Context, Result};
 use serde::Serialize;
 use std::{
@@ -13,7 +12,7 @@ use std::{
 pub struct Recording {
     // OpenCode accepts each message ID once, so sending again cannot duplicate a prompt.
     pub id: String,
-    pub audio: Audio,
+    pub ogg: Vec<u8>,
     pub listener: Option<String>,
     // Used only if a later model call cannot accept the original audio.
     pub fallback_listener: Option<String>,
@@ -25,10 +24,10 @@ pub struct Recording {
 }
 
 impl Recording {
-    pub fn new(audio: Audio, listener: Option<String>, files: Arc<Vec<Upload>>) -> Self {
+    pub fn new(ogg: Vec<u8>, listener: Option<String>, files: Arc<Vec<Upload>>) -> Self {
         Self {
             id: format!("msg_{}", uuid::Uuid::new_v4()),
-            audio,
+            ogg,
             listener,
             fallback_listener: None,
             files,
@@ -440,10 +439,8 @@ mod tests {
         assert_eq!(input["sessionId"], "ses_a");
         assert_eq!(input["files"], json!([]));
         assert_eq!(input["questions"], true);
-        assert!(input["wav"].is_string() ^ input["ogg"].is_string());
-        if let Some(ogg) = input["ogg"].as_str() {
-            assert!(ogg.starts_with("T2dnUw"));
-        }
+        assert!(input.get("wav").is_none());
+        assert!(input["ogg"].as_str().unwrap().starts_with("T2dnUw"));
         input["id"].clone()
     }
 
@@ -453,12 +450,12 @@ mod tests {
         let server = format!("http://{}", listener.local_addr().unwrap());
         let api = Client::authenticated(server, "test", true).unwrap();
         let take = Recording::new(
-            Audio::Wav(vec![1]),
+            b"OggS".to_vec(),
             Some("test/audio".into()),
             Default::default(),
         );
         let expected = json!({"input": {
-            "sessionId": "ses_a", "id": take.id, "wav": "AQ==", "files": [],
+            "sessionId": "ses_a", "id": take.id, "ogg": "T2dnUw==", "files": [],
             "listener": "test/audio", "questions": true, "question": "Continue?"
         }});
         let worker = std::thread::spawn(move || {
@@ -503,7 +500,7 @@ mod tests {
             events: Mutex::new(events),
             progress: Default::default(),
         });
-        let recording = || Recording::new(Audio::Wav(vec![1; 512]), None, Default::default());
+        let recording = || Recording::new(b"OggS".to_vec(), None, Default::default());
         let next = || seen.recv_timeout(Duration::from_secs(5)).unwrap();
         let prompt = || received.recv_timeout(Duration::from_secs(5)).unwrap();
 
@@ -572,7 +569,7 @@ mod tests {
         takes.hold(
             "frm_a",
             "a",
-            Recording::new(Audio::Wav(vec![1]), None, Default::default()),
+            Recording::new(b"OggS".to_vec(), None, Default::default()),
         );
         for id in [1, 2] {
             let files = uploads(json!([{"localId":id,"name":"a","data":"YQ=="}])).unwrap();
@@ -597,7 +594,7 @@ mod tests {
     fn retry_only_answers_the_original_question() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let server = format!("http://{}", listener.local_addr().unwrap());
-        let mut item = Recording::new(Audio::Wav(vec![1; 512]), None, Default::default());
+        let mut item = Recording::new(b"OggS".to_vec(), None, Default::default());
         item.reply = Some(VoiceReply {
             id: "frm_original".into(),
             answer: json!({"q0":"Spoken"}),

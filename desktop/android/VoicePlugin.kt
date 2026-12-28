@@ -467,11 +467,10 @@ class VoicePlugin(private val host: Activity) : Plugin(host) {
         }
     }
 
-    private fun createRecorder(): AudioRecord {
+    private fun createRecorder(invoke: Invoke): AudioRecord? {
         val channel = AudioFormat.CHANNEL_IN_MONO
         val format = AudioFormat.ENCODING_PCM_16BIT
-        // Prefer Opus input rates. A device limited to 44.1 kHz can still send WAV.
-        for (rate in intArrayOf(48000, 24000, 16000, 12000, 8000, 44100)) {
+        for (rate in intArrayOf(48000, 24000, 16000, 12000, 8000)) {
             val min = AudioRecord.getMinBufferSize(rate, channel, format)
             if (min <= 0) continue
             val recorder = try {
@@ -479,17 +478,18 @@ class VoicePlugin(private val host: Activity) : Plugin(host) {
             } catch (_: IllegalArgumentException) {
                 continue
             }
-            if (recorder.state == AudioRecord.STATE_INITIALIZED) return recorder
+            if (recorder.state == AudioRecord.STATE_INITIALIZED && recorder.sampleRate == rate) return recorder
             recorder.release()
         }
-        error("AudioRecord unavailable")
+        invoke.reject("Cannot open microphone at 48, 24, 16, 12 or 8 kHz for Opus. Try another microphone.")
+        return null
     }
 
     // Allocate before the gesture, but never start audio capture until pointer down.
     @Synchronized
     private fun prepare(invoke: Invoke) {
         try {
-            if (prepared == null && active == null) prepared = createRecorder()
+            if (prepared == null && active == null) prepared = createRecorder(invoke) ?: return
             invoke.resolve()
         } catch (_: Exception) {
             invoke.reject("Cannot prepare the microphone.")
@@ -506,7 +506,7 @@ class VoicePlugin(private val host: Activity) : Plugin(host) {
         var recorder: AudioRecord? = null
         try {
             val channel = invoke.parseArgs(StartArgs::class.java).channel
-            recorder = prepared ?: createRecorder()
+            recorder = prepared ?: createRecorder(invoke) ?: return
             prepared = null
             recorder.startRecording()
             check(recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING)

@@ -530,11 +530,11 @@ fn submit(
     target: Option<String>,
     model: String,
     listener: Option<String>,
-    audio: recording::Audio,
+    ogg: Vec<u8>,
     interrupted: bool,
     draft: Value,
 ) -> Result<()> {
-    let mut recording = Recording::new(audio, listener, Default::default());
+    let mut recording = Recording::new(ogg, listener, Default::default());
     let mut held = interrupted.then_some("Interrupted");
     {
         let s = state(app);

@@ -37,15 +37,16 @@ a link, use Android Back or the previous button on desktop to return to the link
 Each voice message accepts up to 16 attachments totaling 64 MiB, plus
 a separate recording. Recordings have no time limit in the clients.
 Update the server plugin first: older plugins require `wav`. `voice_send`
-accepts exactly one base64 field, `ogg` (Ogg Opus) or `wav` (PCM), with
+accepts exactly one base64 field, `ogg` (Ogg Opus) or `wav` (older clients), with
 `files: []` for audio alone. Both formats keep their original bytes across
 retries and checkpoints.
 
 Clients prefer 48 kHz mono and encode Opus at 32 kbit/s VBR (roughly
 0.32 MB per minute after base64, plus container overhead). If 48 kHz is
-unavailable, clients try 24, 16, 12 and 8 kHz, in that order. Other input
-rates use WAV without resampling. Allow for larger WAV recordings and
-attachments in proxy request limits. Building the clients requires CMake
+unavailable, clients try 24, 16, 12 and 8 kHz, in that order. If none of
+these rates work, recording stops with a microphone error. New clients
+only send Ogg Opus. Allow for attachments and older clients' larger WAV
+recordings in proxy request limits. Building the clients requires CMake
 for the bundled libopus.
 Attachments count toward the workspace limit; the recording stays outside the
 workspace.

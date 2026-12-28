@@ -6,7 +6,7 @@ use cpal::{
 };
 use std::sync::{Arc, Mutex};
 
-use crate::recording::{encode, Audio, OPUS_RATES};
+use crate::recording::{check_rate, encode, OPUS_RATES};
 
 pub fn devices() -> Result<Vec<String>> {
     Ok(cpal::default_host()
@@ -55,7 +55,7 @@ impl Capture {
         }
         .context("Microphone unavailable")?;
         // Avoid probing every format on the common 48 kHz path. Some drivers
-        // advertise configurations they cannot open; keep the default as fallback.
+        // advertise configurations they cannot open. Only try Opus rates.
         let default = device.default_input_config();
         if let Ok(cfg) = &default {
             if cfg.sample_rate().0 == 48000 && cfg.channels() == 1 {
@@ -74,7 +74,9 @@ impl Capture {
                 return Ok(capture);
             }
         }
-        Self::open(&device, &default?)
+        let cfg = default?;
+        check_rate(cfg.sample_rate().0)?;
+        Self::open(&device, &cfg)
     }
 
     fn open(device: &cpal::Device, cfg: &SupportedStreamConfig) -> Result<Self> {
@@ -95,7 +97,7 @@ impl Capture {
         })
     }
 
-    pub fn finish(self) -> Result<Option<Audio>> {
+    pub fn finish(self) -> Result<Option<Vec<u8>>> {
         drop(self.stream);
         let b = self.buffer.lock().unwrap();
         let take = encode(&b.samples, self.rate)?;
