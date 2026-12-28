@@ -266,16 +266,25 @@ pub fn event(view: &Webview, op: &str, value: Value) -> Result<Value> {
     ensure!(op == "content", "Shell only");
     let window = view.window();
     let (revision, position) = {
-        let s = state(view.app_handle());
+        let mut s = state(view.app_handle());
         let doc = s
             .cards
             .get(window.label())
             .and_then(|c| c.content.document.as_ref())
             .context("Closed")?;
         ensure!(value["path"] == doc.url.path(), "Stale page");
+        let revision = doc.revision;
         let position =
             (value["type"] == "ready").then(|| serde_json::json!({"y": doc.y, "hash": doc.hash}));
-        (doc.revision, position)
+        // Don't round-trip through the shell while the hotkey may be released.
+        if value["type"] == "key"
+            && value["key"] == "Escape"
+            && s.recording_target.as_deref() == Some(window.label())
+            && s.cancel_recording(&view.state())
+        {
+            return Ok(Value::Null);
+        }
+        (revision, position)
     };
     window
         .get_webview(window.label())

@@ -15,7 +15,7 @@ use windows_sys::Win32::{
     System::Threading::GetCurrentThreadId,
     UI::{
         Input::KeyboardAndMouse::{
-            keybd_event, GetAsyncKeyState, GetDoubleClickTime, KEYEVENTF_KEYUP,
+            keybd_event, GetAsyncKeyState, GetDoubleClickTime, KEYEVENTF_KEYUP, VK_ESCAPE,
         },
         WindowsAndMessaging::*,
     },
@@ -23,12 +23,16 @@ use windows_sys::Win32::{
 
 const MARKER: usize = u32::from_be_bytes(*b"VOXP") as usize;
 
+fn escape_down() -> bool {
+    unsafe { GetAsyncKeyState(VK_ESCAPE.into()) < 0 }
+}
+
 // WebView2 can lose pointer capture while the recording overlay is shown.
 // Only inspect the physical primary button for the duration of a mic hold.
 pub fn microphone_end() -> Option<Input> {
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_LBUTTON, VK_RBUTTON};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_LBUTTON, VK_RBUTTON};
     unsafe {
-        if GetAsyncKeyState(VK_ESCAPE.into()) < 0 {
+        if escape_down() {
             return Some(Input::Cancel);
         }
         let primary = if GetSystemMetrics(SM_SWAPBUTTON) != 0 {
@@ -237,6 +241,15 @@ fn forward(key: u8, down: bool) {
     unsafe { keybd_event(key, 0, if down { 0 } else { KEYEVENTF_KEYUP }, MARKER) }
 }
 impl Binding {
+    // A focused webview can receive Escape without a keyboard hook callback.
+    // Check during the hold and once more before accepting the shortcut's key-up.
+    fn check_escape(&mut self) {
+        if self.pending.is_none() && self.gesture.recording() && escape_down() {
+            self.gesture.cancel();
+            let _ = self.tx.send(Input::Cancel);
+        }
+    }
+
     fn start_modifier(&mut self, target: Option<String>) {
         if matches!(self.shortcut.key, 0xA4 | 0xA5) {
             // An unused VK prevents a held Alt from opening the menu.
@@ -272,15 +285,14 @@ impl Binding {
             }
         }
         let mut target = None;
-        let action = if key == 27 {
-            if self.escape {
-                self.escape = down;
-                return true;
-            }
+        let action = if key == u32::from(VK_ESCAPE) {
             if !down {
-                return false;
+                return std::mem::take(&mut self.escape);
             }
             let a = self.gesture.cancel();
+            if self.escape && a == Action::Pass {
+                return true;
+            }
             self.escape = a != Action::Pass;
             a
         } else if key != self.shortcut.key {
@@ -309,6 +321,7 @@ impl Binding {
                 .down(now, !self.tap || target.is_some(), self.forward, self.delay)
         } else {
             self.stop_timer();
+            self.check_escape();
             self.gesture.up(now, unsafe { GetDoubleClickTime() } as u64)
         };
         match action {
@@ -339,6 +352,7 @@ unsafe extern "system" fn tick(_: *mut std::ffi::c_void, _: u32, id: usize, _: u
     BINDING.with_borrow_mut(|b| {
         if let Some(b) = b.as_mut().filter(|b| b.timer == id) {
             let now = b.clock.elapsed().as_millis() as u64;
+            b.check_escape();
             if GetForegroundWindow().is_null() {
                 b.pending = None;
                 // A desktop switch can lose key-up. Discard rather than submit.

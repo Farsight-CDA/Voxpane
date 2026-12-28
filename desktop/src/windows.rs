@@ -51,9 +51,7 @@ fn hide_running(app: &AppHandle, label: &str) -> bool {
         card.dismissed = card.voice.question.as_ref().map(|q| q.id.clone());
         card.refresh();
         if s.recording_target.as_deref() == Some(label) {
-            let _ = app
-                .state::<std::sync::mpsc::Sender<Input>>()
-                .send(Input::Cancel);
+            s.cancel_recording(&app.state());
         }
     }
     forget_card(app, label);
@@ -467,9 +465,7 @@ pub fn open(app: &AppHandle, mut card: Card) -> Result<String> {
             handle.state::<crate::win_input::Hooks>().track(hwnd, None);
             let mut s = state(&handle);
             if s.recording_target.as_ref() == Some(&key) {
-                let _ = handle
-                    .state::<std::sync::mpsc::Sender<Input>>()
-                    .send(Input::Cancel);
+                s.cancel_recording(&handle.state());
             }
             s.cards.remove(&key);
         }
@@ -929,9 +925,7 @@ async fn run(window: &Popup, op: &str, value: Value) -> Result<Value> {
         window.start_dragging()?;
         return Ok(Value::Null);
     }
-    if op == "escape" && state(app).recording {
-        app.state::<std::sync::mpsc::Sender<Input>>()
-            .send(Input::Cancel)?;
+    if op == "escape" && state(app).cancel_recording(&app.state()) {
         return Ok(Value::Null);
     }
     if matches!(op, "close" | "escape") {

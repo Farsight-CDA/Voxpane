@@ -346,6 +346,17 @@ try:
         assert image.getpixel((left + offset, y)) == (25, 28, 35)
         assert focused.getpixel((left + offset, y)) == (30, 36, 48)
     assert focused.getpixel((left, y)) == (86, 110, 145)
+    # Escape in the answer and immediate hotkey release must leave the card
+    # open without sending a follow-up.
+    indicator = ["xdotool", "search", "--onlyvisible", "--name", "^Recording follow-up"]
+    run("xdotool", "keydown", "ctrl+shift+k")
+    time.sleep(1)
+    assert run(*indicator)
+    run("xdotool", "keydown", "Escape", "keyup", "ctrl+shift+k", "keyup", "Escape")
+    time.sleep(1)
+    assert not subprocess.run(indicator, capture_output=True).stdout
+    assert run("xdotool", "getactivewindow") == window
+    assert calls.count("voice_send") == 1, calls
     assert not pinned(window)
     toggle_pin(window)
     assert pinned(window)
@@ -448,7 +459,6 @@ try:
     color_region(screenshot("picker-closed"), (23,184,144))
     run("xdotool", "keydown", "ctrl+shift+k")
     time.sleep(1)
-    indicator = ["xdotool", "search", "--onlyvisible", "--name", "^Recording follow-up"]
     assert run(*indicator)
     run("xdotool", "key", "Escape")
     time.sleep(0.5)

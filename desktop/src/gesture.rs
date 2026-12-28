@@ -84,6 +84,9 @@ impl Gesture {
     pub fn held(&self) -> bool {
         !matches!(self.press, Press::Idle)
     }
+    pub fn recording(&self) -> bool {
+        matches!(self.press, Press::Recording)
+    }
     pub fn disarm(&mut self) {
         self.armed_until = None
     }
@@ -112,6 +115,19 @@ mod tests {
     }
 
     use super::{Action::*, Gesture};
+    #[test]
+    fn escape_during_focused_follow_up_suppresses_release() {
+        let mut g = Gesture::default();
+        assert_eq!(g.down(0, true, 124, 80), Start);
+        assert!(g.recording());
+        assert_eq!(g.cancel(), Cancel);
+        assert!(!g.recording());
+        assert_eq!(g.down(900, true, 124, 80), Suppress);
+        assert_eq!(g.up(1000, 400), Suppress);
+        assert_eq!(g.down(1100, true, 124, 80), Start);
+        assert_eq!(g.up(1500, 400), Finish);
+    }
+
     #[test]
     fn double_click_and_follow_up() {
         let mut g = Gesture::default();

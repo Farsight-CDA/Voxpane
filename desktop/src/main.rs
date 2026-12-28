@@ -135,6 +135,7 @@ struct State {
     restoring: bool,
     recording: bool,
     recording_target: Option<String>,
+    recording_canceled: bool,
     shortcut_error: Option<String>,
     notice: Option<String>,
     activities: usize,
@@ -294,6 +295,25 @@ impl Card {
 }
 
 impl State {
+    fn cancel_recording(&mut self, tx: &mpsc::Sender<Input>) -> bool {
+        if !self.recording {
+            return false;
+        }
+        // Release may already be queued, or the worker may be finishing the WAV.
+        // Remember Escape until the worker commits to sending this take.
+        if !self.recording_canceled {
+            self.recording_canceled = true;
+            let _ = tx.send(Input::WindowCancel);
+        }
+        true
+    }
+
+    fn end_recording(&mut self) -> bool {
+        self.recording = false;
+        self.recording_target = None;
+        std::mem::take(&mut self.recording_canceled)
+    }
+
     fn listening_choice(&self) -> String {
         client::listening_choice(&self.models, &self.listening_model)
     }
@@ -596,6 +616,28 @@ enum Input {
     Native(Option<String>),
     Release,
     Cancel,
+    WindowCancel,
+}
+
+#[test]
+fn window_escape_overrides_a_queued_release_only_for_this_take() {
+    let (tx, rx) = mpsc::channel();
+    let mut s = State {
+        recording: true,
+        recording_target: Some("card".into()),
+        ..Default::default()
+    };
+    tx.send(Input::Release).unwrap();
+    assert!(s.cancel_recording(&tx));
+    assert!(s.cancel_recording(&tx));
+    assert!(matches!(rx.try_recv(), Ok(Input::Release)));
+    assert!(s.end_recording());
+    assert!(s.recording_target.is_none());
+    assert!(!s.cancel_recording(&tx));
+    s.recording = true;
+    assert!(matches!(rx.try_recv(), Ok(Input::WindowCancel)));
+    assert!(rx.try_recv().is_err());
+    assert!(!s.end_recording());
 }
 
 #[derive(Deserialize)]
@@ -717,6 +759,9 @@ fn record(
         #[cfg(not(windows))]
         let input = rx.recv();
         match input {
+            // A wakeup left over from a completed take cannot cancel the next one.
+            Ok(Input::WindowCancel) if !state(app).recording_canceled => continue,
+            Ok(Input::WindowCancel) => break Ok(Input::Cancel),
             #[cfg(windows)]
             Ok(Input::MouseHold(..)) => continue,
             Ok(Input::Button(..)) => continue,
@@ -750,13 +795,9 @@ fn record(
     for key in escapes {
         let _ = app.global_shortcut().unregister(key);
     }
+    let canceled = state(app).end_recording();
     tray::refresh(app);
-    {
-        let mut s = state(app);
-        s.recording = false;
-        s.recording_target = None;
-    }
-    if matches!(end?, Input::Cancel) {
+    if canceled || matches!(end?, Input::Cancel) {
         return Ok(());
     }
     if let Some(take) = take? {
