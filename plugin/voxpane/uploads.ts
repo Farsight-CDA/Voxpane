@@ -19,31 +19,17 @@ export async function uploadDirectory() {
   return folder
 }
 
-function decode(data: string) {
-  if (data.length > 4 * Math.ceil(limit / 3)) throw Error("Upload too large")
-  const bytes = Buffer.from(data, "base64")
-  if (bytes.toString("base64") !== data) throw Error("Invalid upload")
-  return bytes
-}
-
-/** Reads what the client sent along or uploaded before, and names the parts that did not arrive. */
+/** Joins the uploaded parts of each content and names those that did not arrive. */
 export async function collect(contents: readonly Content[]) {
   const absent = new Set<string>()
   const result: Buffer[] = []
   let total = 0
-  const count = (size: number) => { if ((total += size) > limit) throw Error("Upload too large") }
   for (const content of contents) {
-    if (typeof content === "string") {
-      const bytes = decode(content)
-      count(bytes.length)
-      result.push(bytes)
-      continue
-    }
     const parts: Buffer[] = []
     for (const hash of content) {
       const path = join(folder, hash)
       try {
-        count((await stat(path)).size)
+        if ((total += (await stat(path)).size) > limit) throw Error("Upload too large")
         const bytes = await readFile(path)
         if (sha256(bytes) === hash) parts.push(bytes)
         else absent.add(hash)

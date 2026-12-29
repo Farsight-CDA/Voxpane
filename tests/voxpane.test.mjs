@@ -37,6 +37,16 @@ else process.env.XDG_DATA_HOME = original
 const context = { signal: new AbortController().signal }
 const mediaRefs = { headers: { "x-opencode-capabilities": "experimental-media-uri" } }
 
+const uploads = join(data, "voxpane/uploads")
+const sha256 = content => new Bun.CryptoHasher("sha256").update(content).digest("hex")
+// Uploads a content as a single part, like a client does with OpenCode's file API.
+async function part(content) {
+  await mkdir(uploads, { recursive: true })
+  await writeFile(join(uploads, sha256(content)), content)
+  return [sha256(content)]
+}
+const ogg = await part("OggS")
+
 async function validate(schema, value) {
   const result = await schema["~standard"].validate(value)
   if (result.issues) throw Error(JSON.stringify(result.issues))
@@ -45,12 +55,10 @@ async function validate(schema, value) {
 
 test("RPC schemas enforce upload, batch and model limits and reject unknown fields", async () => {
   const { voice_send, voice_update, create_session } = rpc.methods
-  const file = { name: "area.png", data: "", region: true }
-  const upload = { sessionId: "ses_a", id: "msg_a", ogg: "T2dnUw==", listener: "", questions: true, files: Array(16).fill(file) }
+  const file = { name: "area.png", data: [], region: true }
+  const upload = { sessionId: "ses_a", id: "msg_a", ogg, listener: "", files: Array(16).fill(file) }
   expect(await validate(voice_send.input, upload)).toEqual(upload)
-  const parts = { ...upload, ogg: ["a".repeat(64)], files: [{ ...file, data: [] }] }
-  expect(await validate(voice_send.input, parts)).toEqual(parts)
-  for (const change of [{ id: undefined }, { ogg: undefined }, { ogg: "" }, { ogg: [] }, { ogg: ["../answer"] }, { wav: "YQ==" }, { questions: "yes" },
+  for (const change of [{ id: undefined }, { ogg: undefined }, { ogg: "T2dnUw==" }, { ogg: [] }, { ogg: ["../answer"] }, { wav: ogg },
     { files: [...upload.files, file] }, { files: [{ ...file, path: "other" }] }]) {
     await expect(validate(voice_send.input, { ...upload, ...change })).rejects.toThrow()
   }
@@ -513,15 +521,14 @@ test("voice_send delivers audio alone without staging attachments or archiving t
     return { id }
   } }, models, "/root", "default")
   try {
-    const input = { sessionId, id: "msg_audio", listener: "test/fast#low", ogg: "T2dnUw==", files: [] }
+    const input = { sessionId, id: "msg_audio", listener: "test/fast#low", ogg, files: [] }
     expect(await rpc.handlers.voice_send(input, context)).toEqual({ messageId: input.id, attachments: [] })
     expect(event.prompt.text).toBe("[Voxpane]")
     expect(event.metadata).toEqual({ voxpane: true, voxpaneFallbackListener: "test/fast#low" })
-    // Clients up to 0.9.1 decide which field to fill. An unavailable listener does not stop native audio.
-    for (const [change, fallback] of [[{ listener: "", questions: true }, "test/fast"],
-      [{ listener: "", fallbackListener: "test/fast#low", questions: true }, "test/fast#low"], [{ listener: "test/gone" }, "test/fast"]]) {
-      await rpc.handlers.voice_send({ ...input, ...change }, context)
-      expect(event.metadata).toEqual({ voxpane: true, voxpaneFallbackListener: fallback })
+    // An unavailable listener does not stop native audio.
+    for (const listener of ["", "test/gone"]) {
+      await rpc.handlers.voice_send({ ...input, listener }, context)
+      expect(event.metadata).toEqual({ voxpane: true, voxpaneFallbackListener: "test/fast" })
     }
     model = textModel
     event = undefined
@@ -541,8 +548,8 @@ test("voice_send delivers audio alone without staging attachments or archiving t
 test("voice_send requires a verified audio route before accepting a recording during a catalog gap", async () => {
   const workspace = await scratch()
   const sessionId = "ses_gap"
-  const input = { sessionId, id: "msg_gap", listener: "test/fast#low", ogg: "T2dnUw==",
-    files: [{ name: "note.txt", data: "YQ==" }] }
+  const input = { sessionId, id: "msg_gap", listener: "test/fast#low", ogg,
+    files: [{ name: "note.txt", data: await part("a") }] }
   let catalog = []
   let model = textModel
   const prompt = mock(async ({ id }) => ({ id }))
@@ -579,9 +586,9 @@ test("region labels follow the final attachment paths in native and listening pr
     },
   }, { list: async () => ({ data: [audio] }) }, workspace.directory)
   try {
-    const file = { name: "region-1.png", data: "YQ==" }
+    const file = { name: "region-1.png", data: await part("a") }
     const region = { ...file, region: true }
-    await handlers.voice_send({ sessionId, id: "msg_regions", listener: "", ogg: "T2dnUw==", files: [file, region, region] }, context)
+    await handlers.voice_send({ sessionId, id: "msg_regions", listener: "", ogg, files: [file, region, region] }, context)
     const paths = "\nAttachments:\n- attachments/region-1.png" +
       "\n- attachments/region-1-2.png (User-selected region of your response)" +
       "\n- attachments/region-1-3.png (User-selected region of your response)"
@@ -616,13 +623,13 @@ test("input originals precede delivery and survive edits", async () => {
   }, models, workspace.directory)
   try {
     const { messageId, attachments } = await handlers.voice_send({
-      sessionId, id: "msg_upload", listener: "test/fast", ogg: "T2dnUw==",
-      files: [{ name: "../a b.txt", data: "Yg==" }, { name: "a_b.txt", data: "Yw==" }],
+      sessionId, id: "msg_upload", listener: "test/fast", ogg,
+      files: [{ name: "../a b.txt", data: await part("b") }, { name: "a_b.txt", data: await part("c") }],
     }, context)
     const input = { sessionId, messageId }
     const original = await manifest(input)
     // A client that missed the response sends the same message again.
-    const repeated = { sessionId, id: "msg_again", listener: "test/fast", ogg: "T2dnUw==", files: [{ name: "a b.txt", data: "Yg==" }] }
+    const repeated = { sessionId, id: "msg_again", listener: "test/fast", ogg, files: [{ name: "a b.txt", data: await part("b") }] }
     prompts = 2
     const first = await handlers.voice_send(repeated, context)
     expect(first.messageId).toBe("msg_again")
@@ -661,13 +668,14 @@ test("voice_send names missing parts before accepting a message and joins them a
     get: async () => ({ ...voiceInfo(sessionId), location: workspace, model: audio }), prompt,
     list: async () => ({ data: [], cursor: {} }),
   })
-  const hash = text => new Bun.CryptoHasher("sha256").update(text).digest("hex")
+  const hash = sha256
   try {
-    const { uploads } = await handlers.models({}, context)
+    await rm(uploads, { recursive: true })
+    expect((await handlers.models({}, context)).uploads).toBe(uploads)
     expect((await stat(uploads)).mode & 0o777).toBe(0o700)
     const put = (text, name = hash(text)) => writeFile(join(uploads, name), text)
     const input = { sessionId, id: "msg_parts", listener: "", ogg: [hash("Ogg"), hash("S")],
-      files: [{ name: "a.txt", data: [hash("a"), hash("b"), hash("a")] }, { name: "empty", data: [] }, { name: "c", data: "Yw==" }] }
+      files: [{ name: "a.txt", data: [hash("a"), hash("b"), hash("a")] }, { name: "empty", data: [] }, { name: "c", data: await part("c") }] }
     await put("S")
     await put("b")
     // A damaged part counts as missing.
@@ -688,14 +696,8 @@ test("voice_send names missing parts before accepting a message and joins them a
     const old = new Date(Date.now() - 25 * 60 * 60 * 1000)
     await utimes(join(uploads, hash("Ogg")), old, old)
     await handlers.models({}, context)
-    expect((await readdir(uploads)).sort()).toEqual([hash("S"), hash("a"), hash("b")].sort())
-
-    // Repeating one part cannot get around the limit.
-    await truncate(join(uploads, hash("S")), 0)
-    const large = Buffer.alloc(33 * 1024 * 1024)
-    await put(large)
-    await expect(handlers.voice_send({ ...input, ogg: "T2dnUw==", files: [{ name: "f", data: [hash(large), hash(large)] }] }, context))
-      .rejects.toThrow("Upload too large")
+    expect((await readdir(uploads)).sort()).toEqual([hash("S"), hash("a"), hash("b"), hash("c")].sort())
+    await part("OggS")
   } finally { dispose() }
 })
 
@@ -709,7 +711,7 @@ test("inputs and answers serialize by session only, including after a rejected w
     get: async () => ({ ...voiceInfo(sessionId), location: workspace, model: audio }),
     prompt: async () => { entered.resolve(); await release.promise; throw Error("Rejected") },
   })
-  const sending = handlers.voice_send({ sessionId, id: "msg_lock", listener: "", ogg: "T2dnUw==", files: [{ name: "f", data: "" }] }, context)
+  const sending = handlers.voice_send({ sessionId, id: "msg_lock", listener: "", ogg, files: [{ name: "f", data: [] }] }, context)
   try {
     await entered.promise
     const after = { sessionId, messageId: "msg_next" }
@@ -731,30 +733,30 @@ test("the 64 MiB attachment limit is cumulative and excludes the recording", asy
   const { handlers, dispose } = await location({}, {
     get: async () => ({ ...voiceInfo(sessionId), location: workspace, model: audio }), prompt,
   })
-  const data = Buffer.alloc(16 * 1024 * 1024).toString("base64")
+  // Repeating one part cannot get around the limit.
+  const data = await part(Buffer.alloc(16 * 1024 * 1024))
   const files = Array.from({ length: 4 }, (_, i) => ({ name: `${i}.bin`, data }))
-  const send = files => handlers.voice_send({ sessionId, id: "msg_limit", listener: "", ogg: "T2dnUw==", files }, context)
+  const send = files => handlers.voice_send({ sessionId, id: "msg_limit", listener: "", ogg, files }, context)
   try {
-    await expect(send([...files, { name: "extra", data: "Yg==" }])).rejects.toThrow("Upload too large")
+    await expect(send([...files, { name: "extra", data: await part("b") }])).rejects.toThrow("Upload too large")
     expect(await readdir(workspace.directory)).toEqual([])
     await send(files)
     expect(prompt).toHaveBeenCalledTimes(1)
   } finally { dispose() }
 })
 
-test("uploads refuse linked folders and malformed data before delivery", async () => {
+test("uploads refuse linked folders before delivery", async () => {
   const workspace = await scratch()
   const sessionId = "ses_invalid"
   const prompt = mock()
   const { handlers, dispose } = await location({}, {
     get: async () => ({ ...voiceInfo(sessionId), location: workspace, model: audio }), prompt,
   })
-  const send = data => handlers.voice_send({ sessionId, id: "msg_invalid", listener: "", ogg: "T2dnUw==", files: [{ name: "f", data }] }, context)
+  const input = { sessionId, id: "msg_invalid", listener: "", ogg, files: [{ name: "f", data: await part("a") }] }
   try {
-    await expect(send("bad")).rejects.toThrow("Invalid upload")
     const other = await scratch()
     await symlink(other.directory, join(workspace.directory, "attachments"))
-    await expect(send("YQ==")).rejects.toThrow()
+    await expect(handlers.voice_send(input, context)).rejects.toThrow()
     expect(await readdir(other.directory)).toEqual([])
     expect(prompt).not.toHaveBeenCalled()
   } finally { dispose() }
@@ -1033,10 +1035,6 @@ test("models name their audio support and are validated at session creation", as
     expect(await handlers.models({}, context)).toEqual({ recent: [], uploads: join(data, "voxpane/uploads"), models: [
       { ...fast, audio: true }, { ...text, audio: false }, { ...native, audio: true },
     ] })
-    // Clients up to 0.9.1 expect separate lists.
-    expect(await handlers.list_models({}, context)).toEqual({
-      models: [fast, native], externalModels: [text], lastAudioModel: "", liveModelSwitch: true,
-    })
     expect(list).toHaveBeenCalledWith({ location: expect.objectContaining({ directory: "/workspace" }), types: ["chat"] }, context)
     for (const model of [undefined, "", "bad", "test/fast#max", "test/default#max", "test/disabled", "test/image", "test/old", "test/no-tools", "test/no-text", "other/unknown"]) {
       await expect(handlers.create_session({ location: workspace, model }, context)).rejects.toThrow()
@@ -1073,8 +1071,6 @@ test("recent models of voice conversations are found across pages, including one
     // The search continues until it finds a model that can listen for the others.
     available = [...["a", "b", "c", "d"].map(text), chat("e"), chat("f")]
     expect(await recent()).toEqual(["test/a#low", "test/b", "test/c#low", "test/d", "test/e#low"])
-    expect(await handlers.recent_models({}, context)).toEqual({ models: ["test/a#low", "test/b", "test/c#low", "test/d"] })
-    expect((await handlers.list_models({}, context)).lastAudioModel).toBe("test/e")
     // With fewer models the search ends with the history, or after a fixed number of pages.
     pages.second = { data: [], cursor: {} }
     expect(await recent()).toEqual(["test/a#low", "test/b"])
@@ -1126,7 +1122,7 @@ test("a live model switch adapts the same Ogg recording without replaying the pr
     return event
   }
   try {
-    const input = { sessionId, id: "msg_native", ogg: data, files: [], listener: "test/fast#low", question: "Proceed?" }
+    const input = { sessionId, id: "msg_native", ogg, files: [], listener: "test/fast#low", question: "Proceed?" }
     await handlers.voice_send(input, context)
     const { id, metadata, text } = history[0]
     const messages = [{ role: "user", id, metadata, content: [{ type: "text", text }, media] }, tool]

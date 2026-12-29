@@ -69,8 +69,7 @@ export async function sendVoice(ctx: Plugin.Context, signal: AbortSignal, input:
   // Only a verified audio target can serve as its own listener. The catalog may be incomplete.
   const target = model && modelChoice(model)
   const native = audioChoice(models, target)
-  const requested = input.listener || input.fallbackListener
-  const listener = audioChoice(models, requested) ? requested : native && target
+  const listener = audioChoice(models, input.listener) ? input.listener : native && target
   if (!listener) throw Error("Unavailable listening model.")
   const recorded = await collect([ogg])
   const attached = await collect(files.map(file => file.data))
@@ -621,7 +620,7 @@ async function listModels(ctx: Plugin.Context, signal?: AbortSignal, location: {
 
 // Recent models come in the order voice conversations last used them, each with its latest reasoning level.
 // The latest one with audio input listens for text models until the user chooses another one.
-export async function modelCatalog(ctx: Plugin.Context, signal: AbortSignal): Promise<Catalog> {
+export async function modelCatalog(ctx: Plugin.Context, signal: AbortSignal): Promise<Omit<Catalog, "uploads">> {
   const models = await listModels(ctx, signal)
   const unseen = new Map(models.map(m => [m.id, m]))
   const recent: string[] = []

@@ -79,10 +79,6 @@ clients only upload parts without a confirmation.
 The first part has 16 KiB. Further ones follow the measured speed, up to 8 MiB.
 The plugin deletes parts after a day, whenever a client loads the models.
 
-Both fields also accept the whole content in Base64. Clients use that with
-plugins that don't return `uploads`, and if OpenCode refuses to store a part.
-Update the plugin before the clients to save the extra data.
-
 Clients choose the message ID. Sending a recording again after a lost response
 does not create a second message or store its attachments twice.
 

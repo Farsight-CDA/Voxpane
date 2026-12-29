@@ -14,23 +14,20 @@ const snapshot = S.Struct({ sessionId: text, messageId: text })
 const size = S.Finite.check(S.isGreaterThanOrEqualTo(0))
 const file = S.Struct({ path: text, hash: text, size })
 const manifest = S.Struct({ directory: text, encoding: S.Literal("zstd"), files: S.Array(file) })
-const legacyModel = S.Struct({ id: text, name: text, variants: S.Array(text) })
-const modelInfo = S.Struct({ ...legacyModel.fields, audio: S.Boolean })
+const modelInfo = S.Struct({ id: text, name: text, variants: S.Array(text), audio: S.Boolean })
 // Newest first, until the list holds four models including one with audio input.
 const catalog = S.Struct({
   models: S.Array(modelInfo), recent: S.Array(text),
-  // Where to upload parts. Without it, clients send everything along in Base64.
-  uploads: S.optionalKey(text),
+  // The folder for parts of an upload.
+  uploads: text,
 })
 
-// Base64, or the SHA-256 of each part uploaded before.
-const content = S.Union([S.String, S.Array(S.String.check(S.isPattern(/^[0-9a-f]{64}$/)))])
+// The SHA-256 of each part, uploaded before.
+const content = S.Array(S.String.check(S.isPattern(/^[0-9a-f]{64}$/)))
 const upload = S.Struct({ name: text, data: content, region: S.optionalKey(S.Boolean) })
 const voiceSend = S.Struct({
   sessionId: text, id: text, ogg: content.check(S.isMinLength(1)), listener: S.String, question: S.optionalKey(S.String),
   files: S.Array(upload).check(S.isMaxLength(16)),
-  // Sent by clients up to 0.9.1.
-  fallbackListener: S.optionalKey(text), questions: S.optionalKey(S.Boolean),
 })
 const updateRequest = S.Struct({ id: text, after: S.optionalKey(S.String) })
 const question = S.Struct({
@@ -78,14 +75,6 @@ export const rpc = Rpc.define({
       output: strict(S.Struct({ sessions: S.Array(S.Union([update, status, failure])) })),
     },
     models: { input: empty, output: strict(catalog) },
-    // Clients up to 0.9.1 call list_models and recent_models.
-    list_models: {
-      input: empty,
-      output: strict(S.Struct({
-        models: S.Array(legacyModel), externalModels: S.Array(legacyModel), lastAudioModel: S.String, liveModelSwitch: S.Boolean,
-      })),
-    },
-    recent_models: { input: empty, output: strict(S.Struct({ models: S.Array(text) })) },
     create_session: { input: strict(createSession), output: strict(S.Struct({ sessionId: text })) },
   },
   events: {},
