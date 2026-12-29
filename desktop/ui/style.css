@@ -174,7 +174,7 @@ body:not(.running) #time {
   padding-left: 10px;
 }
 /* The same line sweeps while the agent works. */
-.running:has(#waiting[hidden]) .progress:not(.sending, .failed)::after {
+.running .progress:not(.sending, .failed)::after {
   content: "";
   width: 25%;
   background: light-dark(royalblue, lightskyblue);
