@@ -274,12 +274,17 @@ class VoicePlugin(private val host: Activity) : Plugin(host) {
     @Command
     fun scan(invoke: Invoke) {
         host.runOnUiThread {
-            val options = GmsBarcodeScannerOptions.Builder()
-                .setBarcodeFormats(Barcode.FORMAT_QR_CODE).enableAutoZoom().build()
-            GmsBarcodeScanning.getClient(host, options).startScan()
-                .addOnSuccessListener { invoke.resolve(JSObject().put("text", it.rawValue.orEmpty())) }
-                .addOnCanceledListener { invoke.resolve(JSObject()) }
-                .addOnFailureListener { invoke.reject("The scanner isn’t available. Paste the link instead.") }
+            val unavailable = "The scanner isn’t available. Paste the link instead."
+            try {
+                val options = GmsBarcodeScannerOptions.Builder()
+                    .setBarcodeFormats(Barcode.FORMAT_QR_CODE).enableAutoZoom().build()
+                GmsBarcodeScanning.getClient(host, options).startScan()
+                    .addOnSuccessListener { invoke.resolve(JSObject().put("text", it.rawValue.orEmpty())) }
+                    .addOnCanceledListener { invoke.resolve(JSObject()) }
+                    .addOnFailureListener { invoke.reject(unavailable) }
+            } catch (_: Exception) {
+                invoke.reject(unavailable)
+            }
         }
     }
 

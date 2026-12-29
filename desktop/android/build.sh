@@ -55,6 +55,9 @@ fi
 sed -i 's/<application$/<application android:allowBackup="false"/' "$main/AndroidManifest.xml"
 rules=gen/android/app/proguard-rules.pro
 grep -q VoicePlugin "$rules" || printf '\n-keep class de.farsightcda.voxpane.VoicePlugin { *; }\n' >> "$rules"
+# The QR scanner creates these by name, but its own rules don't keep their constructors: googlesamples/mlkit#1018.
+grep -q ComponentRegistrar "$rules" ||
+  printf '\n-keep class * implements com.google.firebase.components.ComponentRegistrar { void <init>(); }\n' >> "$rules"
 export CARGO_PROFILE_DEV_STRIP=debuginfo
 # opusic-sys uses this variable to select the NDK's CMake toolchain.
 export ANDROID_NDK_HOME="${NDK_HOME:-${ANDROID_NDK_HOME:-}}"
