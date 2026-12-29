@@ -2,6 +2,7 @@
 //! A recording leaves it only when it was delivered or the user discards it.
 use crate::client::{Client, Upload, VoiceReply};
 use crate::conversation::reconnect_delay;
+use crate::transfer::Content;
 use anyhow::{Context, Result};
 use serde::Serialize;
 use std::{
@@ -12,7 +13,7 @@ use std::{
 pub struct Recording {
     // OpenCode accepts each message ID once, so sending again cannot duplicate a prompt.
     pub id: String,
-    pub ogg: Vec<u8>,
+    pub ogg: Content,
     // Transcribes the recording for models without audio input.
     pub listener: String,
     pub files: Arc<Vec<Upload>>,
@@ -26,12 +27,20 @@ impl Recording {
     pub fn new(ogg: Vec<u8>, listener: String, files: Arc<Vec<Upload>>) -> Self {
         Self {
             id: format!("msg_{}", uuid::Uuid::new_v4()),
-            ogg,
+            ogg: ogg.into(),
             listener,
             files,
             model: None,
             reply: None,
         }
+    }
+
+    pub fn contents(&self) -> impl Iterator<Item = &Content> {
+        std::iter::once(&self.ogg).chain(self.files.iter().map(|file| &*file.content))
+    }
+
+    fn uploaded(&self) -> usize {
+        self.contents().map(Content::uploaded).sum()
     }
 }
 
@@ -58,6 +67,15 @@ impl std::fmt::Display for Offline {
     }
 }
 impl std::error::Error for Offline {}
+
+#[derive(Debug)]
+pub struct Stalled;
+impl std::fmt::Display for Stalled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("The connection stalled")
+    }
+}
+impl std::error::Error for Stalled {}
 
 pub fn online(host: &dyn Host) -> Result<Client> {
     host.client().context(Offline)
@@ -240,8 +258,15 @@ impl Outbox {
                 item.recording.clone()
             };
             let mut attempt = 0;
+            let mut uploaded = item.uploaded();
             let result = loop {
-                match self.deliver(&*host, &item).await {
+                let result = self.deliver(&*host, &item).await;
+                // On a poor connection, every part that arrived is worth another try.
+                if item.uploaded() > uploaded {
+                    attempt = 0;
+                }
+                uploaded = item.uploaded();
+                match result {
                     Err(e) if attempt < 3 && unreachable(&e) => {
                         tokio::time::sleep(reconnect_delay(attempt)).await;
                         attempt += 1;
@@ -347,8 +372,14 @@ fn http(error: &anyhow::Error) -> Option<&reqwest::Error> {
 fn unreachable(error: &anyhow::Error) -> bool {
     match http(error) {
         Some(e) => e.status().is_none_or(|s| matches!(s.as_u16(), 502..=504)),
-        None => error.is::<Offline>(),
+        None => error.is::<Offline>() || error.is::<Stalled>(),
     }
+}
+
+// The server answered, but does not take the request.
+pub fn refused(error: &anyhow::Error) -> bool {
+    let status = http(error).and_then(reqwest::Error::status);
+    status.is_some_and(|s| !matches!(s.as_u16(), 401 | 403 | 502..=504))
 }
 
 // HTTP errors name the full URL, which says nothing to the user.
@@ -402,6 +433,11 @@ mod tests {
     }
 
     fn request(socket: &TcpStream) -> (String, Value) {
+        let (path, body) = raw_request(socket);
+        (path, serde_json::from_slice(&body).unwrap_or_default())
+    }
+
+    fn raw_request(socket: &TcpStream) -> (String, Vec<u8>) {
         let mut reader = BufReader::new(socket);
         let mut lines = reader.by_ref().lines().map(Result::unwrap);
         let path = lines.next().unwrap();
@@ -417,7 +453,7 @@ mod tests {
             .last();
         let mut body = vec![0; length.unwrap_or(0)];
         reader.read_exact(&mut body).unwrap();
-        (path, serde_json::from_slice(&body).unwrap_or_default())
+        (path, body)
     }
 
     fn respond(mut socket: TcpStream, status: u16, body: &str) {
@@ -468,6 +504,125 @@ mod tests {
         send().await.unwrap();
         let error = send().await.unwrap_err();
         assert_eq!(describe(&error), "OpenCode error 400");
+        worker.join().unwrap();
+    }
+
+    async fn part_client(listener: &TcpListener) -> Client {
+        let server = format!("http://{}", listener.local_addr().unwrap());
+        let api = Client::authenticated(server, "test", true).unwrap();
+        let listener = listener.try_clone().unwrap();
+        let worker = std::thread::spawn(move || {
+            let models = json!({"output":{"recent":[],"uploads":"/up load","models":[
+                {"id":"test/audio","name":"Test","variants":[],"audio":true}
+            ]}});
+            let (socket, _) = listener.accept().unwrap();
+            request(&socket);
+            respond(socket, 200, &models.to_string());
+        });
+        api.models().await.unwrap();
+        worker.join().unwrap();
+        api
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_lost_connection_only_repeats_the_part_on_its_way() {
+        use crate::cache::hex;
+        use ring::digest::{digest, SHA256};
+        use std::collections::HashMap;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let api = part_client(&listener).await;
+        // Different bytes everywhere, so that every part has its own hash.
+        let ogg: Vec<u8> = (0..30_000u32).flat_map(u32::to_le_bytes).collect();
+        let mut recording = Recording::new(ogg.clone(), String::new(), Default::default());
+        let files = json!([{"name":"a","data":"YWJj"},{"name":"empty","data":""}]);
+        recording.files = crate::client::uploads(files).unwrap().into();
+        let worker = std::thread::spawn(move || {
+            let (mut parts, mut repeated) = (HashMap::new(), 0);
+            let (mut writes, mut sends) = (0, 0);
+            loop {
+                let (socket, _) = listener.accept().unwrap();
+                let (path, body) = raw_request(&socket);
+                if path.starts_with("POST /api/experimental/fs/write") {
+                    let hash = hex(digest(&SHA256, &body));
+                    assert!(
+                        path.contains(&format!("?path=%2Fup+load%2F{hash} ")),
+                        "{path}"
+                    );
+                    writes += 1;
+                    // Lose far more connections than an upload without progress may.
+                    if writes % 2 == 0 && writes < 12 {
+                        continue;
+                    }
+                    repeated += usize::from(parts.insert(hash, body).is_some());
+                    respond(socket, 200, "{}");
+                    continue;
+                }
+                assert!(path.starts_with("POST /api/rpc/voxpane/voice_send"));
+                assert!(body.len() < 2000);
+                let body: Value = serde_json::from_slice(&body).unwrap();
+                let input = &body["input"];
+                let hashes =
+                    |data: &Value| -> Vec<String> { serde_json::from_value(data.clone()).unwrap() };
+                let first = hashes(&input["ogg"]).remove(0);
+                sends += 1;
+                if sends == 1 {
+                    // The server has removed a part meanwhile.
+                    parts.remove(&first).unwrap();
+                    let missing = json!({"output":{"missing":[first]}});
+                    respond(socket, 200, &missing.to_string());
+                    continue;
+                }
+                let join = |data| -> Vec<u8> {
+                    hashes(data).iter().flat_map(|h| parts[h].clone()).collect()
+                };
+                let files = &input["files"];
+                let result = (join(&input["ogg"]), join(&files[0]["data"]));
+                assert_eq!(files[1]["data"], json!([]));
+                respond(
+                    socket,
+                    200,
+                    r#"{"output":{"messageId":"m","attachments":[]}}"#,
+                );
+                return (result, repeated);
+            }
+        });
+        let (events, seen) = mpsc::channel();
+        let outbox = Outbox::new(Some("ses_a".into()), String::new());
+        let host = Arc::new(Screen {
+            api,
+            outbox: outbox.clone(),
+            events: Mutex::new(events),
+            progress: Default::default(),
+        });
+        outbox.push(recording, host.clone());
+        let event = seen.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert_eq!(event, "delivered");
+        let ((audio, file), repeated) = worker.join().unwrap();
+        assert!(audio == ogg && file == b"abc");
+        assert_eq!(repeated, 0);
+        let progress = host.progress.lock().unwrap();
+        assert!(progress.iter().all(|p| (0. ..=1.).contains(p)));
+    }
+
+    #[tokio::test]
+    async fn a_server_that_refuses_parts_gets_the_whole_message() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let api = part_client(&listener).await;
+        let worker = std::thread::spawn(move || {
+            let (socket, _) = listener.accept().unwrap();
+            assert!(request(&socket).0.contains("/fs/write?"));
+            respond(socket, 404, "");
+            // Do not try again for every recording.
+            for _ in 0..2 {
+                let (socket, _) = listener.accept().unwrap();
+                assert_eq!(request(&socket).1["input"]["ogg"], "T2dnUw==");
+                respond(socket, 200, "{}");
+            }
+        });
+        for _ in 0..2 {
+            let recording = Recording::new(b"OggS".to_vec(), String::new(), Default::default());
+            api.send("ses_a", &recording, None, &|_| {}).await.unwrap();
+        }
         worker.join().unwrap();
     }
 

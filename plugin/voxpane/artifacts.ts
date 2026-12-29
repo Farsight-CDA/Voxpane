@@ -5,7 +5,7 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 import { pipeline } from "node:stream/promises"
 import { constants as zstd, createZstdCompress } from "node:zlib"
-import type { FileInfo, Snapshot, Upload } from "./rpc.ts"
+import type { FileInfo, Snapshot } from "./rpc.ts"
 
 interface Entry { hash: string; size: number }
 interface Manifest { version: 2; files: Record<string, Entry> }
@@ -13,13 +13,13 @@ interface Manifest { version: 2; files: Record<string, Entry> }
 const xdg = process.env.XDG_DATA_HOME || join(homedir(), ".local/share")
 const base = process.env.XDG_DATA_HOME || (process.platform === "win32" ? process.env.LOCALAPPDATA || xdg :
   process.platform === "darwin" ? join(homedir(), "Library/Application Support") : xdg)
-const root = join(base, "voxpane", "artifacts-v2")
+export const home = join(base, "voxpane")
+const root = join(home, "artifacts-v2")
 const objects = join(root, "objects")
 const host = globalThis as typeof globalThis & { voxpaneSessions?: Map<string, Promise<void>> }
 const sessions = host.voxpaneSessions ??= new Map()
 const MiB = 1024 * 1024
 const budget = 512 * MiB
-const attachmentLimit = 64 * MiB
 const segment = /^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$/
 const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)
 
@@ -36,8 +36,12 @@ function validate(path: string) {
   if (!validPath(path)) throw Error("Invalid artifact path")
 }
 
-function missing(e: unknown) {
+export function missing(e: unknown) {
   return (e as NodeJS.ErrnoException).code === "ENOENT"
+}
+
+export function sha256(bytes: Buffer) {
+  return new Bun.CryptoHasher("sha256").update(bytes).digest("hex")
 }
 
 async function exists(path: string) {
@@ -191,13 +195,6 @@ export function createSnapshot(snapshot: Snapshot, workspace: string) {
   return writeSession(snapshot.sessionId, () => publish(snapshot, workspace))
 }
 
-function decode(data: string, limit: number) {
-  if (data.length > 4 * Math.ceil(limit / 3)) throw Error("Upload too large")
-  const bytes = Buffer.from(data, "base64")
-  if (bytes.length > limit || bytes.toString("base64") !== data) throw Error("Invalid upload")
-  return bytes
-}
-
 // Link only the completed, private staging file. The archived object is a
 // separate copy, so editing the workspace can never alter an earlier input.
 async function install(temp: string, folder: string, name: string) {
@@ -220,7 +217,7 @@ async function install(temp: string, folder: string, name: string) {
 }
 
 // Input manifests contain just this message's originals. A repeated delivery keeps the files of the first one.
-export async function receive<T>(snapshot: Snapshot, workspace: string, uploads: readonly Upload[],
+export async function receive<T>(snapshot: Snapshot, workspace: string, uploads: readonly { name: string, bytes: Buffer }[],
   accept: (attachments: FileInfo[]) => Promise<T>) {
   // OpenCode owns the recording. Only additional files need a snapshot.
   if (!uploads.length) return accept([])
@@ -228,14 +225,11 @@ export async function receive<T>(snapshot: Snapshot, workspace: string, uploads:
   if (uploads.length > 16) throw Error("Too many attachments")
   const stage = await mkdtemp(join(workspace, "..", "voxpane-"))
   try {
-    let remaining = attachmentLimit
     const pending: { name: string; temp: string; bytes: Buffer }[] = []
-    for (const [index, input] of uploads.entries()) {
-      const bytes = decode(input.data, remaining)
-      remaining -= bytes.length
+    for (const [index, { name, bytes }] of uploads.entries()) {
       const temp = join(stage, String(index))
       await writeFile(temp, bytes, { flag: "wx", mode: 0o600 })
-      pending.push({ name: input.name, temp, bytes })
+      pending.push({ name, temp, bytes })
     }
     return await writeSession(snapshot.sessionId, async () => {
       await prepare(dir)

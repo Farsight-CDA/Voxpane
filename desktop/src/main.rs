@@ -18,6 +18,7 @@ mod response;
 mod sessions;
 #[cfg(any(windows, test))]
 mod shortcut;
+mod transfer;
 mod tray;
 mod update;
 #[cfg(any(windows, test))]

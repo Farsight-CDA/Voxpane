@@ -8,6 +8,7 @@ mod recording;
 mod resources;
 mod response;
 mod sessions;
+mod transfer;
 
 use anyhow::{ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};

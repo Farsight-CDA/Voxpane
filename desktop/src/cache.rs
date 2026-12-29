@@ -269,26 +269,13 @@ impl Cache {
         }))
     }
 
-    pub fn upload(&self, hash: &str, size: u64, data: &str) -> io::Result<()> {
-        use base64::{engine::general_purpose::STANDARD, read::DecoderReader};
-        if data.trim_end_matches('=').len() as u64 * 3 / 4 != size {
+    pub fn upload(&self, hash: &str, data: &[u8]) -> io::Result<()> {
+        if hex(digest::digest(&SHA256, data)) != hash {
             return Ok(());
         }
-        if let Some(Entry::Miss(mut pending)) = self.entry(hash, size) {
-            let mut decoder = DecoderReader::new(data.as_bytes(), &STANDARD);
-            let mut digest = digest::Context::new(&SHA256);
-            let mut buf = [0; 32768];
-            let mut remaining = size;
-            while remaining != 0 {
-                let n = buf.len().min(remaining as usize);
-                decoder.read_exact(&mut buf[..n])?;
-                digest.update(&buf[..n]);
-                pending.write(&buf[..n])?;
-                remaining -= n as u64;
-            }
-            if hex(digest.finish()) == hash {
-                pending.commit();
-            }
+        if let Some(Entry::Miss(mut pending)) = self.entry(hash, data.len() as u64) {
+            pending.write(data)?;
+            pending.commit();
         }
         Ok(())
     }
@@ -353,7 +340,6 @@ impl Drop for Pending {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use base64::{engine::general_purpose::STANDARD, Engine};
     use tempfile::tempdir;
 
     fn hash(data: &[u8]) -> String {
@@ -361,9 +347,7 @@ mod tests {
     }
 
     fn put(cache: &Cache, data: &[u8]) -> PathBuf {
-        cache
-            .upload(&hash(data), data.len() as u64, &STANDARD.encode(data))
-            .unwrap();
+        cache.upload(&hash(data), data).unwrap();
         cache
             .store
             .root
@@ -421,7 +405,7 @@ mod tests {
             Some(Entry::Miss(_))
         ));
         assert!(!file.exists());
-        cache.upload(&hash(b"abc"), 3, "YmFk").unwrap();
+        cache.upload(&hash(b"abc"), b"bad").unwrap();
         assert!(!file.exists());
         fs::remove_dir_all(&root).unwrap();
         assert!(put(&cache, b"abc").exists());

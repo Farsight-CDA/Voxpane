@@ -37,13 +37,13 @@ a link, use Android Back or the previous button on desktop to return to the link
 
 Each voice message accepts up to 16 attachments totaling 64 MiB, plus
 a separate recording. Recordings have no time limit in the clients.
-`voice_send` requires a client-generated message `id` and a base64-encoded
-Ogg Opus recording in `ogg`. Send `files: []` for audio alone and reuse the
+`voice_send` requires a client-generated message `id` and an Ogg Opus
+recording in `ogg`. Send `files: []` for audio alone and reuse the
 same ID and recording on retries. Previously stored WAV recordings remain
 available in conversation history.
 
 Clients prefer 48 kHz mono and encode Opus with VBR. The standard quality uses
-32 kbit/s (roughly 0.32 MB per minute after base64, plus container overhead).
+32 kbit/s (roughly 0.24 MB per minute, plus container overhead).
 The settings also offer 16 kbit/s to save data and 48 kbit/s for music and
 other sounds. If 48 kHz is unavailable, clients try 24, 16, 12 and 8 kHz, in that order. If none of
 these rates work, recording stops with a microphone error. Allow for both
@@ -67,6 +67,22 @@ Enable `experimental.media_blob` in the OpenCode configuration to keep
 recordings as files under `opencode/blobs/` instead of inside the database.
 OpenCode refuses files above 20 MiB, which is just under eleven minutes.
 
+### Upload in parts
+
+`models` returns a server folder in `uploads`. Clients cut the recording and
+each attachment into parts and write them there with OpenCode's
+`/api/experimental/fs/write`, each named after its SHA-256. `voice_send` then
+takes the list of hashes in `ogg` and `data`. If parts are missing or damaged,
+it sends nothing and returns their hashes in `missing`. After a lost connection,
+clients only upload parts without a confirmation.
+
+The first part has 16 KiB. Further ones follow the measured speed, up to 8 MiB.
+The plugin deletes parts after a day, whenever a client loads the models.
+
+Both fields also accept the whole content in Base64. Clients use that with
+plugins that don't return `uploads`, and if OpenCode refuses to store a part.
+Update the plugin before the clients to save the extra data.
+
 Clients choose the message ID. Sending a recording again after a lost response
 does not create a second message or store its attachments twice.
 
@@ -83,7 +99,7 @@ files without clearing settings or credentials.
 `voice_send` returns the final path, SHA-256 and size for each attachment
 in upload order. The client verifies and caches the original upload bytes.
 With a manifest, an identical file in a later answer needs no additional
-server request. Uploads still send all bytes. Missing or corrupt cache entries
+server request. Uploads still send every attachment. Missing or corrupt cache entries
 are fetched again.
 
 Android also allows the WebView to reuse images for five minutes. Image URLs

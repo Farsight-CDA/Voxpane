@@ -8,6 +8,7 @@ import { basename, join } from "node:path"
 import { answerManifest, createSnapshot, receive, validPath } from "./artifacts.ts"
 import type { Catalog, CreateSession, ModelInfo, UpdateRequest, VoiceSend } from "./rpc.ts"
 import { viewTitle } from "./response.ts"
+import { collect } from "./uploads.ts"
 
 const marker = "[Voxpane]"
 const defaultTitle = "Voxpane voice question"
@@ -71,8 +72,14 @@ export async function sendVoice(ctx: Plugin.Context, signal: AbortSignal, input:
   const requested = input.listener || input.fallbackListener
   const listener = audioChoice(models, requested) ? requested : native && target
   if (!listener) throw Error("Unavailable listening model.")
+  const recorded = await collect([ogg])
+  const attached = await collect(files.map(file => file.data))
+  const missing = [...new Set([...recorded.missing, ...attached.missing])]
+  if (missing.length) return { missing }
+  const audio = recorded.contents[0].toString("base64")
+  const uploads = files.map(({ name }, i) => ({ name, bytes: attached.contents[i] }))
   // Reuse the client's ID for both attachments and prompt across retries.
-  return receive({ sessionId, messageId }, workspace, files, async attachments => {
+  return receive({ sessionId, messageId }, workspace, uploads, async attachments => {
     const paths = attachments.map(file => file.path)
     const regions = paths.filter((_, i) => files[i]?.region === true)
     const queued = await ctx.session.prompt({
@@ -83,7 +90,7 @@ export async function sendVoice(ctx: Plugin.Context, signal: AbortSignal, input:
         ...(native ? { voxpaneFallbackListener: listener } : { voxpaneListener: listener }),
         ...(question && { voxpaneQuestion: question }),
       },
-      files: [{ name: "question.ogg", uri: `data:audio/ogg;base64,${ogg}` }],
+      files: [{ name: "question.ogg", uri: `data:audio/ogg;base64,${audio}` }],
     }, { signal })
     return { messageId: queued.id, attachments }
   })

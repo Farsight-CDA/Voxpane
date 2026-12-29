@@ -17,11 +17,17 @@ const manifest = S.Struct({ directory: text, encoding: S.Literal("zstd"), files:
 const legacyModel = S.Struct({ id: text, name: text, variants: S.Array(text) })
 const modelInfo = S.Struct({ ...legacyModel.fields, audio: S.Boolean })
 // Newest first, until the list holds four models including one with audio input.
-const catalog = S.Struct({ models: S.Array(modelInfo), recent: S.Array(text) })
+const catalog = S.Struct({
+  models: S.Array(modelInfo), recent: S.Array(text),
+  // Where to upload parts. Without it, clients send everything along in Base64.
+  uploads: S.optionalKey(text),
+})
 
-const upload = S.Struct({ name: text, data: S.String, region: S.optionalKey(S.Boolean) })
+// Base64, or the SHA-256 of each part uploaded before.
+const content = S.Union([S.String, S.Array(S.String.check(S.isPattern(/^[0-9a-f]{64}$/)))])
+const upload = S.Struct({ name: text, data: content, region: S.optionalKey(S.Boolean) })
 const voiceSend = S.Struct({
-  sessionId: text, id: text, ogg: text, listener: S.String, question: S.optionalKey(S.String),
+  sessionId: text, id: text, ogg: content.check(S.isMinLength(1)), listener: S.String, question: S.optionalKey(S.String),
   files: S.Array(upload).check(S.isMaxLength(16)),
   // Sent by clients up to 0.9.1.
   fallbackListener: S.optionalKey(text), questions: S.optionalKey(S.Boolean),
@@ -51,7 +57,7 @@ export type Snapshot = typeof snapshot.Type
 export type FileInfo = typeof file.Type
 export type ModelInfo = typeof modelInfo.Type
 export type Catalog = typeof catalog.Type
-export type Upload = typeof upload.Type
+export type Content = typeof content.Type
 export type VoiceSend = typeof voiceSend.Type
 export type UpdateRequest = typeof updateRequest.Type
 export type CreateSession = typeof createSession.Type
@@ -61,7 +67,11 @@ export const rpc = Rpc.define({
   methods: {
     voice_send: {
       input: strict(voiceSend),
-      output: strict(S.Struct({ messageId: text, attachments: S.Array(file) })),
+      output: strict(S.Union([
+        S.Struct({ messageId: text, attachments: S.Array(file) }),
+        // Nothing was sent. Upload these parts and try again.
+        S.Struct({ missing: S.Array(text) }),
+      ])),
     },
     voice_update: {
       input: strict(S.Struct({ sessions: S.Array(updateRequest).check(S.isBetweenLength(1, 64)) })),

@@ -1,5 +1,4 @@
 """Xvfb smoke test. Run through headless.sh on an isolated Linux test desktop."""
-import base64
 import gzip
 import hashlib
 import io
@@ -16,13 +15,14 @@ import time
 import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from PIL import Image
 
 events = queue.Queue()
 calls = []
 objects = {}
+parts = {}
 model_choices = queue.Queue()
 turns = []
 pending = []
@@ -121,7 +121,14 @@ class API(BaseHTTPRequestHandler):
         self.reply()
 
     def do_POST(self):
-        data = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or "{}")
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        url = urlparse(self.path)
+        if url.path == "/api/experimental/fs/write":
+            path, = parse_qs(url.query)["path"]
+            assert path == "/uploads/" + hashlib.sha256(body).hexdigest()
+            parts[path.rsplit("/", 1)[1]] = body
+            return self.reply(data={"path": path})
+        data = json.loads(body or "{}")
         op = self.path.split("/")[-1]
         calls.append(op)
         if op == "models":
@@ -130,7 +137,7 @@ class API(BaseHTTPRequestHandler):
                 {"id": "test/text", "name": "Text agent", "variants": [], "audio": False},
                 {"id": "test/other", "name": "Very long model display name", "variants": ["extended-reasoning"], "audio": True},
                 {"id": "voice/demo", "name": "Demo", "variants": [], "audio": True},
-            ], "recent": ["test/audio#high", "test/text", "voice/demo", "test/other"]})
+            ], "recent": ["test/audio#high", "test/text", "voice/demo", "test/other"], "uploads": "/uploads"})
         elif op == "model":
             assert self.path == f"/api/session/{session}/model"
             model_choices.put(data["model"])
@@ -147,13 +154,13 @@ class API(BaseHTTPRequestHandler):
             if len(turns) == 1 and not data.get("question"):
                 region, = data["files"]
                 assert region["name"] == "region-1.png" and region["region"] is True
-                with Image.open(io.BytesIO(base64.b64decode(region["data"], validate=True))) as image:
+                with Image.open(io.BytesIO(b"".join(parts[h] for h in region["data"]))) as image:
                     assert image.format == "PNG" and image.size == (100, 20)
                     assert image.convert("RGB").getcolors() == [(2000, (23, 184, 144))]
             else:
                 assert data["files"] == []
             assert "wav" not in data
-            ogg = base64.b64decode(data["ogg"], validate=True)
+            ogg = b"".join(parts[h] for h in data["ogg"])
             assert ogg.startswith(b"OggS") and ogg[28:38] == b"OpusHead\x01\x01"
             skip, rate = struct.unpack_from("<HI", ogg, 38)
             assert rate == 48000 and b"OpusTags" in ogg

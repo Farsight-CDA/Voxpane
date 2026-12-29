@@ -1,8 +1,9 @@
 use crate::{
     cache,
     conversation::{Loads, Missed},
-    outbox::{online, Host, Outbox, Recording},
+    outbox::{online, refused, Host, Outbox, Recording, Stalled},
     response,
+    transfer::{self, Content},
 };
 use anyhow::{ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -14,7 +15,7 @@ use std::{
     io::Write,
     sync::{
         atomic::{AtomicUsize, Ordering},
-        Arc,
+        Arc, Mutex,
     },
     time::{Duration, Instant},
 };
@@ -23,27 +24,43 @@ use zeroize::Zeroizing;
 
 pub mod startup;
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone)]
 pub struct Upload {
-    #[serde(default, rename = "localId", skip_serializing)]
     pub local_id: u64,
     name: String,
-    data: String,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     region: bool,
+    pub content: Arc<Content>,
 }
 
 pub fn uploads(value: Value) -> Result<Vec<Upload>> {
-    let files: Vec<Upload> = serde_json::from_value(value)?;
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Selected {
+        #[serde(default)]
+        local_id: u64,
+        name: String,
+        data: String,
+        #[serde(default)]
+        region: bool,
+    }
+    let files: Vec<Selected> = serde_json::from_value(value)?;
     ensure!(files.len() <= 16, "Select up to 16 files");
     let mut total = 0;
-    for file in &files {
-        ensure!(!file.name.is_empty(), "Missing file name");
-        ensure!(file.data.len().is_multiple_of(4), "Invalid file data");
-        total += file.data.trim_end_matches('=').len() * 3 / 4;
-        ensure!(total <= 64 * 1024 * 1024, "Attachments exceed 64 MiB");
-    }
-    Ok(files)
+    files
+        .into_iter()
+        .map(|file| {
+            ensure!(!file.name.is_empty(), "Missing file name");
+            let bytes = STANDARD.decode(file.data).context("Invalid file data")?;
+            total += bytes.len();
+            ensure!(total <= 64 * 1024 * 1024, "Attachments exceed 64 MiB");
+            Ok(Upload {
+                local_id: file.local_id,
+                name: file.name,
+                region: file.region,
+                content: Arc::new(bytes.into()),
+            })
+        })
+        .collect()
 }
 
 pub fn pairing_url(text: &str) -> Result<Url> {
@@ -103,6 +120,8 @@ struct Request<T> {
 }
 
 const STALL: Duration = Duration::from_secs(60);
+// Repeating a part is cheap. Replace a dead connection soon.
+const PART_STALL: Duration = Duration::from_secs(30);
 
 #[derive(Clone)]
 pub struct Client {
@@ -111,6 +130,8 @@ pub struct Client {
     pub cache: Option<cache::Cache>,
     // Bytes per second of the latest upload.
     speed: Arc<AtomicUsize>,
+    // The server folder for parts of an upload. Older plugins only take whole messages.
+    uploads: Arc<Mutex<Option<String>>>,
     pub loads: Loads,
 }
 
@@ -164,6 +185,8 @@ pub struct Catalog {
     pub models: Vec<Model>,
     // Latest first, each with its reasoning level.
     pub recent: Vec<String>,
+    #[serde(default)]
+    uploads: Option<String>,
 }
 
 impl Catalog {
@@ -215,6 +238,7 @@ fn listener_selection() {
             model("last", true),
         ],
         recent: vec![],
+        uploads: None,
     };
     assert!(catalog.check("voice", "missing").is_ok());
     assert_eq!(catalog.listener(""), "voice#low");
@@ -571,6 +595,7 @@ impl Client {
             server: format!("http://127.0.0.1:{port}"),
             cache: None,
             speed: Arc::new(AtomicUsize::new(100_000)),
+            uploads: Default::default(),
             loads: Default::default(),
         })
     }
@@ -598,6 +623,7 @@ impl Client {
             server,
             cache: None,
             speed: Arc::new(AtomicUsize::new(100_000)),
+            uploads: Default::default(),
             loads: Default::default(),
         })
     }
@@ -654,6 +680,7 @@ impl Client {
             catalog.models.iter().any(|m| m.audio),
             "No audio models available"
         );
+        *self.uploads.lock().unwrap() = catalog.uploads.take();
         catalog.models.sort_by(|a, b| {
             (!a.audio, a.id.split('/').next(), &a.name).cmp(&(
                 !b.audio,
@@ -715,7 +742,9 @@ impl Client {
     // Recordings have no length limit. Give up only when nothing moves anymore.
     async fn upload(
         &self,
+        request: RequestBuilder,
         body: Arc<[u8]>,
+        patience: Duration,
         progress: &(dyn Fn(f64) + Sync),
     ) -> Result<reqwest::Response> {
         const CHUNK: usize = 64 * 1024;
@@ -730,10 +759,7 @@ impl Client {
                 (start < end).then(|| (Ok::<_, std::io::Error>(body[start..end].to_vec()), end));
             std::future::ready(chunk)
         });
-        let request = self
-            .http
-            .post(format!("{}/api/rpc/voxpane/voice_send", self.server))
-            .header(header::CONTENT_TYPE, "application/json")
+        let request = request
             .header(header::CONTENT_LENGTH, total)
             .body(Body::wrap_stream(chunks))
             .send();
@@ -751,18 +777,54 @@ impl Client {
                         (seen, moved) = (now, Instant::now());
                     }
                     let arrived = pace.arrived(start.elapsed().as_secs_f64(), now, total);
-                    // The server still has to store it.
-                    progress(arrived / total as f64 * 0.98);
-                    let patience = if seen == total { 3 * STALL } else { STALL };
-                    ensure!(moved.elapsed() < patience, "The connection stalled");
+                    progress(arrived / total as f64);
+                    let patience = if seen == total { patience } else { patience.min(STALL) };
+                    if moved.elapsed() >= patience {
+                        return Err(Stalled.into());
+                    }
                 }
             }
         };
-        if response.status().is_success() {
+        if response.status().is_success() && total >= transfer::SMALLEST {
             let speed = total as f64 / start.elapsed().as_secs_f64();
             self.speed.store(speed as usize, Ordering::Relaxed);
         }
         Ok(response)
+    }
+
+    // Upload what the server does not have yet. Every confirmed part survives a lost connection.
+    async fn upload_parts(
+        &self,
+        folder: &str,
+        contents: &[&Content],
+        progress: &(dyn Fn(f64) + Sync),
+    ) -> Result<()> {
+        let total: usize = contents.iter().map(|c| c.bytes.len()).sum();
+        let mut done: usize = contents.iter().map(|c| c.uploaded()).sum();
+        let mut size = transfer::Size::default();
+        for content in contents {
+            while let Some(part) = content.next(size.get()) {
+                let request = self
+                    .http
+                    .post(format!("{}/api/experimental/fs/write", self.server))
+                    .query(&[("path", format!("{folder}/{}", part.hash))])
+                    .header(header::CONTENT_TYPE, "application/octet-stream");
+                let body = content.bytes[part.range.clone()].into();
+                let length = part.range.len();
+                let start = Instant::now();
+                let response = self
+                    .upload(request, body, PART_STALL, &|p| {
+                        progress((done as f64 + p * length as f64) / total as f64);
+                    })
+                    .await?
+                    .error_for_status()?;
+                ensure!(response.status().is_success(), "Unexpected upload response");
+                size.measured(length, start.elapsed());
+                content.arrived(&part);
+                done += length;
+            }
+        }
+        Ok(())
     }
 
     pub async fn send(
@@ -772,42 +834,132 @@ impl Client {
         question: Option<&str>,
         progress: &(dyn Fn(f64) + Sync),
     ) -> Result<()> {
-        let Recording {
-            id,
-            ogg,
-            listener,
-            files,
-            ..
-        } = recording;
-        // Serialize borrowed attachments directly into the request body.
         #[derive(Serialize)]
         #[serde(rename_all = "camelCase")]
         struct VoiceSend<'a> {
             session_id: &'a str,
             id: &'a str,
-            ogg: String,
+            ogg: Data,
             listener: &'a str,
             #[serde(skip_serializing_if = "Option::is_none")]
             question: Option<&'a str>,
-            files: &'a [Upload],
+            files: Vec<VoiceFile<'a>>,
         }
-        let input = VoiceSend {
-            session_id: session,
-            id,
-            ogg: STANDARD.encode(ogg),
-            listener,
-            question,
-            files,
+        #[derive(Serialize)]
+        struct VoiceFile<'a> {
+            name: &'a str,
+            data: Data,
+            #[serde(skip_serializing_if = "std::ops::Not::not")]
+            region: bool,
+        }
+        #[derive(Serialize)]
+        #[serde(untagged)]
+        enum Data {
+            Base64(String),
+            Parts(Vec<String>),
+        }
+        let files = &recording.files;
+        let contents: Vec<_> = recording.contents().collect();
+        // The server still has to store it.
+        let progress = |p: f64| progress(p * 0.98);
+        let mut folder = self.uploads.lock().unwrap().clone();
+        let mut rounds = 0;
+        let result = loop {
+            if let Some(path) = &folder {
+                match self.upload_parts(path, &contents, &progress).await {
+                    Err(e) if refused(&e) => {
+                        // The file API is experimental. Send everything along until reconnecting.
+                        *self.uploads.lock().unwrap() = None;
+                        folder = None;
+                    }
+                    result => result?,
+                }
+            }
+            let data = |content: &Content| match folder {
+                Some(_) => Data::Parts(content.hashes()),
+                None => Data::Base64(STANDARD.encode(&content.bytes)),
+            };
+            let input = VoiceSend {
+                session_id: session,
+                id: &recording.id,
+                ogg: data(&recording.ogg),
+                listener: &recording.listener,
+                question,
+                files: files
+                    .iter()
+                    .map(|file| VoiceFile {
+                        name: &file.name,
+                        data: data(&file.content),
+                        region: file.region,
+                    })
+                    .collect(),
+            };
+            let body: Arc<[u8]> = serde_json::to_vec(&Request { input })?.into();
+            let response = if folder.is_some() {
+                self.voice_send(body, STALL, &|_| {}).await?
+            } else {
+                self.voice_send(body, 3 * STALL, &progress).await?
+            };
+            let result = match tokio::time::timeout(STALL, response.json::<Value>()).await {
+                Ok(Ok(result)) => result,
+                // Without parts, the status alone confirms the delivery.
+                _ if folder.is_none() => return Ok(()),
+                Ok(Err(e)) => return Err(e.into()),
+                Err(_) => return Err(Stalled.into()),
+            };
+            let missing = &result["output"]["missing"];
+            if missing.is_null() {
+                break result;
+            }
+            // The server removes old parts, for example of a recording that waited for a day.
+            let missing: Vec<String> = serde_json::from_value(missing.clone())?;
+            for content in &contents {
+                content.missing(&missing);
+            }
+            rounds += 1;
+            if rounds == 2 {
+                folder = None;
+            }
+            ensure!(rounds < 3, "Unexpected upload response");
         };
-        // A newly loaded location can accept requests before its RPCs are registered.
-        // Replay the exact same message ID, even if the previous admission succeeded.
-        let body: Arc<[u8]> = serde_json::to_vec(&Request { input })?.into();
+        // The recording is never cached. Only read the upload metadata for attachments.
+        let Some(cache) = self.cache.clone().filter(|_| !files.is_empty()) else {
+            return Ok(());
+        };
+        let files = files.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            if let Some(entries) = result["output"]["attachments"].as_array() {
+                for (file, entry) in files.iter().zip(entries) {
+                    if let Some(hash) = entry["hash"].as_str() {
+                        let _ = cache.upload(hash, &file.content.bytes);
+                    }
+                }
+            }
+        })
+        .await;
+        Ok(())
+    }
+
+    // A newly loaded location can accept requests before its RPCs are registered.
+    // Replay the exact same message ID, even if the previous admission succeeded.
+    async fn voice_send(
+        &self,
+        body: Arc<[u8]>,
+        patience: Duration,
+        progress: &(dyn Fn(f64) + Sync),
+    ) -> Result<reqwest::Response> {
         let mut attempt = 0;
-        let response = loop {
-            let response = self.upload(body.clone(), progress).await?;
+        loop {
+            let request = self
+                .http
+                .post(format!("{}/api/rpc/voxpane/voice_send", self.server))
+                .header(header::CONTENT_TYPE, "application/json");
+            let response = self
+                .upload(request, body.clone(), patience, progress)
+                .await?;
             let Err(error) = response.error_for_status_ref() else {
                 ensure!(response.status().is_success(), "Unexpected upload response");
-                break response;
+                return Ok(response);
             };
             if attempt >= 3 || response.status() != reqwest::StatusCode::BAD_REQUEST {
                 return Err(error.into());
@@ -818,29 +970,7 @@ impl Client {
             }
             tokio::time::sleep(crate::conversation::reconnect_delay(attempt)).await;
             attempt += 1;
-        };
-        drop(body);
-        // The recording is never cached. Only read the upload metadata for attachments.
-        let Some(cache) = self.cache.clone().filter(|_| !files.is_empty()) else {
-            return Ok(());
-        };
-        let Ok(Ok(result)) = tokio::time::timeout(STALL, response.json::<Value>()).await else {
-            return Ok(());
-        };
-        let files = files.clone();
-        let _ = tokio::task::spawn_blocking(move || {
-            if let Some(entries) = result["output"]["attachments"].as_array() {
-                for (file, entry) in files.iter().zip(entries) {
-                    if let (Some(hash), Some(size)) =
-                        (entry["hash"].as_str(), entry["size"].as_u64())
-                    {
-                        let _ = cache.upload(hash, size, &file.data);
-                    }
-                }
-            }
-        })
-        .await;
-        Ok(())
+        }
     }
 
     pub async fn reply(&self, session: &str, question: &str, answer: &Value) -> Result<()> {
@@ -1110,8 +1240,11 @@ mod tests {
             {"name":"region-1.png","data":"YQ=="},
             {"name":"region-2.png","data":"Yg==","region":true}
         ]);
-        let parsed = uploads(files.clone()).unwrap();
-        assert_eq!(json!(parsed), files);
+        let parsed = uploads(files).unwrap();
+        let regions: Vec<_> = parsed.iter().map(|f| f.region).collect();
+        assert_eq!(regions, [false, true]);
+        assert_eq!(parsed[1].content.bytes, b"b");
+        assert!(uploads(json!([{"name":"a","data":"YQ="}])).is_err());
     }
 
     #[test]

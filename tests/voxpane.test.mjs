@@ -1,5 +1,5 @@
 import { afterAll, expect, mock, test } from "bun:test"
-import { link, mkdir, mkdtemp, readdir, rm, stat, symlink, truncate, writeFile } from "node:fs/promises"
+import { link, mkdir, mkdtemp, readdir, rm, stat, symlink, truncate, utimes, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -48,7 +48,9 @@ test("RPC schemas enforce upload, batch and model limits and reject unknown fiel
   const file = { name: "area.png", data: "", region: true }
   const upload = { sessionId: "ses_a", id: "msg_a", ogg: "T2dnUw==", listener: "", questions: true, files: Array(16).fill(file) }
   expect(await validate(voice_send.input, upload)).toEqual(upload)
-  for (const change of [{ id: undefined }, { ogg: undefined }, { wav: "YQ==" }, { questions: "yes" },
+  const parts = { ...upload, ogg: ["a".repeat(64)], files: [{ ...file, data: [] }] }
+  expect(await validate(voice_send.input, parts)).toEqual(parts)
+  for (const change of [{ id: undefined }, { ogg: undefined }, { ogg: "" }, { ogg: [] }, { ogg: ["../answer"] }, { wav: "YQ==" }, { questions: "yes" },
     { files: [...upload.files, file] }, { files: [{ ...file, path: "other" }] }]) {
     await expect(validate(voice_send.input, { ...upload, ...change })).rejects.toThrow()
   }
@@ -651,6 +653,52 @@ test("input originals precede delivery and survive edits", async () => {
   } finally { dispose() }
 })
 
+test("voice_send names missing parts before accepting a message and joins them afterwards", async () => {
+  const workspace = await scratch()
+  const sessionId = "ses_parts"
+  const prompt = mock(async ({ id }) => ({ id }))
+  const { handlers, dispose } = await location({}, {
+    get: async () => ({ ...voiceInfo(sessionId), location: workspace, model: audio }), prompt,
+    list: async () => ({ data: [], cursor: {} }),
+  })
+  const hash = text => new Bun.CryptoHasher("sha256").update(text).digest("hex")
+  try {
+    const { uploads } = await handlers.models({}, context)
+    expect((await stat(uploads)).mode & 0o777).toBe(0o700)
+    const put = (text, name = hash(text)) => writeFile(join(uploads, name), text)
+    const input = { sessionId, id: "msg_parts", listener: "", ogg: [hash("Ogg"), hash("S")],
+      files: [{ name: "a.txt", data: [hash("a"), hash("b"), hash("a")] }, { name: "empty", data: [] }, { name: "c", data: "Yw==" }] }
+    await put("S")
+    await put("b")
+    // A damaged part counts as missing.
+    await put("damaged", hash("a"))
+    expect(await handlers.voice_send(input, context)).toEqual({ missing: [hash("Ogg"), hash("a")] })
+    expect(prompt).not.toHaveBeenCalled()
+    expect(await readdir(workspace.directory)).toEqual([])
+
+    await put("Ogg")
+    await put("a")
+    const sent = await handlers.voice_send(input, context)
+    expect(prompt.mock.calls[0][0].files).toEqual([{ name: "question.ogg", uri: "data:audio/ogg;base64,T2dnUw==" }])
+    expect(sent.attachments.map(({ path, hash }) => [path, hash])).toEqual([
+      ["attachments/a.txt", hash("aba")], ["attachments/empty", hash("")], ["attachments/c", hash("c")],
+    ])
+    // The response can be lost. The parts are still there until they expire.
+    expect(await handlers.voice_send(input, context)).toEqual(sent)
+    const old = new Date(Date.now() - 25 * 60 * 60 * 1000)
+    await utimes(join(uploads, hash("Ogg")), old, old)
+    await handlers.models({}, context)
+    expect((await readdir(uploads)).sort()).toEqual([hash("S"), hash("a"), hash("b")].sort())
+
+    // Repeating one part cannot get around the limit.
+    await truncate(join(uploads, hash("S")), 0)
+    const large = Buffer.alloc(33 * 1024 * 1024)
+    await put(large)
+    await expect(handlers.voice_send({ ...input, ogg: "T2dnUw==", files: [{ name: "f", data: [hash(large), hash(large)] }] }, context))
+      .rejects.toThrow("Upload too large")
+  } finally { dispose() }
+})
+
 test("inputs and answers serialize by session only, including after a rejected write", async () => {
   const workspace = await scratch()
   const other = await scratch()
@@ -982,7 +1030,7 @@ test("models name their audio support and are validated at session creation", as
     const fast = { id: "test/fast", name: "Fast", variants: ["low"] }
     const native = { id: "test/new", name: "Fast", variants: [] }
     const text = { id: "test/default", name: "Fast", variants: ["low"] }
-    expect(await handlers.models({}, context)).toEqual({ recent: [], models: [
+    expect(await handlers.models({}, context)).toEqual({ recent: [], uploads: join(data, "voxpane/uploads"), models: [
       { ...fast, audio: true }, { ...text, audio: false }, { ...native, audio: true },
     ] })
     // Clients up to 0.9.1 expect separate lists.

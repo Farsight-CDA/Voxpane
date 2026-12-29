@@ -11,7 +11,8 @@
     "rpc.ts",
     "voice.ts",
     "response.ts",
-    "artifacts.ts"
+    "artifacts.ts",
+    "uploads.ts"
   ],
   "dependencies": {
     "@opencode/client": "2.6.4",
