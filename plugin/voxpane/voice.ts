@@ -6,7 +6,7 @@ import { lstat, readdir } from "node:fs/promises"
 import { homedir } from "node:os"
 import { basename, join } from "node:path"
 import { answerManifest, createSnapshot, receive, validPath } from "./artifacts.ts"
-import type { Catalog, CreateSession, ModelInfo, UpdateRequest, VoiceSend } from "./rpc.ts"
+import type { Catalog, CreateSession, ModelInfo, VoiceSend } from "./rpc.ts"
 import { viewTitle } from "./response.ts"
 import { collect } from "./uploads.ts"
 
@@ -292,7 +292,7 @@ export async function registerVoice(ctx: Plugin.Context) {
 
 // The plugin context exposes compacted context only. Read durable messages and
 // the job tree from the same local service, including after a plugin reload.
-async function serviceClient() {
+export async function serviceClient() {
   const { Service } = await import("@opencode/client/service")
   const { OpenCode } = await import("@opencode/client")
   const endpoint = await Service.discover()
@@ -420,26 +420,6 @@ function audioPart(file: NonNullable<ReturnType<typeof recording>>) {
   // Let the host construct its own Media.Asset: an instance from a plugin's SDK fails its instanceof check.
   const part: MediaPartInput = { type: "media", media: `data:${file.mime};base64,${file.data}`, filename: file.name }
   return part as MediaPart
-}
-
-export async function voiceUpdate(requests: readonly UpdateRequest[], signal: AbortSignal) {
-  const client = await serviceClient()
-  async function read({ id, after }: UpdateRequest) {
-    signal.throwIfAborted()
-    try {
-      return { id, ...withElapsed(await readUpdate(client, id, after, signal)) }
-    } catch (error) {
-      signal.throwIfAborted()
-      const { _tag, message } = error as { _tag?: string, message?: string }
-      return { id, error: message || "Session unavailable.", ...(_tag === "SessionNotFoundError" && { deleted: true }) }
-    }
-  }
-  // Bound concurrent history scans while preserving request order.
-  const sessions = []
-  for (let i = 0; i < requests.length; i += 4) {
-    sessions.push(...await Promise.all(requests.slice(i, i + 4).map(read)))
-  }
-  return { sessions }
 }
 
 export async function readUpdate(client: OpenCodeClient, sessionID: string, after: string | undefined, signal: AbortSignal) {

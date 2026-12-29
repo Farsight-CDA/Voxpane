@@ -468,7 +468,7 @@ mod tests {
         api.cache = Some(store.scope("one"));
         let server = std::thread::spawn(move || -> anyhow::Result<()> {
             let hash = hash(b"abc");
-            let history = json!({"output":{"sessions":[{
+            let history = json!({"output":{"sessions":[{"state":"known",
                 "id":"ses_a","title":"Test","model":"voice","lastAnswerId":"msg_b",
                 "after":"msg_b","owners":[],"busy":false,
                 "answers":[
@@ -538,7 +538,7 @@ mod tests {
         let object = dir
             .path()
             .join(format!("{}{}", prefix("one"), hash(b"abc")));
-        let pages = api.load("ses_a", vec![]).await?.unwrap().pages;
+        let pages = api.load("ses_a").await?.unwrap().pages;
         let snapshot = &pages[0].snapshot;
         assert!(json!(pages[0]).get("snapshot").is_none());
         assert!(api.file(&pages[1].snapshot, "image.png").await.is_err());

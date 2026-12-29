@@ -29,8 +29,7 @@ mod windows;
 
 use anyhow::{ensure, Context, Result};
 use client::{Catalog, Client, Page, Question, VoiceTarget};
-use conversation::Signal;
-use futures_util::StreamExt;
+use conversation::WAKE;
 use outbox::{Outbox, Recording};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -107,10 +106,8 @@ struct Card {
     busy: bool,
     started: Option<std::time::Instant>,
     outbox: Outbox,
-    stop: Option<tokio::sync::mpsc::Sender<()>>,
     stopping: bool,
     stop_notice: Option<&'static str>,
-    refresh: Option<tokio::sync::mpsc::Sender<()>>,
     voice: client::VoiceUpdate,
     // Closed, but still sending. OpenCode continues without us after that.
     hidden: bool,
@@ -193,8 +190,40 @@ fn notice(app: &AppHandle, message: &str) {
         tray::refresh(&app);
     });
 }
-async fn listen(app: &AppHandle, api: &Client, catalog: &mut Option<Catalog>) -> Result<()> {
-    let mut stream = api.subscribe().await?;
+// A conversation as it was when the server was asked for news.
+struct Followed {
+    label: String,
+    session: String,
+    after: String,
+    delivered: u64,
+}
+
+fn followed(app: &AppHandle) -> (Vec<Value>, Vec<Followed>) {
+    let s = state(app);
+    let open = s.cards.iter().filter(|(_, c)| !c.hidden);
+    open.filter_map(|(label, c)| {
+        let session = c.session.clone()?;
+        let mut request = json!({"id":session,"after":c.voice.after});
+        if !c.voice.state.is_empty() {
+            request["state"] = json!(c.voice.state);
+        }
+        let followed = Followed {
+            label: label.clone(),
+            session,
+            after: c.voice.after.clone(),
+            delivered: c.outbox.delivered(),
+        };
+        Some((request, followed))
+    })
+    .unzip()
+}
+
+// One request at a time follows all conversations. The server holds it until something is new.
+async fn listen(
+    app: &AppHandle,
+    api: &Client,
+    catalog: &mut Option<Catalog>,
+) -> Result<std::convert::Infallible> {
     let catalog = match catalog.take() {
         Some(catalog) => catalog,
         None => timeout(Duration::from_secs(5), api.models()).await??,
@@ -209,7 +238,7 @@ async fn listen(app: &AppHandle, api: &Client, catalog: &mut Option<Catalog>) ->
     windows::restore_sessions(app);
     let labels: Vec<_> = state(app)
         .cards
-        .iter()
+        .iter_mut()
         .map(|(label, c)| {
             c.refresh();
             label.clone()
@@ -218,47 +247,46 @@ async fn listen(app: &AppHandle, api: &Client, catalog: &mut Option<Catalog>) ->
     for label in labels {
         notify(app, &label);
     }
-    while let Some(event) = stream.next().await {
-        let event = match event? {
-            Signal::Event(event) => event,
-            Signal::Check => {
-                for c in state(app).cards.values().filter(|c| c.busy) {
-                    c.refresh();
-                }
-                continue;
-            }
+    let mut failed = false;
+    loop {
+        let hidden: Vec<_> = {
+            let s = state(app);
+            let hidden = s.cards.iter().filter(|(_, c)| c.hidden);
+            hidden.map(|(label, _)| label.clone()).collect()
         };
-        if let Some(id) = conversation::changed_session(&event) {
-            for c in state(app).cards.values() {
-                if c.session.as_deref().is_some_and(|s| c.voice.tracks(s, id)) {
-                    c.refresh();
-                }
+        for label in hidden {
+            settle(app, &label);
+        }
+        let (requests, cards) = followed(app);
+        let news = tokio::select! {
+            // After a failure, a direct answer shows whether the server is back.
+            news = api.voice_updates(&requests, !failed) => news,
+            () = WAKE.notified() => continue,
+        };
+        match news {
+            Ok(items) => {
+                failed = false;
+                let updates = items.into_iter().filter_map(|item| {
+                    let card = cards.iter().find(|c| item["id"] == *c.session)?;
+                    Some(apply(app, card, item))
+                });
+                futures_util::future::join_all(updates).await;
             }
-        } else if event["type"] == "session.renamed" {
-            let data = &event["data"];
-            if let (Some(id), Some(title)) = (data["sessionID"].as_str(), data["title"].as_str()) {
-                let labels: Vec<_> = state(app)
-                    .cards
-                    .iter_mut()
-                    .filter(|(_, c)| c.session.as_deref() == Some(id))
-                    .map(|(label, c)| {
-                        c.title = title.into();
-                        label.clone()
-                    })
-                    .collect();
-                for label in labels {
-                    notify(app, &label);
-                }
+            // A single lost request is no reason to disconnect.
+            Err(e) if failed || conversation::permanent(&e) => return Err(e),
+            Err(_) => {
+                failed = true;
+                tokio::time::sleep(Duration::from_millis(250)).await;
             }
         }
     }
-    anyhow::bail!("Stream closed")
 }
 
 // Connecting has already loaded the models. Load them again only after a reconnect.
 async fn network(app: AppHandle, connection: Client, mut catalog: Option<Catalog>) {
     let mut attempt = 0;
-    while let Err(e) = listen(&app, &connection, &mut catalog).await {
+    loop {
+        let Err(e) = listen(&app, &connection, &mut catalog).await;
         if conversation::permanent(&e) {
             connection::disconnected(&app, &e);
             break;
@@ -314,10 +342,37 @@ impl Card {
         })
     }
 
-    fn refresh(&self) {
-        if let Some(tx) = &self.refresh {
-            let _ = tx.try_send(());
+    // Read the conversation again, even if the server has no news.
+    fn refresh(&mut self) {
+        self.voice.state.clear();
+        WAKE.notify_one();
+    }
+
+    fn update(&mut self, changes: conversation::Changes) {
+        let conversation::Changes {
+            update,
+            pages,
+            failed_turn,
+            errors,
+            ..
+        } = changes;
+        let advanced = self.voice.after != update.after;
+        if !pages.is_empty() || failed_turn.is_some() {
+            self.pages.extend(pages);
+            self.view.index = self.pages.len().saturating_sub(1);
         }
+        if update.busy || advanced {
+            self.failed_turn = failed_turn;
+        }
+        if advanced || self.status == "Disconnected" {
+            self.status = errors.join("\n");
+        }
+        if let Some(title) = update.title() {
+            self.title = title.into();
+        }
+        self.takes.rescue(&self.outbox, update.question.as_ref());
+        let busy = update.busy;
+        self.follow(update, busy);
     }
 
     fn follow(&mut self, update: client::VoiceUpdate, busy: bool) {
@@ -461,157 +516,94 @@ impl outbox::Host for CardHost {
     }
 }
 
-async fn sync_voice(app: &AppHandle, label: &str) -> Result<()> {
-    let api = connected(app)?;
-    let (session, after, delivered) = {
-        let s = state(app);
-        let c = s.cards.get(label).context("Card closed")?;
-        let Some(session) = c.session.clone().filter(|_| !c.hidden) else {
-            return Ok(());
-        };
-        (session, c.voice.after.clone(), c.outbox.delivered())
-    };
-    let conversation::Changes {
-        update,
-        pages,
-        failed_turn,
-        mut errors,
-        resume,
-    } = api.changes(&session, &after).await?;
-    if connected(app).is_err() || state(app).cards.get(label).is_none_or(|c| c.hidden) {
-        return Ok(());
-    }
-    for id in resume {
-        if let Err(e) = windows::restore(app, &id, label).await {
-            errors.push(e.to_string());
+async fn apply(app: &AppHandle, card: &Followed, item: Value) {
+    let Followed {
+        label,
+        session,
+        after,
+        delivered,
+    } = card;
+    let known = item["state"].as_str().unwrap_or_default().to_owned();
+    let mut changes = conversation::Changes::read(item);
+    if let Ok(changes) = &mut changes {
+        for id in std::mem::take(&mut changes.resume) {
+            if let Err(e) = windows::restore(app, &id, label).await {
+                changes.errors.push(e.to_string());
+            }
         }
     }
-    // Publish the fully loaded pages, checkpoint and clock in one snapshot.
-    let mut s = state(app);
-    if s.client.is_none() {
-        return Ok(());
-    }
-    if let Some(c) = s.cards.get_mut(label) {
-        // This read may not include a recording delivered in the meantime.
-        let outdated = delivered != c.outbox.delivered();
-        let failed_turn = failed_turn.filter(|_| !outdated);
-        if !pages.is_empty() || failed_turn.is_some() {
-            c.pages.extend(pages);
-            c.view.index = c.pages.len().saturating_sub(1);
-        }
-        if outdated || update.busy || after != update.after {
-            c.failed_turn = failed_turn;
-        }
-        if after != update.after || c.status == "Disconnected" {
-            c.status = errors.join("\n")
-        }
-        // A newly discovered descendant may have finished while loading files,
-        // before its events could be routed to this card.
-        if update.discovered_owner(&session, &c.voice) {
-            c.refresh();
-        }
-        if outdated {
-            c.refresh();
-        }
-        c.takes.rescue(&c.outbox, update.question.as_ref());
-        let busy = update.busy || outdated;
-        c.follow(update, busy);
-    }
-    Ok(())
-}
-
-// A single consumer orders interrupts and refreshes for this popup.
-// One buffered wakeup covers any events arriving during a snapshot read.
-fn observe(app: &AppHandle, label: &str) {
-    let (stop, mut canceled) = tokio::sync::mpsc::channel(1);
-    let (wake, mut refresh) = tokio::sync::mpsc::channel(1);
     {
         let mut s = state(app);
-        let Some(c) = s.cards.get_mut(label) else {
+        let connected = s.client.is_some();
+        let Some(c) = s.cards.get_mut(label).filter(|c| !c.hidden && connected) else {
             return;
         };
-        if c.model.is_empty() {
+        if c.session.as_ref() != Some(session) || c.voice.after != *after {
             return;
         }
-        c.stop = Some(stop);
-        c.refresh = Some(wake);
-        if c.session.is_some() {
-            c.activity(c.voice.busy);
+        // This read may not include a recording delivered in the meantime. Ask again.
+        if c.outbox.delivered() != *delivered {
+            return c.refresh();
+        }
+        match changes {
+            Ok(changes) => c.update(changes),
+            Err(e) => {
+                c.voice.state = known;
+                c.activity(false);
+                c.status = e.to_string();
+            }
         }
     }
-    let app = app.clone();
-    let label = label.to_owned();
-    tauri::async_runtime::spawn(async move {
-        let mut retries = 0;
-        loop {
-            let result = tokio::select! {
-                biased;
-                stop = canceled.recv() => {
-                    if stop.is_none() { break }
-                    let session=state(&app).cards.get(&label).and_then(|c|{
-                        c.outbox.stop();
-                        c.session.clone()
-                    });
-                    let notice = match (connected(&app), session) {
-                        (Ok(api), Some(id)) => match timeout(Duration::from_secs(3), api.interrupt(&id)).await {
-                            Ok(Ok(true)) => None,
-                            Ok(Ok(false)) => Some("OpenCode found no active turn to stop."),
-                            Ok(Err(_)) => Some("Could not stop the request. Try again."),
-                            Err(_) => Some("Stop timed out. Try again."),
-                        },
-                        (Err(_), Some(_)) => Some("Could not stop the request while disconnected."),
-                        (_, None) => None,
-                    };
-                    if let Some(c) = state(&app).cards.get_mut(&label) {
-                        c.stopping = false;
-                        // Refresh even on timeout. A completed stop clears the notice.
-                        c.stop_notice = notice;
-                        if c.session.is_some() { c.refresh(); continue }
-                        c.activity(false);
-                    }
-                    Ok(())
-                }
-                wake = refresh.recv() => {
-                    if wake.is_none() { break }
-                    let result = sync_voice(&app,&label).await;
-                    if result.is_err() && retries < 3 && connected(&app).is_ok() {
-                        retries += 1;
-                        tokio::time::sleep(Duration::from_millis(250 * retries)).await;
-                        if let Some(c) = state(&app).cards.get(&label) { c.refresh() }
-                        continue
-                    }
-                    retries = 0;
-                    result
-                }
-            };
-            let close = {
-                let mut s = state(&app);
-                let Some(c) = s.cards.get_mut(&label) else {
-                    break;
-                };
-                if let Err(e) = result {
-                    c.activity(false);
-                    c.status = e.to_string();
-                }
-                c.outbox.is_empty()
-                    && !c.stopping
-                    && (c.hidden
-                        || (!c.busy
-                            && !c.composing()
-                            && c.pages.is_empty()
-                            && c.failed_turn.is_none()
-                            && c.status.is_empty()))
-            };
-            if close {
-                windows::forget_card(&app, &label);
-                if let Some(w) = windows::get(&app, &label) {
-                    let _ = w.destroy();
-                }
-                break;
-            }
-            notify(&app, &label);
-        }
+    settle(app, label);
+}
+
+// Show the current state. A window with nothing to show or send closes.
+fn settle(app: &AppHandle, label: &str) {
+    let close = state(app).cards.get(label).is_some_and(|c| {
+        c.outbox.is_empty()
+            && !c.stopping
+            && (c.hidden
+                || (!c.busy
+                    && !c.composing()
+                    && c.pages.is_empty()
+                    && c.failed_turn.is_none()
+                    && c.status.is_empty()))
     });
+    if !close {
+        return notify(app, label);
+    }
+    windows::forget_card(app, label);
+    if let Some(w) = windows::get(app, label) {
+        let _ = w.destroy();
+    }
+}
+
+async fn stop(app: AppHandle, label: String) {
+    let session = state(&app).cards.get(&label).and_then(|c| {
+        c.outbox.stop();
+        c.session.clone()
+    });
+    let notice = match (connected(&app), session) {
+        (Ok(api), Some(id)) => match timeout(Duration::from_secs(3), api.interrupt(&id)).await {
+            Ok(Ok(true)) => None,
+            Ok(Ok(false)) => Some("OpenCode found no active turn to stop."),
+            Ok(Err(_)) => Some("Could not stop the request. Try again."),
+            Err(_) => Some("Stop timed out. Try again."),
+        },
+        (Err(_), Some(_)) => Some("Could not stop the request while disconnected."),
+        (_, None) => None,
+    };
+    if let Some(c) = state(&app).cards.get_mut(&label) {
+        c.stopping = false;
+        // Refresh even on timeout. A completed stop clears the notice.
+        c.stop_notice = notice;
+        if c.session.is_some() {
+            c.refresh();
+        } else {
+            c.activity(false);
+        }
+    }
+    settle(&app, &label);
 }
 
 fn submit(

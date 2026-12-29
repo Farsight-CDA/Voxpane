@@ -8,19 +8,19 @@ import os
 import queue
 import shutil
 import signal
+import socket
 import struct
 import subprocess
 import threading
 import time
-import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from PIL import Image
 
-events = queue.Queue()
 calls = []
+followed = []
 objects = {}
 parts = {}
 model_choices = queue.Queue()
@@ -29,7 +29,7 @@ pending = []
 replies = []
 spoken = []
 background_done = threading.Event()
-background_reply = threading.Event()
+offline = threading.Event()
 first_read = threading.Event()
 readable = threading.Event()
 history_ready = threading.Event()
@@ -62,6 +62,32 @@ for path, content in files.items():
     manifest["files"].append({"path": path, "hash": digest, "size": len(content)})
 
 
+def conversation(request):
+    previous = request["id"] == "ses_previous"
+    if previous:
+        items = ["<view title='Yesterday'><div style='height:80px;background:#ae4099'>Yesterday</div></view>"]
+        busy = False
+    else:
+        items = turns[:1] + turns[2:]
+        busy = len(turns) == 2 or not background_done.is_set() or working.is_set()
+        # The first answer only becomes readable after a while.
+        if len(turns) == 1 and not readable.is_set():
+            items = []
+            if not first_read.is_set():
+                first_read.set()
+                threading.Timer(1, readable.set).start()
+        if background_done.is_set():
+            items.insert(1, "<view title='Demo'><a href='sub/detail.html'><div style='height:80px;background:#1278ab'>Background</div></a>"
+                            "<a download href='missing.json'><div style='height:40px;background:#aa8855'>Download</div></a></view>")
+    question = dict(id=pending[0]["id"], fields=[dict(key=f["key"], title="Demo", text=f"Continue {f['key']}?", multiple=False,
+        options=[dict(value=v, text="") for v in ("Yes", "No")]) for f in pending[0]["fields"]]) if pending and not previous else None
+    status = dict(id=request["id"], title="Yesterday" if previous else "Demo", model=model, busy=busy or bool(question),
+        lastAnswerId=f"msg_a{len(items)-1}" if items else "", question=question)
+    answers = [dict(id=f"msg_a{i}", text=text, model=model, seconds=1, manifest=manifest)
+               for i, text in enumerate(items) if i >= int(request["after"] or 0)]
+    return dict(status, state=hashlib.sha256(json.dumps(status).encode()).hexdigest()[:10], after=str(len(items)), answers=answers)
+
+
 class API(BaseHTTPRequestHandler):
     def reply(self, **data):
         body = json.dumps(data).encode()
@@ -76,34 +102,10 @@ class API(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
-        global events
         path = urlparse(self.path).path
         if path == "/api/info":
             calls.append("info")
             self.reply(pid=os.getpid(), version="2.6.4")
-        elif path == "/api/event":
-            assert "gzip" in self.headers.get("Accept-Encoding", "")
-            stream = events = queue.Queue()
-            # Like OpenCode, compress the whole stream but flush every event.
-            packer = zlib.compressobj(wbits=31)
-            self.send_response(200)
-            self.send_header("Content-Type", "text/event-stream")
-            self.send_header("Content-Encoding", "gzip")
-            self.end_headers()
-            stream.put({"type": "server.connected"})
-            while True:
-                try:
-                    item = stream.get(timeout=15)
-                    if item is None:
-                        return
-                    frame = ("data: " + json.dumps(item) + "\n\n").encode()
-                except queue.Empty:
-                    frame = b": heartbeat\n\n"
-                try:
-                    self.wfile.write(packer.compress(frame) + packer.flush(zlib.Z_SYNC_FLUSH))
-                    self.wfile.flush()
-                except ConnectionError:
-                    return
         elif path.startswith("/api/fs/read/"):
             assert self.headers.get("Accept-Encoding") == "identity"
             body = objects[path.rsplit("/", 1)[1]]
@@ -130,6 +132,8 @@ class API(BaseHTTPRequestHandler):
             return self.reply(data={"path": path})
         data = json.loads(body or "{}")
         op = self.path.split("/")[-1]
+        if offline.is_set():
+            return self.connection.shutdown(socket.SHUT_RDWR)
         calls.append(op)
         if op == "models":
             self.reply(output={"models": [
@@ -194,36 +198,27 @@ class API(BaseHTTPRequestHandler):
             replies.append(data["answer"])
             self.reply()
         elif op == "voice_update":
-            request, = data["input"]["sessions"]
+            requests, wait = data["input"]["sessions"], data["input"].get("wait")
+            if wait:
+                followed[:] = [r["id"] for r in requests]
             # Loading a conversation starts without a checkpoint.
-            if request["id"] == session and not request["after"] and first_read.is_set():
+            elif any(r["id"] == session and not r["after"] for r in requests):
                 calls.append("restore_session")
                 assert history_ready.wait(15)
-            if request["id"] == "ses_previous":
-                items = ["<view title='Yesterday'><div style='height:80px;background:#ae4099'>Yesterday</div></view>"]
-                busy = False
-            else:
-                items = turns[:1] + turns[2:]
-                busy = len(turns) == 2 or not background_done.is_set() or working.is_set()
-                # The turn ends after the first snapshot, but its answer only becomes
-                # readable a second later. No further event announces it.
-                if len(turns) == 1 and not readable.is_set():
-                    items = []
-                    if not first_read.is_set():
-                        first_read.set()
-                        events.put({"type": "session.execution.succeeded", "data": {"sessionID": session}})
-                        threading.Timer(1, readable.set).start()
-                if background_done.is_set():
-                    assert background_reply.wait(10)
-                    items.insert(1, "<view title='Demo'><a href='sub/detail.html'><div style='height:80px;background:#1278ab'>Background</div></a>"
-                                    "<a download href='missing.json'><div style='height:40px;background:#aa8855'>Download</div></a></view>")
-            answers = [dict(id=f"msg_a{i}", text=text, model=model, seconds=1, manifest=manifest)
-                       for i, text in enumerate(items) if i >= int(request.get("after") or 0)]
-            self.reply(output={"sessions": [dict(id=request["id"], title="Yesterday" if request["id"] == "ses_previous" else "Demo", model=model,
-                lastAnswerId=f"msg_a{len(items)-1}" if items else "",
-                after=str(len(items)), busy=busy or bool(pending), answers=answers, owners=[],
-                question=dict(id=pending[0]["id"], fields=[dict(key=f["key"], title="Demo", text=f"Continue {f['key']}?", multiple=False,
-                    options=[dict(value=v, text="") for v in ("Yes", "No")]) for f in pending[0]["fields"]]) if pending else None)]})
+            end = time.monotonic() + 50
+            while True:
+                items = [conversation(r) for r in requests]
+                if wait:
+                    items = [i for i, r in zip(items, requests) if i["state"] != r.get("state") or i["after"] != r["after"]]
+                if offline.is_set():
+                    return self.connection.shutdown(socket.SHUT_RDWR)
+                if items or not wait or time.monotonic() > end:
+                    break
+                time.sleep(.05)
+            try:
+                self.reply(output={"sessions": items})
+            except ConnectionError:
+                pass
         else:
             self.send_error(404)
 
@@ -408,7 +403,6 @@ try:
     # The dialog replaces the native answer view with a blurred still.
     def ask(id, *keys):
         pending.append({"id": id, "metadata": {"kind": "question"}, "fields": [{"key": k, "type": "string"} for k in keys]})
-        events.put({"type": "form.created", "data": {"form": {"sessionID": session}}})
     def press(color, name):
         # The first option or the button at the bottom, without a hover color.
         run("xdotool", "mousemove", "5", "790")
@@ -443,13 +437,12 @@ try:
     assert spoken == ["Continue q0?"], spoken
     assert replies[1] == {"q0": "The user answered by voice. See their next messages.", "q1": "Yes"}, replies
     color_region("question-sent", (23,184,144))
-    # Lose the idle event during an SSE outage. Reconnect must recover the
+    # Finish the turn during an outage. Reconnect must recover the
     # background answer from the checkpoint, without replaying the prompt.
-    previous_stream = events
-    previous_stream.put(None)
+    offline.set()
     background_done.set()
-    eventually(lambda: events is not previous_stream)
-    background_reply.set()
+    time.sleep(2)
+    offline.clear()
     color_region("reconnected", (18,120,171))
     navigate(window,False)
     color_region("previous-answer", (23,184,144))
@@ -498,13 +491,10 @@ try:
     history = activate(*color_region("history", (174,64,153)))
     # Conversations finishing in the background stay behind the one in use.
     def finish():
-        changed = {"type": "form.created", "data": {"form": {"sessionID": session}}}
         working.set()
-        events.put(changed)
         eventually(lambda: not pinned(window))
         working.clear()
         updates = calls.count("voice_update")
-        events.put(changed)
         eventually(lambda: calls.count("voice_update") > updates)
         time.sleep(1)
         assert stacked(window, history), "A finished conversation covers the focused one"
@@ -558,15 +548,10 @@ try:
     # Closing a busy conversation forgets it. OpenCode continues on its own.
     window = activate(*color_region("updated", (33,133,239)))
     working.set()
-    changed = {"type": "form.created", "data": {"form": {"sessionID": session}}}
-    events.put(changed)
     eventually(lambda: not pinned(window))
     keys("Escape")
     eventually(lambda: json.loads(lists[0].read_text()) == [])
-    updates = calls.count("voice_update")
-    events.put(changed)
-    time.sleep(1)
-    assert calls.count("voice_update") == updates, "A closed conversation is still being read"
+    eventually(lambda: followed == [])
     assert launch(1).wait(timeout=10) == 0 and version() == "3"
     print("PASS: Ogg Opus, focus, questions, reconnect, attachment, busy update, artifact, history, persistence, resend, downgrade prevention")
 finally:

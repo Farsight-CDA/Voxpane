@@ -45,8 +45,13 @@ try {
   await page.addInitScript(() => {
     window.calls = []
     window.busy = true
+    window.background = { ses_c: { title: "Third", model: "voice/b#low", busy: true } }
     window.responses = []
-    window.background = {}
+    window.wake = window.release = () => {}
+    window.addEventListener("voice-refresh", () => {
+      window.news = true
+      window.release()
+    })
     window.profiles = [{ id: "one", server: "https://example.org", name: "Devbox", mode: "device" }]
     window.recording = { progress: 0, waiting: 0, error: null }
     window.emit = (event, upload = null, session = window.resumed?.id || "ses_a", answered = null) => {
@@ -111,11 +116,7 @@ try {
         if (op === "recentModels") await window.recentDelay
         if (op === "recentModels" && window.recentError) throw Error("Unknown method")
         if (op === "recentModels") return window.recent ?? ["voice/b#max", "openai/demo3", "voice/a", "voice/c"]
-        if (op === "sessionStatuses") {
-          window.retried = input.ids
-          return input.ids.map(id => ({ id, title: id, model: "voice/a", owners: [], busy: false,
-            lastAnswerId: "msg_old", ...window.background[id] }))
-        }
+        if (op === "wake") window.wake()
         if (op === "sessionModel") {
           if (window.rejectSave) throw Error("Server unavailable")
           if (window.saving) throw Error("Overlapping writes")
@@ -160,15 +161,13 @@ try {
           if (input.id === "ses_deleted") return { deleted: true }
           if (input.id === "ses_offline" && !window.online) throw Error("Server unavailable")
           window.resumed = input
-          if (input.id === "ses_helper") return { title: "Voxpane voice question", owners: [], lastAnswerId: "msg_old",
-            summaries: [], model: "voice/a", upload: null, elsewhere: [], busy: false,
+          if (input.id === "ses_helper") return { title: "Voxpane voice question", lastAnswerId: "msg_old",
+            model: "voice/a", upload: null, elsewhere: [], busy: false,
             pages: window.unanswered ? [] : [{ title: "Open session", html: `<p>Other</p><a href="resume:">Open session</a>`, resume: ["ses_b"], blank: true }] }
-          return { title: input.id === "ses_a" ? "Back again" : "Other", owners: [], lastAnswerId: "msg_old",
-            summaries: input.ids.map(id => id === "ses_c" ? { id, title: "Third", model: "voice/b#low",
-              owners: ["ses_child"], busy: true, lastAnswerId: "msg_old" } : { id, error: "Unavailable" }),
+          return { title: input.id === "ses_a" ? "Back again" : "Other", lastAnswerId: "msg_old",
             model: window.lastChange?.id === input.id ? window.lastChange.model : "voice/a",
             upload: null, elsewhere: window.elsewhere ?? [],
-            pages: [{ html: "Session restored" }], busy: false, refresh: window.missed }
+            pages: [{ html: "Session restored" }], busy: false }
         }
         if (op === "new") {
           window.resumed = undefined
@@ -188,10 +187,37 @@ try {
           window.answered = input
           await window.answering
         }
-        if (op === "updates") return window.responses.shift() ?? {
-          session: window.resumed?.id || "ses_a", busy: window.busy, pages: [], resume: [], errors: [],
-          progressText: window.progressText, elapsed: window.workedFor,
-          title: "Voxpane voice question", owners: [], lastAnswerId: "msg_old", question: window.asked, upload: window.outbox,
+        if (op === "updates") {
+          // Hold the request until something is new, like the server. Only one may wait.
+          if (window.asking) throw Error("Overlapping requests")
+          window.asking = true
+          window.followed = input.others.map(o => o.id)
+          try {
+            for (;;) {
+              const others = input.others.map(({ id, state }) => {
+                const status = window.background[id] ?? { error: "Unavailable" }
+                const next = JSON.stringify(status)
+                return next !== state && { id, state: next, title: id, model: "voice/a", busy: false, lastAnswerId: "msg_old", ...status }
+              }).filter(Boolean)
+              if (input.fresh || window.news || others.length) {
+                window.news = false
+                const next = await window.responses.shift()
+                if (next && "retry" in next) {
+                  // The native app then asks for any answer, to see that the server is back.
+                  window.news = true
+                  return next
+                }
+                return { others, current: next ?? {
+                  busy: window.busy, pages: [], resume: [], errors: [], progressText: window.progressText, elapsed: window.workedFor,
+                  title: "Voxpane voice question", lastAnswerId: "msg_old", question: window.asked, upload: window.outbox,
+                } }
+              }
+              if (await new Promise(resolve => {
+                window.release = () => resolve(false)
+                window.wake = () => resolve(true)
+              })) return null
+            }
+          } finally { window.asking = false }
         }
       },
     }
@@ -424,8 +450,8 @@ try {
   await page.emulateMedia({ reducedMotion: "no-preference" })
   const failTurn = (id, resume = []) => page.evaluate(({ id, resume }) => {
     window.busy = false
-    window.responses.push({ session: "ses_a", model: "voice/a", busy: false, title: "Voxpane voice question",
-      pages: [], resume, errors: [], failedTurn: id, owners: [], lastAnswerId: "msg_old" })
+    window.responses.push({ model: "voice/a", busy: false, title: "Voxpane voice question",
+      pages: [], resume, errors: [], failedTurn: id, lastAnswerId: "msg_old" })
     window.dispatchEvent(new Event("voice-refresh"))
   }, { id, resume })
   const failed = page.locator("#turnError")
@@ -446,8 +472,8 @@ try {
   await primary(picker).tap()
   await page.evaluate(() => {
     window.responses.push(new Promise(resolve => {
-      window.finishRead = () => resolve({ session: "ses_a", model: "voice/a", busy: true,
-        title: "Voxpane voice question", pages: [], resume: [], errors: [], owners: [], lastAnswerId: "" })
+      window.finishRead = () => resolve({ model: "voice/a", busy: true,
+        title: "Voxpane voice question", pages: [], resume: [], errors: [], lastAnswerId: "" })
     }))
     window.dispatchEvent(new Event("voice-refresh"))
   })
@@ -474,8 +500,9 @@ try {
   assert.equal(await page.locator("#switcher").getAttribute("aria-busy"), "false")
   await page.evaluate(() => {
     window.responses.push(
+      { error: "Offline", retry: true, delay: 10 },
       { error: "Offline", retry: true, delay: 200 },
-      { session: "ses_a", busy: false, title: "Voice dashboard", lastAnswerId: "msg_old", owners: [], pages: [{
+      { busy: false, title: "Voice dashboard", lastAnswerId: "msg_old", pages: [{
         title: "First view", html: '<b>First answer</b><img src="inline.svg"><a href="sub/details.html#Gr%C3%B6%C3%9Fe">Details</a>',
       }, {
         title: "Second view",
@@ -895,7 +922,7 @@ try {
   })
   await page.waitForFunction(n => calls.filter(c => c === "updates").length > n, reads)
   // The app checks a working conversation again, even without another event.
-  await page.evaluate(() => window.dispatchEvent(new CustomEvent("voice-refresh", { detail: "ses_a" })))
+  await page.evaluate(() => window.dispatchEvent(new Event("voice-refresh")))
   await page.waitForFunction(n => calls.filter(c => c === "updates").length > n + 1, reads)
   assert.equal(await question.isVisible(), false)
   await page.evaluate(() => { window.asked = undefined })
@@ -1011,7 +1038,7 @@ try {
   // A status read started before recording completes while the microphone is live.
   await later(() => {
     window.responses.push(new Promise(resolve => {
-      window.finishRead = () => resolve({ session: "ses_a", busy: false, owners: [], lastAnswerId: "msg_old",
+      window.finishRead = () => resolve({ busy: false, lastAnswerId: "msg_old",
         pages: [], resume: [], errors: [], upload: null })
     }))
     window.dispatchEvent(new Event("voice-refresh"))
@@ -1198,7 +1225,7 @@ try {
   assert.equal(await splash.evaluate(e => getComputedStyle(e).opacity), "0")
   await page.evaluate(() => {
     window.resumeDelay = new Promise(resolve => { window.finishResume = resolve })
-    window.responses.push({ session: "ses_a", busy: false, owners: [], lastAnswerId: "msg_old", pages: [], resume: ["ses_b", "ses_c", "ses_d", "ses_e"], errors: [] })
+    window.responses.push({ busy: false, lastAnswerId: "msg_old", pages: [], resume: ["ses_b", "ses_c", "ses_d", "ses_e"], errors: [] })
     window.dispatchEvent(new Event("voice-refresh"))
   })
   await page.locator("#conversation[inert]").waitFor()
@@ -1217,10 +1244,11 @@ try {
   await page.getByText("Other", { exact: true }).waitFor()
   await page.waitForFunction(() => getComputedStyle(document.querySelector("#opening")).opacity === "0")
   assert.equal(await page.locator("#conversation").evaluate(e => e.inert), false)
-  assert.deepEqual(await page.evaluate(() => window.resumed), {id: "ses_b", ids: ["ses_c", "ses_d", "ses_e"]})
+  assert.deepEqual(await page.evaluate(() => window.resumed), {id: "ses_b"})
+  // One request follows the others too. Only conversations with news come back.
+  const others = ids => page.waitForFunction(ids => window.asking && window.followed.toSorted().join() === ids.join(), ids)
+  await others(["ses_a", "ses_c", "ses_d", "ses_e"])
   await page.tap("#switcher")
-  await page.waitForFunction(() => window.retried)
-  assert.deepEqual(await page.evaluate(() => window.retried), ["ses_d", "ses_e"])
   for (const id of ["ses_d", "ses_e"]) await page.getByRole("button", { name: `Close conversation: ${id}` }).tap()
   const third = page.locator(".session-row").filter({hasText: "Third"})
   await third.getByText("Low").waitFor()
@@ -1229,16 +1257,14 @@ try {
   assert.doesNotMatch(await page.locator("#sessions").innerText(), /Conversation \d|Voxpane voice question/)
   await page.evaluate(() => {
     window.background.ses_c = { title: "Renamed", model: "voice/b#max" }
-    for (const detail of ["ses_child", "ses_child", "ses_unrelated"])
-      window.dispatchEvent(new CustomEvent("voice-refresh", { detail }))
+    window.dispatchEvent(new Event("voice-refresh"))
   })
   const renamed = page.locator(".session-row").filter({hasText: "Renamed"})
   await renamed.getByText("Max").waitFor()
-  assert.deepEqual(await page.evaluate(() => window.retried), ["ses_c"])
   assert.equal(await page.locator("#switcher.unread").count(), 0)
   await page.evaluate(() => {
     window.background.ses_c.lastAnswerId = "msg_new"
-    window.dispatchEvent(new CustomEvent("voice-refresh", { detail: "ses_c" }))
+    window.dispatchEvent(new Event("voice-refresh"))
   })
   await renamed.locator(".unread[aria-busy=false]").waitFor()
   await page.locator("#switcher.unread").waitFor()
@@ -1301,12 +1327,11 @@ try {
   assert.equal(await subtitle.textContent(), "B · max")
   assert.ok(await radio(defaults,"high").isChecked())
   assert.equal(await page.evaluate(() => calls.filter(c => c === "saveModel").length), 1)
-  assert.equal(await page.evaluate(() => calls.filter(c => c === "sessionStatuses").length), 3)
   await page.getByRole("button", { name: "Close conversation: Renamed" }).tap()
   assert.equal(await page.locator("#switcher.unread").count(), 0)
   await page.evaluate(() => {
     window.background.ses_a = { title: "Back again", lastAnswerId: "msg_background", model: "voice/a#high" }
-    window.dispatchEvent(new CustomEvent("voice-refresh", { detail: "ses_a" }))
+    window.dispatchEvent(new Event("voice-refresh"))
   })
   await other.locator(".unread").waitFor()
   await page.getByRole("button", { name: "Close conversation: Other" }).tap()
@@ -1352,21 +1377,24 @@ try {
   await page.tap("#switcher")
   assert.equal(await page.locator("#sessions .open-session").count(), 3)
   assert.equal(await page.evaluate(() => calls.includes("send")), false)
-  // Opening a conversation reads it once. Only an event missed in the meantime needs another read.
-  const readsAfterOpening = async (title, id, changed) => {
-    await page.evaluate(changed => {
-      window.calls = []
-      window.missed = changed
-    }, changed)
-    if (!await page.locator("#menu").isVisible()) await page.tap("#switcher")
-    await page.locator(".session-row").filter({ hasText: title }).locator(".open-session").tap()
-    await page.waitForFunction(id => window.resumed?.id === id, id)
-    await idle()
-    await page.waitForTimeout(400)
-    return page.evaluate(() => calls.filter(c => c === "updates").length)
-  }
-  assert.equal(await readsAfterOpening(/Third|ses_c/, "ses_c", false), 0)
-  assert.equal(await readsAfterOpening(/Back again|ses_a/, "ses_a", true), 1)
+  // In the background nothing asks for news. Returning continues with one request.
+  const hide = hidden => page.evaluate(hidden => {
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden })
+    document.dispatchEvent(new Event("visibilitychange"))
+  }, hidden)
+  await others(["ses_c", "ses_unavailable"])
+  await hide(true)
+  await page.waitForFunction(() => !window.asking)
+  const hiddenReads = await count("updates")
+  await page.evaluate(() => window.dispatchEvent(new Event("voice-refresh")))
+  await page.waitForTimeout(200)
+  assert.equal(await count("updates"), hiddenReads)
+  await hide(false)
+  await others(["ses_c", "ses_unavailable"])
+  // Closing one stops following it with the next request.
+  await page.getByRole("button", { name: "Close conversation: ses_unavailable" }).tap()
+  await page.evaluate(() => window.dispatchEvent(new Event("voice-refresh")))
+  await others(["ses_c"])
   // A conversation that only opened another one closes, whether its command arrives live or was missed.
   await page.addInitScript(() => { window.busy = false })
   const helper = async () => {
@@ -1375,7 +1403,7 @@ try {
     await opened("ses_helper")
   }
   const command = (resume, extra = {}) => page.evaluate(update => {
-    window.responses.push({ session: "ses_helper", busy: false, owners: [], lastAnswerId: "msg_new", pages: [], errors: [], ...update })
+    window.responses.push({ busy: false, lastAnswerId: "msg_new", pages: [], errors: [], ...update })
     window.dispatchEvent(new Event("voice-refresh"))
   }, { resume, ...extra })
   const opened = id => page.waitForFunction(id => window.resumed?.id === id, id)

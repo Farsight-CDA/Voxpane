@@ -1,7 +1,8 @@
 import { Plugin } from "@opencode/plugin"
 import { rpc } from "./rpc.ts"
 import { uploadDirectory } from "./uploads.ts"
-import { createSession, modelCatalog, registerVoice, sendVoice, voiceUpdate } from "./voice.ts"
+import { createSession, modelCatalog, registerVoice, sendVoice } from "./voice.ts"
+import { voiceUpdate } from "./updates.ts"
 
 export default Plugin.define({
   id: rpc.id,
@@ -9,7 +10,7 @@ export default Plugin.define({
     await registerVoice(ctx)
     await ctx.rpc.register(rpc, {
       voice_send: (input, { signal }) => sendVoice(ctx, signal, input),
-      voice_update: ({ sessions }, { signal }) => voiceUpdate(sessions, signal),
+      voice_update: (input, { signal }) => voiceUpdate(input, signal),
       models: async (_, { signal }) => {
         const [catalog, uploads] = await Promise.all([modelCatalog(ctx, signal), uploadDirectory()])
         return { ...catalog, uploads }

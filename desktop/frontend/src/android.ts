@@ -16,8 +16,8 @@ const el = (id: string) => document.getElementById(id)!
 const button = (id: string) => el(id) as HTMLButtonElement
 declare const VOXPANE_VERSION: string
 el("version").textContent = VOXPANE_VERSION
-type Snapshot = { title: string; model: string; busy: boolean; owners: string[]; lastAnswerId: string; question?: Question | null; progressText?: string | null; elapsed?: number | null }
-type Session = { title: string; busy: boolean; owners: string[]; lastAnswerId?: string; unread: boolean; question?: string }
+type Snapshot = { title: string; model: string; busy: boolean; state?: string; lastAnswerId: string; question?: Question | null; progressText?: string | null; elapsed?: number | null }
+type Session = { title: string; busy: boolean; state?: string; lastAnswerId?: string; unread: boolean; question?: string }
 let sessions = new Map<string, Session>()
 let recent: string[] = []
 const menu = el("menu") as HTMLDialogElement
@@ -226,7 +226,8 @@ el("quality").onchange = async e => {
   }
 }
 
-type Update = Snapshot & { since?: number; pages: Page[]; session: string; resume: string[]; failedTurn: string | null; errors: string[]; refresh: boolean; upload?: Upload | null }
+type Update = Snapshot & { since?: number; pages: Page[]; resume: string[]; failedTurn: string | null; errors: string[]; upload?: Upload | null }
+type News = { current: Update | { error: string } | null; others: Summary[] }
 type Failure = { error: string; retry: boolean; delay: number }
 
 // The server knows when the request began, even if this app has just been opened.
@@ -305,7 +306,8 @@ function workingControls() {
   el("sessions").querySelector('[aria-current="true"]')?.setAttribute("aria-busy", String(active))
 }
 let reading = false
-let dirty = false
+// Read the current conversation again, even if the server has no news.
+let stale = false
 let epoch = 0
 let timer: number
 let deferred: Update | undefined
@@ -356,7 +358,7 @@ function lock(value: boolean) {
   for (const id of ["attach", "settings", "new", "connect", "forget", "addProfile", "backDefaults", "doneModels", "backModels"]) button(id).disabled = value
   talk.disabled = answerMic.disabled = value && pointer === undefined && hold !== "locked"
   stopButton.disabled = value
-  if (!busy && (dirty || deferred)) schedule()
+  if (!busy) void updates()
 }
 
 const storageNames: Record<string, string> = { session: "Session only", device: "Device unlock", passkey: "Passkey", yubikey: "YubiKey" }
@@ -460,7 +462,6 @@ function saveSessions() {
 
 function removeSession(id: string) {
   if (!sessions.delete(id)) return
-  queued.delete(id)
   elsewhere.delete(id)
   choices.delete(id)
   recent = recent.filter(s => s !== id)
@@ -474,7 +475,6 @@ function changeProfile(id: string, open: string[] = []) {
   profile = id
   current = ""
   clearPages()
-  queued.clear()
   elsewhere.clear()
   const previous = conversations.get(id)
   sessions = previous?.sessions ?? new Map()
@@ -483,7 +483,7 @@ function changeProfile(id: string, open: string[] = []) {
   if (!previous) {
     recent = open
     for (const id of [...open].reverse()) {
-      sessions.set(id, { title: "", busy: false, owners: [], unread: false })
+      sessions.set(id, { title: "", busy: false, unread: false })
     }
   }
   ready = false
@@ -502,7 +502,6 @@ async function openConversation({ reopen, warning }: NonNullable<typeof pendingO
   let next = reopen
   while (next && await resume(next) === "deleted") next = recent[0]
   if (!current) void loadRecentModels()
-  for (const other of sessions.keys()) if (other !== current) queueStatus(other)
   if (warning) status(warning)
 }
 
@@ -692,13 +691,7 @@ async function enableMic() {
   }
 }
 
-type Summary = ({ id: string } & Snapshot) | { id: string; error: string; deleted?: boolean }
-const queued = new Set<string>()
-let refreshing = false
-let refreshTimer: number | undefined
-function missingSessions(except = "") {
-  return [...sessions.keys()].filter(id => id !== except && !choices.has(id))
-}
+type Summary = ({ id: string } & Snapshot) | { id: string; state: string; error: string; deleted?: boolean }
 
 function updateBadge() {
   const unread = [...sessions.values()].some(s => s.unread)
@@ -722,7 +715,7 @@ function applySnapshot(id: string, info: Snapshot) {
   session.question = asking
   session.lastAnswerId = info.lastAnswerId
   session.busy = info.busy
-  session.owners = info.owners
+  session.state = info.state
   if (info.model && info.model !== model && !pendingChanges) {
     if (id === current) selectModel(info.model)
     else choices.set(id, info.model)
@@ -738,46 +731,13 @@ function cacheSummaries(items: Summary[]) {
       if (info.deleted) {
         removeSession(info.id)
         changed = true
-      }
+      } else sessions.get(info.id)!.state = info.state
       continue
     }
     if (applySnapshot(info.id, info)) changed = true
   }
   updateBadge()
   if (changed && menu.open && !editing) renderSessions()
-}
-
-// Coalesce bursts from the event stream.
-function queueStatus(id: string) {
-  queued.add(id)
-  if (refreshing || refreshTimer !== undefined || document.hidden) return
-  refreshTimer = setTimeout(refreshStatuses, 80)
-}
-
-async function refreshStatuses() {
-  refreshTimer = undefined
-  if (refreshing || document.hidden) return
-  refreshing = true
-  try {
-    while (queued.size && !document.hidden) {
-      const batch = [...queued].slice(0, 64)
-      batch.forEach(id => queued.delete(id))
-      const ids = batch.filter(id => sessions.has(id) && id !== current)
-      if (!ids.length) continue
-      const version = epoch
-      const before = ids.map(id => choices.get(id))
-      const items = await invoke<Summary[]>("sessionStatuses", { ids })
-      if (epoch !== version) {
-        for (const id of ids) if (sessions.has(id) && id !== current) queued.add(id)
-        continue
-      }
-      cacheSummaries(items.filter((item, i) => choices.get(item.id) === before[i]))
-    }
-  } catch {
-    // Keep the last known state; reconnect and menu open reconcile the list.
-  } finally {
-    refreshing = false
-  }
 }
 
 function sessionOptions(item: HTMLElement, id: string, title: string) {
@@ -907,7 +867,6 @@ function openMenu() {
 }
 button("switcher").onclick = () => {
   openMenu()
-  for (const id of missingSessions()) queueStatus(id)
   renderSessions()
 }
 menu.onclick = e => {
@@ -959,8 +918,9 @@ function clearPages() {
   blocked = undefined
   asked.render(null)
   upload.clear()
-  dirty = pendingSend = false
+  stale = pendingSend = false
   deferred = undefined
+  if (reading) interrupt()
   workingState(false)
   generation++
   pages.length = 0
@@ -1000,7 +960,6 @@ window.addEventListener("voice-upload", e => {
     if (session && !sessions.has(session)) return
     if (item) elsewhere.set(id, item)
     else elsewhere.delete(id)
-    if (event === "delivered" && session) queueStatus(session)
     updateBadge()
     followUpload(id, item)
     return
@@ -1135,7 +1094,8 @@ function remember(id: string, info?: Snapshot) {
   let changed = !sessions.has(id)
   const persist = changed || (id === current && recent[0] !== id)
   if (changed) {
-    sessions.set(id, { title: "", busy: false, owners: [], unread: false, lastAnswerId: id === current ? "" : undefined })
+    sessions.set(id, { title: "", busy: false, unread: false, lastAnswerId: id === current ? "" : undefined })
+    if (id !== current) interrupt()
   }
   if (info && applySnapshot(id, info)) changed = true
   if (id === current) {
@@ -1153,8 +1113,7 @@ async function resume(id: string) {
   status("Opening conversation…")
   retry.hidden = true
   try {
-    const ids = missingSessions(id).slice(0, 63)
-    const history = await invoke<Snapshot & Outbox & {pages: Page[]; summaries: Summary[]; refresh: boolean; deleted?: boolean}>("resume", { id, ids })
+    const history = await invoke<Snapshot & Outbox & { pages: Page[]; deleted?: boolean }>("resume", { id })
     if (history.deleted) {
       removeSession(id)
       status("Conversation deleted")
@@ -1164,14 +1123,13 @@ async function resume(id: string) {
     clearPages()
     selectModel(history.model || defaultModel)
     remember(id, history)
-    cacheSummaries(history.summaries)
+    updateBadge()
     pages.push(...history.pages)
     showUploads(history)
     if (pages.length) await show(pages.length - 1)
     status(ready ? "" : "Tap to enable the microphone")
     workingState(history.busy, history.progressText, false, since(history))
     asked.render(history.question, pages.length > 0)
-    if (history.refresh) schedule()
     return true
   } catch (e) {
     status(`Could not open conversation: ${e}`)
@@ -1217,90 +1175,116 @@ async function switchTo(id: string) {
   } finally { lock(false) }
 }
 
-// Coalesce events while a snapshot is in flight. Never hold the microphone lock
-// while the model is working, and never retry a prompt after a network error.
+// Never retry a prompt after a network error.
 function schedule(delay = 0) {
   if (!current) return
   clearTimeout(timer)
   timer = setTimeout(() => {
-    dirty = true
-    void updates()
+    stale = true
+    interrupt()
   }, delay)
 }
-function refreshChanged(changed?: string) {
-  if (document.hidden) return
-  for (const [id, session] of sessions) {
-    if (changed && id !== changed && !session.owners.includes(changed)) continue
-    if (id === current) schedule()
-    else queueStatus(id)
-  }
-}
-window.addEventListener("voice-refresh", e => refreshChanged((e as CustomEvent<string>).detail))
-document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshChanged() })
 
+let endPause = () => {}
+function pause(delay: number) {
+  return new Promise<void>(resolve => {
+    endPause = resolve
+    setTimeout(resolve, delay)
+  })
+}
+// Ask again now, with the conversations and states known by then.
+function interrupt() {
+  if (!reading) return void updates()
+  endPause()
+  void invoke("wake").catch(() => {})
+}
+// In the background, nothing waits for news. Returning asks for everything missed.
+document.addEventListener("visibilitychange", () => { if (reading || !document.hidden) interrupt() })
+
+// One request at a time follows all conversations. The server holds it until something is new.
+// Never hold the microphone lock meanwhile.
 async function updates() {
-  if (!current || reading || busy || document.hidden) return
-  const version = epoch
-  const model = choices.get(current)
+  if (reading) return
   reading = true
-  dirty = false
+  let failures = 0
   try {
-    const update = deferred ?? await invoke<Update | Failure | null>("updates")
-    if (epoch !== version || !update) return
-    if (!deferred && !("error" in update)) update.since = since(update)
-    if ("error" in update) {
-      if (!busy) offerRefresh(update.retry ? "Reconnecting…" : update.error)
-      if (update.retry) schedule(update.delay)
-      return
-    }
-    if (busy) {
-      deferred = update
-      return
-    }
-    // Keep deferred pages, but the recording may have changed the outbox since this read.
-    const delayed = !!deferred
-    deferred = undefined
-    if (update.busy || update.pages.length || update.failedTurn) blocked = undefined
-    offerBlocked()
-    // A read can finish during a model change or after it was acknowledged.
-    // Keep its pages without reverting the selection.
-    const staleModel = delayed || choices.get(current) !== model
-    remember(current, staleModel ? { ...update, model: "" } : update)
-    if (update.pages.length) {
-      // The new answer takes the place of its progress.
-      watching = false
-      pages.push(...update.pages)
-      void show(pages.length - 1)
-    }
-    if (update.resume.length) {
-      if (!update.failedTurn) {
-        await reopen(update.resume)
-        return
+    while (!busy && !document.hidden && sessions.size) {
+      const version = epoch
+      const before = new Map(choices)
+      if (deferred) {
+        const update = deferred
+        deferred = undefined
+        await apply(update, true)
+        continue
       }
-      // An older command in the same batch must not switch away from the failure.
-      for (const id of update.resume) remember(id)
+      const others = [...sessions].filter(([id]) => id !== current).map(([id, { state }]) => ({ id, state }))
+      const fresh = stale
+      stale = false
+      const news = await invoke<News | Failure | null>("updates", { fresh, others })
+      if (!news) {
+        // Interrupted, maybe by something else.
+        stale ||= fresh && epoch === version
+        continue
+      }
+      if ("error" in news) {
+        // A single lost request is not worth a message.
+        if (epoch === version && !busy && current && (failures++ || !news.retry)) offerRefresh(news.retry ? "Reconnecting…" : news.error)
+        if (!news.retry) return
+        await pause(news.delay)
+        continue
+      }
+      failures = 0
+      const unchanged = (id: string) => choices.get(id) === before.get(id)
+      cacheSummaries(news.others.filter(item => unchanged(item.id)))
+      const update = news.current
+      if (epoch !== version || !current || !update) continue
+      if (!("error" in update)) update.since = since(update)
+      if ("error" in update) {
+        if (!busy) offerRefresh(update.error)
+      } else if (busy) deferred = update
+      // A read can finish during a model change or after it was acknowledged.
+      else await apply(update, false, !unchanged(current))
     }
-    if (update.busy || update.pages.length || update.failedTurn || update.errors.length || Date.now() - sentAt > 5000) pendingSend = false
-    if (!delayed) upload.render(update.upload)
-    if (update.failedTurn) {
-      watching = true
-      if (index < pages.length - 1) void show(pages.length - 1)
-    }
-    // Updates contain only new answers. Polling an idle session keeps its failure page.
-    const active = update.busy || pendingSend
-    const idle = !active && !update.pages.length && !update.errors.length
-    workingState(active, update.progressText, !!update.failedTurn || (failed && idle), update.since)
-    asked.render(update.question, pages.length > 0)
-    status(update.errors.join(" · ") || blocked?.reason || (working || ready ? "" : "Tap to enable the microphone"))
-    if (staleModel || update.refresh) schedule()
-    // The app checks working conversations. It does not know yet that this one will start.
-    else if (pendingSend) schedule(5000)
   } catch (e) {
-    if (epoch === version && !busy) offerRefresh(e)
-  } finally {
-    reading = false
-    if (dirty && !busy) schedule()
+    if (current && !busy) offerRefresh(e)
+  } finally { reading = false }
+}
+
+// A delayed update keeps its pages, but the model or the outbox may have changed since.
+async function apply(update: Update, delayed: boolean, staleModel = delayed) {
+  if (update.busy || update.pages.length || update.failedTurn) blocked = undefined
+  offerBlocked()
+  // Keep the pages without reverting the selection.
+  remember(current, staleModel ? { ...update, model: "" } : update)
+  if (update.pages.length) {
+    // The new answer takes the place of its progress.
+    watching = false
+    pages.push(...update.pages)
+    void show(pages.length - 1)
   }
+  if (update.resume.length) {
+    if (!update.failedTurn) {
+      await reopen(update.resume)
+      return
+    }
+    // An older command in the same batch must not switch away from the failure.
+    for (const id of update.resume) remember(id)
+  }
+  if (update.busy || update.pages.length || update.failedTurn || update.errors.length || Date.now() - sentAt > 5000) pendingSend = false
+  if (!delayed) upload.render(update.upload)
+  if (update.failedTurn) {
+    watching = true
+    if (index < pages.length - 1) void show(pages.length - 1)
+  }
+  // Updates contain only new answers. Polling an idle session keeps its failure page.
+  const active = update.busy || pendingSend
+  const idle = !active && !update.pages.length && !update.errors.length
+  workingState(active, update.progressText, !!update.failedTurn || (failed && idle), update.since)
+  asked.render(update.question, pages.length > 0)
+  status(update.errors.join(" · ") || blocked?.reason || (working || ready ? "" : "Tap to enable the microphone"))
+  if (staleModel) stale = true
+  // OpenCode may not have started yet.
+  else if (pendingSend) schedule(5000)
 }
 
 stopButton.onclick = async () => {
@@ -1318,7 +1302,7 @@ stopButton.onclick = async () => {
 function offerRefresh(e: unknown) {
   status(String(e))
   retry.hidden = false
-  retry.onclick = updates
+  retry.onclick = () => schedule()
 }
 
 const overlay = el("overlay")

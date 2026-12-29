@@ -10,6 +10,13 @@ An answer without files has no manifest. The plugin holds an answer back until
 its files are archived, which OpenCode confirms by adding the next message.
 If the server stops in between, the answer appears after 30 seconds.
 
+Clients learn about changes from a single `voice_update` request for all open
+conversations with `wait: true`. Each entry names the last `state` the client
+has seen, and `after` for the conversations whose answers it shows. The plugin
+listens to OpenCode's events, answers with the changed conversations only, or
+with none after 50 seconds, and the client asks again. Proxies must allow a
+response to take a minute.
+
 On a cache miss the native client streams the object from the same authenticated
 OpenCode server via `GET /api/fs/read/{prefix}/{hash}` with the object
 directory as `location[directory]`. Proxies must allow this route and query.

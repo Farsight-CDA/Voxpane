@@ -1,6 +1,5 @@
 use crate::{
     cache,
-    conversation::{Loads, Missed},
     outbox::{online, Host, Outbox, Recording, Stalled},
     response,
     transfer::{self, Content},
@@ -125,13 +124,14 @@ const STALL: Duration = Duration::from_secs(30);
 #[derive(Clone)]
 pub struct Client {
     http: reqwest::Client,
+    // Its own HTTP/1 connection keeps an upload from holding up everything else, and losing it is cheap.
+    uploader: reqwest::Client,
     server: String,
     pub cache: Option<cache::Cache>,
     // Bytes per second of the latest upload.
     speed: Arc<AtomicUsize>,
     // The server folder for parts of an upload, known once the models are loaded.
     uploads: Arc<Mutex<String>>,
-    pub loads: Loads,
 }
 
 // Network buffers accept data long before it arrives, and they grow meanwhile. So data is handed
@@ -321,13 +321,10 @@ pub struct VoiceReply {
     pub answer: Value,
 }
 
-// A whole conversation, with the current state of others requested alongside.
+// A whole conversation.
 pub struct Loaded {
     pub pages: Vec<Page>,
     pub update: VoiceUpdate,
-    #[cfg(target_os = "android")]
-    pub others: Vec<Value>,
-    pub missed: Missed,
 }
 
 pub enum VoiceTarget<'a> {
@@ -453,9 +450,23 @@ pub struct VoiceUpdate {
     #[serde(rename = "lastAnswerId")]
     pub last_answer_id: String,
     pub after: String,
+    // Names the status, so that the server only answers with something new. Empty to read it in any case.
+    pub state: String,
     pub busy: bool,
-    pub owners: Vec<String>,
     pub answers: Vec<Completed>,
+}
+
+impl VoiceUpdate {
+    // The plugin names a conversation before its content is known.
+    pub fn title(&self) -> Option<&str> {
+        named(&self.title)
+    }
+    pub fn read(item: Value) -> Result<Self> {
+        if let Some(error) = item["error"].as_str() {
+            anyhow::bail!("{error}");
+        }
+        Ok(serde_json::from_value(item)?)
+    }
 }
 
 #[derive(Deserialize)]
@@ -520,6 +531,10 @@ fn history_pages(answers: Vec<Completed>) -> Vec<Page> {
         pages.last_mut().unwrap().resume = resume;
     }
     pages
+}
+
+fn named(title: &str) -> Option<&str> {
+    Some(title).filter(|t| !t.is_empty() && *t != "Voxpane voice question")
 }
 
 fn resume_button(titles: &[String], count: usize) -> String {
@@ -591,11 +606,11 @@ impl Client {
     pub fn mock(port: u16) -> Result<Self> {
         Ok(Self {
             http: reqwest::Client::builder().no_proxy().build()?,
+            uploader: reqwest::Client::builder().no_proxy().build()?,
             server: format!("http://127.0.0.1:{port}"),
             cache: None,
             speed: Arc::new(AtomicUsize::new(100_000)),
             uploads: Default::default(),
-            loads: Default::default(),
         })
     }
 
@@ -607,23 +622,26 @@ impl Client {
         value.set_sensitive(true);
         let mut headers = header::HeaderMap::new();
         headers.insert(header::AUTHORIZATION, value);
-        let builder = reqwest::Client::builder();
-        let http = if local {
-            builder.no_proxy()
-        } else {
-            builder.https_only(true)
-        }
-        .redirect(reqwest::redirect::Policy::none())
-        .default_headers(headers)
-        .connect_timeout(Duration::from_secs(10))
-        .build()?;
+        let builder = || {
+            let builder = reqwest::Client::builder();
+            if local {
+                builder.no_proxy()
+            } else {
+                builder.https_only(true)
+            }
+            .redirect(reqwest::redirect::Policy::none())
+            .default_headers(headers.clone())
+            .connect_timeout(Duration::from_secs(10))
+            // Waiting for news should not keep a phone's radio busy.
+            .tcp_keepalive(Duration::from_secs(30))
+        };
         Ok(Self {
-            http,
+            http: builder().build()?,
+            uploader: builder().http1_only().build()?,
             server,
             cache: None,
             speed: Arc::new(AtomicUsize::new(100_000)),
             uploads: Default::default(),
-            loads: Default::default(),
         })
     }
     pub async fn verify_service(&self, pid: u32, version: &str) -> Result<()> {
@@ -649,8 +667,17 @@ impl Client {
             .timeout(Duration::from_secs(30))
     }
     async fn rpc(&self, name: &str, input: impl Serialize) -> Result<Value> {
+        self.rpc_within(Duration::from_secs(30), name, input).await
+    }
+    async fn rpc_within(
+        &self,
+        limit: Duration,
+        name: &str,
+        input: impl Serialize,
+    ) -> Result<Value> {
         let mut result = self
             .post(&format!("/api/rpc/voxpane/{name}"))
+            .timeout(limit)
             .json(&Request { input })
             .send()
             .await?
@@ -661,17 +688,6 @@ impl Client {
             .get_mut("output")
             .map(Value::take)
             .context("Missing RPC output")
-    }
-    pub async fn events(&self) -> Result<reqwest::Response> {
-        Ok(self
-            .http
-            .get(format!(
-                "{}/api/event?types=session.renamed&types=session.model.selected&types=session.status&types=session.idle&types=session.step.streamed&types=experimental.job.updated&types=session.execution.succeeded&types=session.execution.failed&types=session.execution.interrupted&types=form.created&types=form.replied&types=form.cancelled",
-                self.server
-            ))
-            .send()
-            .await?
-            .error_for_status()?)
     }
     pub async fn models(&self) -> Result<Catalog> {
         let output = self.rpc("models", json!({})).await?;
@@ -763,7 +779,7 @@ impl Client {
             std::future::ready(chunk)
         });
         let request = self
-            .http
+            .uploader
             .post(format!("{}/api/experimental/fs/write", self.server))
             .query(&[("path", path)])
             .header(header::CONTENT_TYPE, "application/octet-stream")
@@ -941,57 +957,43 @@ impl Client {
         settle(request).await
     }
 
-    pub async fn voice_updates(&self, sessions: &[Value]) -> Result<Vec<Value>> {
-        ensure!((1..=64).contains(&sessions.len()), "Invalid batch size");
-        let mut output = self
-            .rpc("voice_update", json!({"sessions":sessions}))
-            .await?;
+    // The server holds a waiting request for up to 50 seconds and only answers with news.
+    pub async fn voice_updates(&self, sessions: &[Value], wait: bool) -> Result<Vec<Value>> {
+        let (limit, input) = if wait {
+            (75, json!({"sessions":sessions,"wait":true}))
+        } else {
+            (30, json!({"sessions":sessions}))
+        };
+        let limit = Duration::from_secs(limit);
+        let mut output = self.rpc_within(limit, "voice_update", input).await?;
         let items = output["sessions"]
             .as_array_mut()
             .context("Missing voice updates")?;
         ensure!(
-            items.len() == sessions.len()
-                && items
-                    .iter()
-                    .zip(sessions)
-                    .all(|(item, request)| item["id"] == request["id"]),
+            wait || items.len() == sessions.len(),
+            "Unexpected voice update"
+        );
+        // Both lists have the same order.
+        let mut requests = sessions.iter();
+        ensure!(
+            items
+                .iter()
+                .all(|item| requests.any(|request| item["id"] == request["id"])),
             "Unexpected voice update"
         );
         Ok(std::mem::take(items))
     }
 
-    pub async fn voice_update(&self, session: &str, after: &str) -> Result<VoiceUpdate> {
-        let item = self
-            .voice_updates(&[json!({"id":session,"after":after})])
-            .await?
-            .remove(0);
-        if let Some(error) = item["error"].as_str() {
-            anyhow::bail!("{error}");
-        }
-        Ok(serde_json::from_value(item)?)
-    }
-    // The first update holds the whole conversation. None means that it was deleted.
-    pub async fn load(&self, session: &str, others: Vec<Value>) -> Result<Option<Loaded>> {
-        let missed = self.loads.begin(session);
-        let mut requests = vec![json!({"id":session,"after":""})];
-        requests.extend(others);
-        let mut others = self.voice_updates(&requests).await?;
-        let item = others.remove(0);
+    // None means that the conversation was deleted.
+    pub async fn load(&self, session: &str) -> Result<Option<Loaded>> {
+        let request = json!({"id":session,"after":""});
+        let item = self.voice_updates(&[request], false).await?.remove(0);
         if item["deleted"] == true {
             return Ok(None);
         }
-        if let Some(error) = item["error"].as_str() {
-            anyhow::bail!("{error}");
-        }
-        let mut update = serde_json::from_value(item)?;
+        let mut update = VoiceUpdate::read(item)?;
         let pages = self.history_pages(&mut update).await?;
-        Ok(Some(Loaded {
-            pages,
-            update,
-            #[cfg(target_os = "android")]
-            others,
-            missed,
-        }))
+        Ok(Some(Loaded { pages, update }))
     }
 
     async fn history_pages(&self, update: &mut VoiceUpdate) -> Result<Vec<Page>> {
@@ -1000,12 +1002,12 @@ impl Client {
             let requests: Vec<_> = page.resume.iter().map(|id| json!({"id":id})).collect();
             // The button works without titles too.
             let titles: Vec<_> = self
-                .voice_updates(&requests)
+                .voice_updates(&requests, false)
                 .await
                 .unwrap_or_default()
                 .iter()
                 .filter_map(|s| s["title"].as_str())
-                .filter(|t| !t.is_empty() && *t != "Voxpane voice question")
+                .filter_map(named)
                 .map(String::from)
                 .collect();
             page.html += &resume_button(&titles, page.resume.len());
@@ -1346,8 +1348,8 @@ mod tests {
                 .unwrap();
             }
         });
-        assert!(api.load("ses_a", vec![]).await?.is_none());
-        let error = api.load("ses_a", vec![]).await.err().unwrap();
+        assert!(api.load("ses_a").await?.is_none());
+        let error = api.load("ses_a").await.err().unwrap();
         assert_eq!(error.to_string(), "Session unavailable.");
         worker.join().unwrap();
         Ok(())

@@ -31,6 +31,7 @@ const { rpc } = await import("../plugin/voxpane/rpc.ts")
 const { viewTitle } = await import("../plugin/voxpane/response.ts")
 const { answerManifest, createSnapshot } = await import("../plugin/voxpane/artifacts.ts")
 const { readUpdate, withElapsed } = await import("../plugin/voxpane/voice.ts")
+const { voiceUpdate } = await import("../plugin/voxpane/updates.ts")
 const { Message } = await import(pluginModule("@opencode/ai/effect"))
 if (original === undefined) delete process.env.XDG_DATA_HOME
 else process.env.XDG_DATA_HOME = original
@@ -62,9 +63,10 @@ test("RPC schemas enforce upload, batch and model limits and reject unknown fiel
     { files: [...upload.files, file] }, { files: [{ ...file, path: "other" }] }]) {
     await expect(validate(voice_send.input, { ...upload, ...change })).rejects.toThrow()
   }
-  const sessions = Array(64).fill({ id: "ses_a", after: "" })
-  expect(await validate(voice_update.input, { sessions })).toEqual({ sessions })
-  await expect(validate(voice_update.input, { sessions: [] })).rejects.toThrow()
+  const sessions = Array(256).fill({ id: "ses_a", after: "", state: "known" })
+  for (const input of [{ sessions }, { sessions: [], wait: true }]) {
+    expect(await validate(voice_update.input, input)).toEqual(input)
+  }
   await expect(validate(voice_update.input, { sessions: [...sessions, sessions[0]] })).rejects.toThrow()
   const create = { location: { directory: "/workspace" }, model: "a".repeat(512) }
   expect(await validate(create_session.input, create)).toEqual(create)
@@ -92,12 +94,13 @@ test("voice_update mixes status, history and isolated errors in request order", 
       { id: "ses_a" }, { id: "ses_b", after: "missing" }, { id: "ses_c", after: "" },
       { id: "ses_d", after: "msg_done" }, { id: "ses_gone" },
     ] }, context)
-    expect(sessions[0]).toEqual({ id: "ses_a", title: "ses_a", model: "test/audio#high",
+    const state = expect.any(String)
+    expect(sessions[0]).toEqual({ id: "ses_a", state, title: "ses_a", model: "test/audio#high",
       busy: false, owners: [], question: null, lastAnswerId: "msg_answer" })
-    expect(sessions[1]).toEqual({ id: "ses_b", error: "Conversation checkpoint missing." })
+    expect(sessions[1]).toEqual({ id: "ses_b", state, error: "Conversation checkpoint missing." })
     expect(sessions[2]).toMatchObject({ id: "ses_c", after: "msg_done", answers: [{ text: "Hello" }] })
     expect(sessions[3]).toMatchObject({ id: "ses_d", answers: [], lastAnswerId: "msg_answer" })
-    expect(sessions[4]).toEqual({ id: "ses_gone", error: "Session not found: ses_gone", deleted: true })
+    expect(sessions[4]).toEqual({ id: "ses_gone", state, error: "Session not found: ses_gone", deleted: true })
     // A malformed full update must not silently become a status-only response.
     const output = rpc.methods.voice_update.output
     const manifest = { directory: "/objects", encoding: "zstd", files: [{ path: "a", hash: "abc", size: 0 }] }
@@ -111,6 +114,94 @@ test("voice_update mixes status, history and isolated errors in request order", 
     listMessages.mockReset()
     delete service.session
     delete service.experimental
+  }
+})
+
+test("a waiting voice_update answers only with news and follows subagents", async () => {
+  const model = { providerID: "test", id: "audio" }
+  const titles = { ses_a: "A", ses_b: "B" }
+  const messages = { ses_a: [{ type: "user", id: "msg_a", metadata: { voxpane: true }, time: { created: 0 } }], ses_b: [] }
+  let jobs = [], reads = [], listeners = []
+  const emit = (type, data) => listeners.forEach(listener => listener({ type, data }))
+  service.session = { ...idleSession, form: { list: async () => [] },
+    get: async ({ sessionID }) => ({ ...voiceInfo(sessionID), model, title: titles[sessionID], time: {} }) }
+  service.experimental = { job: { list: async ({ sessionID }) => sessionID === "ses_a" ? jobs : [] } }
+  listMessages.mockImplementation(async ({ sessionID }) => {
+    reads.push(sessionID)
+    return { data: messages[sessionID], cursor: {} }
+  })
+  service.event = { async *subscribe({ signal }) {
+    const queue = [{ type: "server.connected", data: {} }]
+    let wake = () => {}
+    const listener = event => { queue.push(event); wake() }
+    listeners.push(listener)
+    signal.addEventListener("abort", () => wake())
+    try {
+      for (;;) {
+        signal.throwIfAborted()
+        if (queue.length) yield queue.shift()
+        else await new Promise(resolve => { wake = resolve })
+      }
+    } finally { listeners = listeners.filter(l => l !== listener) }
+  } }
+  const ask = (sessions, limit = 5000, signal = context.signal) => voiceUpdate({ sessions, wait: true }, signal, limit)
+  const settled = async promise => {
+    let done = false
+    void promise.then(() => { done = true }, () => { done = true })
+    await Bun.sleep(300)
+    return done
+  }
+  try {
+    const { sessions } = await ask([{ id: "ses_a", after: "" }, { id: "ses_b" }])
+    const known = [{ id: "ses_a", after: "", state: sessions[0].state }, { id: "ses_b", state: sessions[1].state }]
+    // Without news, the request ends empty.
+    expect(await ask(known, 50)).toEqual({ sessions: [] })
+    // A subagent starts. Only this conversation is read again, and its job is not worth more than "busy".
+    let answer = ask(known)
+    await Bun.sleep(50)
+    reads = []
+    emit("session.idle", { sessionID: "ses_unrelated" })
+    expect(await settled(answer)).toBe(false)
+    expect(reads).toEqual([])
+    jobs = [{ kind: "subagent", sessionID: "ses_child" }]
+    emit("experimental.job.updated", { info: { sessionID: "ses_a" } })
+    let update = (await answer).sessions
+    expect(update).toMatchObject([{ id: "ses_a", busy: true }])
+    expect("owners" in update[0]).toBe(false)
+    expect(new Set(reads)).toEqual(new Set(["ses_a"]))
+    known[0].state = update[0].state
+    jobs.push({ kind: "subagent", sessionID: "ses_other" })
+    answer = ask(known)
+    emit("experimental.job.updated", { info: { sessionID: "ses_a" } })
+    expect(await settled(answer)).toBe(false)
+    // An event of the subagent itself ends the work.
+    jobs = []
+    emit("session.idle", { sessionID: "ses_child" })
+    update = (await answer).sessions
+    expect(update).toMatchObject([{ id: "ses_a", busy: false, answers: [] }])
+    known[0].state = update[0].state
+    // A new checkpoint counts even if the status stays the same.
+    answer = ask(known)
+    await Bun.sleep(50)
+    messages.ses_a.unshift({ type: "idle", id: "msg_failed", outcome: "failed", time: { created: 1 } })
+    emit("session.idle", { sessionID: "ses_a" })
+    expect((await answer).sessions).toMatchObject([{ after: "msg_failed", answers: [{ id: "msg_failed", text: "" }], state: known[0].state }])
+    known[0].after = "msg_failed"
+    // A rename while nobody asks is noticed right away.
+    titles.ses_b = "Renamed"
+    expect((await ask(known)).sessions).toMatchObject([{ id: "ses_b", title: "Renamed" }])
+    // A closed connection releases the event stream.
+    const controller = new AbortController()
+    answer = ask(known.slice(0, 1), 5000, controller.signal)
+    await Bun.sleep(50)
+    expect(listeners.length).toBe(1)
+    controller.abort(new Error("cancelled"))
+    await expect(answer).rejects.toThrow("cancelled")
+    await Bun.sleep(10)
+    expect(listeners.length).toBe(0)
+  } finally {
+    listMessages.mockReset()
+    for (const key of ["session", "experimental", "event"]) delete service[key]
   }
 })
 

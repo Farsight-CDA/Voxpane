@@ -29,7 +29,13 @@ const voiceSend = S.Struct({
   sessionId: text, id: text, ogg: content.check(S.isMinLength(1)), listener: S.String, question: S.optionalKey(S.String),
   files: S.Array(upload).check(S.isMaxLength(16)),
 })
-const updateRequest = S.Struct({ id: text, after: S.optionalKey(S.String) })
+// Without "after", only the status is read. "state" names the status that the client already knows.
+const updateRequest = S.Struct({ id: text, after: S.optionalKey(S.String), state: S.optionalKey(S.String) })
+const updateRequests = S.Struct({
+  sessions: S.Array(updateRequest).check(S.isMaxLength(256)),
+  // Hold the request until something is new, and return only the conversations concerned.
+  wait: S.optionalKey(S.Boolean),
+})
 const question = S.Struct({
   id: text,
   fields: S.Array(S.Struct({
@@ -38,8 +44,10 @@ const question = S.Struct({
   })),
 })
 const status = S.Struct({
-  id: text, title: S.String, model: S.String, lastAnswerId: S.String,
-  busy: S.Boolean, owners: S.Array(text), question: S.NullOr(question),
+  // Only for Voxpane 0.12.0, which still decides itself when to read again.
+  owners: S.optionalKey(S.Array(text)),
+  id: text, state: text, title: S.String, model: S.String, lastAnswerId: S.String,
+  busy: S.Boolean, question: S.NullOr(question),
 })
 const update = S.Struct({
   ...status.fields, after: S.String, progressText: S.NullOr(text),
@@ -49,7 +57,7 @@ const update = S.Struct({
     id: text, text: S.String, model: S.String, seconds: S.Finite, manifest: S.NullOr(manifest),
   })),
 })
-const failure = S.Struct({ id: text, error: text, deleted: S.optionalKey(S.Boolean) })
+const failure = S.Struct({ id: text, state: text, error: text, deleted: S.optionalKey(S.Boolean) })
 const createSession = S.Struct({ location: S.Struct({ directory: text }), model: text.check(S.isMaxLength(512)) })
 
 export type Snapshot = typeof snapshot.Type
@@ -59,6 +67,7 @@ export type Catalog = typeof catalog.Type
 export type Content = typeof content.Type
 export type VoiceSend = typeof voiceSend.Type
 export type UpdateRequest = typeof updateRequest.Type
+export type UpdateRequests = typeof updateRequests.Type
 export type CreateSession = typeof createSession.Type
 
 export const rpc = Rpc.define({
@@ -73,7 +82,7 @@ export const rpc = Rpc.define({
       ])),
     },
     voice_update: {
-      input: strict(S.Struct({ sessions: S.Array(updateRequest).check(S.isBetweenLength(1, 64)) })),
+      input: strict(updateRequests),
       output: strict(S.Struct({ sessions: S.Array(S.Union([update, status, failure])) })),
     },
     models: { input: empty, output: strict(catalog) },

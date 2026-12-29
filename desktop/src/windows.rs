@@ -99,7 +99,7 @@ fn hide_sending(app: &AppHandle, label: &str) -> bool {
 pub fn reveal(app: &AppHandle, label: &str) {
     {
         let mut s = state(app);
-        if let Some(id) = s.cards.get(label).and_then(|c| {
+        if let Some(id) = s.cards.get_mut(label).and_then(|c| {
             c.refresh();
             c.session.clone()
         }) {
@@ -651,10 +651,17 @@ fn open_behind(app: &AppHandle, mut card: Card, front: Option<String>) -> Result
             }
             s.cards.remove(&key);
             drop(s);
+            crate::WAKE.notify_one();
             release_pins(&handle);
         }
     });
-    crate::observe(app, &label);
+    // Follow a conversation that was opened with its current state.
+    if let Some(c) = state(app).cards.get_mut(&label) {
+        if c.session.is_some() {
+            c.activity(c.voice.busy);
+            crate::WAKE.notify_one();
+        }
+    }
     w.show()?;
     if composing {
         w.set_focus()?;
@@ -763,7 +770,7 @@ async fn load_session(app: &AppHandle, id: &str, from: Option<&str>) -> Result<(
         return Ok(());
     }
     let api = connected(app)?;
-    let Some(loaded) = api.load(id, vec![]).await? else {
+    let Some(loaded) = api.load(id).await? else {
         state(app).connection.sessions.set_open(id, false);
         ensure!(startup, "This conversation was deleted");
         return Ok(());
@@ -773,7 +780,7 @@ async fn load_session(app: &AppHandle, id: &str, from: Option<&str>) -> Result<(
     }
     let voice = loaded.update;
     let front = front(app, from);
-    let label = open_behind(
+    open_behind(
         app,
         Card {
             title: voice.title.clone(),
@@ -787,11 +794,6 @@ async fn load_session(app: &AppHandle, id: &str, from: Option<&str>) -> Result<(
         },
         front,
     )?;
-    if loaded.missed.any() {
-        if let Some(c) = state(app).cards.get(&label) {
-            c.refresh();
-        }
-    }
     if !startup {
         state(app).connection.sessions.set_open(id, true);
     }
@@ -1264,8 +1266,8 @@ async fn run(window: &Popup, op: &str, value: Value) -> Result<Value> {
         resume(window, value.as_u64().context("Missing index")? as usize).await?;
     } else if op == "stop" {
         if let Some(c) = state(app).cards.get_mut(label) {
-            if c.started.is_some() && c.stop.as_ref().is_some_and(|tx| tx.try_send(()).is_ok()) {
-                c.stopping = true;
+            if c.started.is_some() && !std::mem::replace(&mut c.stopping, true) {
+                tauri::async_runtime::spawn(crate::stop(app.clone(), label.into()));
             }
         }
         notify(app, label);

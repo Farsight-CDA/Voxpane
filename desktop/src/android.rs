@@ -13,11 +13,10 @@ mod transfer;
 use anyhow::{ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use client::{Catalog, Client, Question, VoiceTarget};
-use conversation::Signal;
-use futures_util::StreamExt;
+use conversation::WAKE;
 use outbox::{Outbox, Recording};
 use serde_json::{json, Value};
-use std::{collections::HashSet, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 use tauri::{
     ipc::{Channel, InvokeResponseBody},
     plugin::PluginHandle,
@@ -40,10 +39,7 @@ struct Connection {
     shown: uuid::Uuid,
     answering: bool,
     voice: client::VoiceUpdate,
-    // Conversations that were busy when last read, including closed ones.
-    working: HashSet<String>,
     takes: client::Takes,
-    feed: Option<Feed>,
     failures: u32,
     selected: String,
     snapshots: Vec<client::Snapshot>,
@@ -71,65 +67,6 @@ async fn resource(
         return resources::serve_pdf(&app, &api, &snapshot, &id, &file, &path).await;
     }
     resources::serve(&api, &snapshot, &id, &path).await
-}
-
-struct Feed(tauri::async_runtime::JoinHandle<()>);
-impl Drop for Feed {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
-fn wake(app: &tauri::AppHandle, id: Option<&str>) {
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.eval(format!(
-            "window.dispatchEvent(new CustomEvent('voice-refresh',{{detail:{}}}))",
-            json!(id)
-        ));
-    }
-}
-
-async fn observe(app: tauri::AppHandle, api: Client) {
-    let mut attempt = 0;
-    loop {
-        match api.subscribe().await {
-            Ok(mut stream) => {
-                wake(&app, None);
-                while let Some(Ok(signal)) = stream.next().await {
-                    let event = match signal {
-                        Signal::Event(event) => event,
-                        Signal::Check => {
-                            // A command holding the lock can take a while. Never delay events for it.
-                            if let Ok(c) = app.state::<Mutex<Connection>>().try_lock() {
-                                let open = c.sessions.ids.iter();
-                                for id in open.filter(|id| c.working.contains(*id)) {
-                                    wake(&app, Some(id));
-                                }
-                            }
-                            continue;
-                        }
-                    };
-                    attempt = 0;
-                    let changed = match event["type"].as_str() {
-                        Some("session.renamed" | "session.model.selected") => {
-                            event["data"]["sessionID"].as_str()
-                        }
-                        _ => conversation::changed_session(&event),
-                    };
-                    if let Some(id) = changed.filter(|id| response::id(id, "ses_")) {
-                        wake(&app, Some(id));
-                    }
-                }
-            }
-            Err(e) if conversation::permanent(&e) => {
-                wake(&app, None);
-                return;
-            }
-            Err(_) => {}
-        }
-        tokio::time::sleep(conversation::reconnect_delay(attempt)).await;
-        attempt = attempt.saturating_add(1);
-    }
 }
 
 // Audio arrives in small parts and stays in memory until the next recording starts.
@@ -234,24 +171,36 @@ impl Connection {
         self.parked.retain(|o| !o.is_empty());
     }
 
-    fn track(&mut self, id: &str, busy: bool) {
-        if busy {
-            self.working.insert(id.to_owned());
-        } else {
-            self.working.remove(id);
+    // The news of the open conversation.
+    fn apply(&mut self, item: Value, delivered: u64) -> Value {
+        // This read may not include a recording delivered in the meantime. Ask again.
+        if delivered != self.outbox.delivered() {
+            self.voice.state.clear();
+            return Value::Null;
         }
-    }
-
-    // A conversation that could not be read keeps its last known state. The open one has its own updates.
-    fn track_others(&mut self, items: &[Value]) {
-        let current = self.outbox.session();
-        for item in items {
-            if let (Some(id), Some(busy)) = (item["id"].as_str(), item["busy"].as_bool()) {
-                if current.as_deref() != Some(id) {
-                    self.track(id, busy);
-                }
+        let known = item["state"].as_str().unwrap_or_default().to_owned();
+        let conversation::Changes {
+            update,
+            pages,
+            failed_turn,
+            resume,
+            errors,
+        } = match conversation::Changes::read(item) {
+            Ok(changes) => changes,
+            Err(e) => {
+                self.voice.state = known;
+                return json!({"error":e.to_string()});
             }
-        }
+        };
+        self.takes.rescue(&self.outbox, update.question.as_ref());
+        self.voice = update;
+        self.snapshots
+            .extend(pages.iter().map(|p| p.snapshot.clone()));
+        json!({"resume":resume,"pages":pages,
+            "title":self.voice.title,"busy":self.voice.busy,"question":self.voice.question,
+            "progressText":self.voice.progress_text,"elapsed":self.voice.elapsed,"failedTurn":failed_turn,
+            "lastAnswerId":self.voice.last_answer_id,"model":self.voice.model,
+            "errors":errors,"upload":self.outbox.status()})
     }
 
     // Recordings of other conversations. The new one has no ID yet.
@@ -391,10 +340,6 @@ impl Connection {
                 let sessions = sessions::Sessions::load(app, &profile, Some(&token), saved)?;
                 settings["open"] = json!(sessions.ids);
                 api.cache = cache::connect(app, &profile);
-                let feed = Feed(tauri::async_runtime::spawn(observe(
-                    app.clone(),
-                    api.clone(),
-                )));
                 *self = Self {
                     sessions,
                     shown: uuid::Uuid::new_v4(),
@@ -403,7 +348,6 @@ impl Connection {
                     profile,
                     catalog: available,
                     listening_model,
-                    feed: Some(feed),
                     ..Self::default()
                 };
                 return Ok(
@@ -536,18 +480,10 @@ impl Connection {
             "resume" => {
                 let id = input["id"].as_str().context("Missing session ID")?;
                 ensure!(response::id(id, "ses_"), "Invalid session ID");
-                let Some(loaded) = api.load(id, status_requests(&input)?).await? else {
+                let Some(client::Loaded { pages, update }) = api.load(id).await? else {
                     return Ok(json!({"deleted":true}));
                 };
-                let client::Loaded {
-                    pages,
-                    update,
-                    others,
-                    missed,
-                } = loaded;
                 self.open(Some(id));
-                self.track(id, update.busy);
-                self.track_others(&others);
                 self.voice = update;
                 self.failures = 0;
                 self.selected = self.voice.model.clone();
@@ -555,11 +491,11 @@ impl Connection {
                 self.snapshots = pages.iter().map(|p| p.snapshot.clone()).collect();
                 Ok(json!({
                     "title":self.voice.title, "model":self.voice.model,
-                    "owners":self.voice.owners, "lastAnswerId":self.voice.last_answer_id,
-                    "pages":pages, "summaries":others, "question":self.voice.question,
+                    "lastAnswerId":self.voice.last_answer_id,
+                    "pages":pages, "question":self.voice.question,
                     "progressText":self.voice.progress_text, "elapsed":self.voice.elapsed,
                     "busy":self.voice.busy, "upload":self.outbox.status(),
-                    "elsewhere":self.elsewhere(), "refresh":missed.any()
+                    "elsewhere":self.elsewhere()
                 }))
             }
             "send" => {
@@ -641,57 +577,67 @@ impl Connection {
     }
 }
 
-// Do network reads outside the command lock so they cannot delay microphone release or Stop.
-async fn sync(connection: &Mutex<Connection>) -> Result<Value> {
-    let (api, profile, session, after, failures, delivered) = {
+// Wait until any conversation has something new. This happens outside the command lock,
+// so that it cannot delay microphone release or Stop.
+async fn sync(connection: &Mutex<Connection>, input: Value) -> Result<Value> {
+    let (api, profile, session, after, delivered, requests) = {
         let c = connection.lock().await;
+        let session = c.outbox.session();
+        let mut requests = vec![];
+        if let Some(session) = &session {
+            let mut request = json!({"id":session,"after":c.voice.after});
+            // After a failure, any answer shows that the server is back.
+            if input["fresh"] != true && c.failures == 0 && !c.voice.state.is_empty() {
+                request["state"] = json!(c.voice.state);
+            }
+            requests.push(request);
+        }
+        for other in input["others"].as_array().into_iter().flatten() {
+            let id = other["id"].as_str().context("Missing session ID")?;
+            ensure!(response::id(id, "ses_"), "Invalid session ID");
+            if session.as_deref() != Some(id) {
+                requests.push(other.clone());
+            }
+        }
         (
             c.api.clone().context("Connect first")?,
             c.profile.clone(),
-            c.outbox.session().context("No conversation")?,
+            session,
             c.voice.after.clone(),
-            c.failures,
             c.outbox.delivered(),
+            requests,
         )
     };
-    let result = api.changes(&session, &after).await;
+    let news = tokio::select! {
+        news = api.voice_updates(&requests, true) => news,
+        () = WAKE.notified() => return Ok(Value::Null),
+    };
     let mut c = connection.lock().await;
-    if c.profile != profile
-        || c.outbox.session().as_ref() != Some(&session)
-        || c.voice.after != after
-    {
+    if c.profile != profile {
         return Ok(Value::Null);
     }
-    let conversation::Changes {
-        update,
-        pages,
-        failed_turn,
-        resume,
-        errors,
-    } = match result {
-        Ok(batch) => batch,
+    let mut others = match news {
+        Ok(items) => items,
         Err(e) => {
-            c.failures = failures.saturating_add(1);
+            let delay = conversation::reconnect_delay(c.failures);
+            c.failures = c.failures.saturating_add(1);
             return Ok(
                 json!({"error":e.to_string(), "retry":!conversation::permanent(&e),
-                "delay":conversation::reconnect_delay(failures).as_millis()}),
+                "delay":delay.as_millis()}),
             );
         }
     };
     c.failures = 0;
-    // This read may not include a recording delivered in the meantime.
-    let outdated = delivered != c.outbox.delivered();
-    let refresh = outdated || update.discovered_owner(&session, &c.voice);
-    let Connection { takes, outbox, .. } = &mut *c;
-    takes.rescue(outbox, update.question.as_ref());
-    c.track(&session, outdated || update.busy);
-    c.voice = update;
-    c.snapshots.extend(pages.iter().map(|p| p.snapshot.clone()));
-    Ok(json!({"session":session,"resume":resume,"pages":pages,
-        "title":c.voice.title,"busy":outdated || c.voice.busy,"question":c.voice.question,
-        "progressText":c.voice.progress_text,"elapsed":c.voice.elapsed,"failedTurn":failed_turn.filter(|_| !outdated),
-        "owners":c.voice.owners,"lastAnswerId":c.voice.last_answer_id,"model":c.voice.model,
-        "refresh":refresh,"errors":errors,"upload":c.outbox.status()}))
+    let own = others
+        .first()
+        .is_some_and(|item| session.as_ref().is_some_and(|id| item["id"] == **id));
+    let current = match own.then(|| others.remove(0)) {
+        Some(item) if c.outbox.session() == session && c.voice.after == after => {
+            c.apply(item, delivered)
+        }
+        _ => Value::Null,
+    };
+    Ok(json!({"current":current,"others":others}))
 }
 
 // Recordings can take a while. Leave the connection free for other conversations.
@@ -748,17 +694,6 @@ async fn answer(
     Ok(Value::Null)
 }
 
-fn status_requests(input: &Value) -> Result<Vec<Value>> {
-    let ids = input["ids"].as_array().context("Missing session IDs")?;
-    ids.iter()
-        .map(|value| {
-            let id = value.as_str().context("Missing session ID")?;
-            ensure!(response::id(id, "ses_"), "Invalid session ID");
-            Ok(json!({"id":id}))
-        })
-        .collect()
-}
-
 #[tauri::command]
 async fn voice(
     app: tauri::AppHandle,
@@ -768,7 +703,7 @@ async fn voice(
     input: Value,
 ) -> Result<Value, String> {
     if op == "updates" {
-        return sync(&connection).await.map_err(|e| e.to_string());
+        return sync(&connection, input).await.map_err(|e| e.to_string());
     }
     if op == "answer" {
         return answer(&app, &connection, input)
@@ -779,15 +714,9 @@ async fn voice(
         let api = connection.lock().await.api.clone().ok_or("Connect first")?;
         return api.recent_models().await.map_err(|e| e.to_string());
     }
-    if op == "sessionStatuses" {
-        let requests = status_requests(&input).map_err(|e| e.to_string())?;
-        let api = connection.lock().await.api.clone().ok_or("Connect first")?;
-        let items = api
-            .voice_updates(&requests)
-            .await
-            .map_err(|e| e.to_string())?;
-        connection.lock().await.track_others(&items);
-        return Ok(Value::Array(items));
+    if op == "wake" {
+        WAKE.notify_one();
+        return Ok(Value::Null);
     }
     // Local gestures and system navigation must not wait on a network request.
     if matches!(op.as_str(), "start" | "cancel") {
