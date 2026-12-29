@@ -34,9 +34,7 @@ one, Voxpane uses the audio model you used last.
    close the terminal. OpenCode keeps running in the background.
 3. Download [Voxpane for your computer](https://github.com/Farsight-CDA/Voxpane/releases/latest).
    On Windows, run the `.exe`. On Linux, extract the `.tar.gz` and run `voxpane`.
-4. Choose **Local → Connect locally**. Under **Model**, select the chat model
-   and, if shown, check the **Listening** selection.
-5. Hold <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>K</kbd>, speak, then release.
+4. Hold <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>K</kbd>, speak, then release.
 
 ### Try saying…
 

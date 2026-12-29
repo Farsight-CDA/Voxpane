@@ -69,6 +69,9 @@ async fn resource(
     resources::serve(&api, &snapshot, &id, &path).await
 }
 
+// Stops connecting. Only reaches a request that is already waiting.
+static CANCEL: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
 // Audio arrives in small parts and stays in memory until the next recording starts.
 struct Microphone {
     samples: Arc<std::sync::Mutex<(u32, Vec<i16>)>>,
@@ -274,11 +277,21 @@ impl Connection {
             }
             "pair" | "connect" => {
                 self.all_sent()?;
+                let cancelled = CANCEL.notified();
+                tokio::pin!(cancelled);
                 let (profile, server, mut api, catalog, token) = if op == "pair" {
-                    let (server, token) =
-                        client::redeem(input["link"].as_str().unwrap_or_default()).await?;
+                    let link = input["link"].as_str().unwrap_or_default();
+                    let (server, token) = tokio::select! {
+                        biased;
+                        () = &mut cancelled => return Ok(Value::Null),
+                        result = client::redeem(link) => result?,
+                    };
                     let api = Client::authenticated(server.clone(), &token, false)?;
-                    let id = uuid::Uuid::new_v4().to_string();
+                    // Without an ID, the link adds a new connection.
+                    let id = match input["id"].as_str() {
+                        Some(id) if !id.is_empty() => id.to_owned(),
+                        _ => uuid::Uuid::new_v4().to_string(),
+                    };
                     let catalog: Value = native
                         .run_mobile_plugin_async(
                             "profile",
@@ -311,17 +324,19 @@ impl Connection {
                     (id.to_owned(), server.to_owned(), api, catalog, token)
                 };
                 // Keep the previous connection intact until the destination is usable.
-                let available = if self.api.is_none() {
-                    match api.startup_models().await {
-                        Ok(available) => available,
-                        Err(failure) => {
-                            return Ok(json!({
-                                "failure": failure, "id": profile, "profiles": catalog["profiles"]
-                            }));
-                        }
+                let accepted = input["accepted"].as_str().unwrap_or_default();
+                let available = tokio::select! {
+                    biased;
+                    () = &mut cancelled => return Ok(Value::Null),
+                    result = api.startup_models(accepted) => result,
+                };
+                let available = match available {
+                    Ok(available) => available,
+                    Err(failure) => {
+                        return Ok(json!({
+                            "failure": failure, "id": profile, "profiles": catalog["profiles"]
+                        }));
                     }
-                } else {
-                    api.models().await?
                 };
                 let mut settings: Value = native
                     .run_mobile_plugin_async("loadSettings", json!({"server":profile}))
@@ -337,7 +352,16 @@ impl Connection {
                         p["id"] == profile
                             && matches!(p["mode"].as_str(), Some("device" | "passkey" | "yubikey"))
                     });
-                let sessions = sessions::Sessions::load(app, &profile, Some(&token), saved)?;
+                // The saved list can't be read with the new credentials of a pairing.
+                let renewed = op == "pair";
+                let mut sessions =
+                    sessions::Sessions::load(app, &profile, Some(&token), saved && !renewed)?;
+                if renewed && profile == self.profile {
+                    sessions.ids = self.sessions.ids.clone();
+                }
+                if renewed && saved {
+                    sessions.enable(app, &profile)?;
+                }
                 settings["open"] = json!(sessions.ids);
                 api.cache = cache::connect(app, &profile);
                 *self = Self {
@@ -718,6 +742,19 @@ async fn voice(
         WAKE.notify_one();
         return Ok(Value::Null);
     }
+    if op == "releases" {
+        return native
+            .run_mobile_plugin_async::<Value>(
+                "browser",
+                json!({ "url": client::version::RELEASES }),
+            )
+            .await
+            .map_err(|e| e.to_string());
+    }
+    if op == "cancelConnect" {
+        CANCEL.notify_waiters();
+        return Ok(Value::Null);
+    }
     // Local gestures and system navigation must not wait on a network request.
     if matches!(op.as_str(), "start" | "cancel") {
         let mic = app.state::<Microphone>();
@@ -744,6 +781,8 @@ async fn voice(
             | "camera"
             | "gallery"
             | "clipboard"
+            | "clipboardText"
+            | "scan"
             | "answerPreview"
     ) {
         return native

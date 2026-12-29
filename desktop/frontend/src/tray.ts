@@ -37,7 +37,7 @@ window.refresh = async () => {
   summary.querySelector("b")!.textContent = t.name
   summary.querySelector("small")!.textContent = notice || t.text
   summary.title = `${t.name} · ${notice || t.text}`
-  const glyph = { disconnect:"disconnected", add:"empty", select:t.kind === "locked" ? "locked" : "connections" }[t.command] || t.command
+  const glyph = { disconnect:"disconnected", select:t.kind === "locked" ? "locked" : "connections" }[t.command] || t.command
   quick.replaceChildren(icon(t.kind === "retry" ? "stop" : glyph), t.action)
   quick.hidden = !t.command
   quick.onclick = () => run(t.command)

@@ -1,4 +1,4 @@
-:root { color-scheme: dark; font: 16px system-ui; background: #101218; color: #f4f6ff;
+:root { --accent: #a4eff0; --secondary: #b5bed1; --line: #323949; --tint: #1d212c; color-scheme: dark; font: 16px system-ui; background: #101218; color: #f4f6ff;
   /* Only the answer can be enlarged, see zoom.ts. */
   touch-action: pan-x pan-y }
 * { box-sizing: border-box }
@@ -22,53 +22,39 @@ main { flex: 1; min-height: 0; overflow: auto }
 section { max-width: 640px; margin: 10vh auto 0; padding: 0 18px }
 h1 { font-size: 24px; overflow-wrap: anywhere }
 p, footer, label { color: #bec4d7; line-height: 1.5; overflow-wrap: anywhere }
-form { display: grid; gap: 16px }
 .icons { position: absolute }
-#startup { margin: 0 auto; padding: 0; height: 100%; text-align: center }
-#connecting, #connectError, #connectError .message { display: flex; flex-direction: column; align-items: center }
-#connecting, #connectError { min-height: 100%; position: relative; padding-inline: 24px }
-#connecting { justify-content: center; padding-block: 50px 110px;
-  background: radial-gradient(ellipse 195px 190px at 50% 40%, #2e2149, #1d192c 46%, #101218) }
+#startup { margin: 0 auto; height: 100%; position: relative }
+#startup, #pairing, #naming { background: radial-gradient(ellipse 300px 270px at 50% 36%, #30224e, #1c1a2b 52%, #101218) }
 #startupSettings { position: absolute; top: 5px; right: max(9px, env(safe-area-inset-right)); background: transparent;
   display: grid; place-items: center; width: 48px; height: 48px; color: #a4eff0 }
-#startup svg:not(.logo) { fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round }
-#startup h1 { margin: 0; font-size: 23px; line-height: 1.25; letter-spacing: -.5px }
-#connecting h1 { margin-top: 22px; font-size: 21px }
-#targetName { color: #beb6ce; margin-top: 8px; min-height: 22px; font-size: 15px; overflow-wrap: anywhere }
-.dots { display: flex; gap: 7px; margin-top: 26px }
-.dots i { width: 6px; height: 6px; border-radius: 50%; background: #a4eff0 }
-.dots i:nth-child(2) { animation-delay: .18s }
-.dots i:last-child { animation-delay: .36s }
-#connectError .message { width: 100%; padding-top: clamp(42px, 16dvh, 154px) }
-#connectError .problem { width: 76px; height: 76px; padding: 19px; border-radius: 50%; background: #ffb58c0e;
-  color: #ffb78d; margin-bottom: 26px }
-#connectError.denied .problem { color: #ffd597; background: #ffd5970e }
-#errorHint { color: #b5bed1; font-size: 15px; margin: 13px auto 30px; max-width: 310px }
-#connectError button { display: flex; align-items: center; justify-content: center; width: min(100%, 288px); min-height: 52px;
-  gap: 10px; border-radius: 15px; font-weight: 600; background: transparent; color: #a4eff0 }
-#connectError button:first-of-type { background: #a4eff0; color: #08272d; margin-bottom: 7px }
-#technical { width: min(100%, 420px); padding-top: 22px; margin: auto auto max(32px, env(safe-area-inset-bottom));
-  color: #aab4ca; font-size: 13px }
-#technical summary { padding: 14px; cursor: pointer; list-style: none }
-#technical summary::before { content: ""; display: inline-block; margin-right: 10px; height: 6px; width: 6px;
-  border-right: 1.5px solid; border-bottom: 1.5px solid; transform: translateY(-3px) rotate(45deg) }
-#technical[open] summary::before { transform: rotate(225deg) }
-#diagnostics { display: grid; grid-template-columns: auto 1fr; gap: 6px 16px; background: #1b1f29; padding: 14px;
-  text-align: left; margin: 0; border-radius: 14px }
-#diagnostics dd { margin: 0; overflow-wrap: anywhere; color: #c3ccdc; user-select: text }
+#startupSettings svg { fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round }
+/* The message stays in the middle, everything to tap is within reach of the thumb. */
+.connectView { max-width: 440px; margin-inline: auto; padding-bottom: max(24px, env(safe-area-inset-bottom)) }
+#stageView { height: 100%; padding-top: 56px; overflow-y: auto }
+#pairing, #naming { display: flex; flex-direction: column }
+:is(#pairing, #naming) .connectView { flex: 1; width: 100%; padding-bottom: 0 }
+#pairing header { min-height: 56px }
+.connectView .message { flex: 1 0 auto; justify-content: center; gap: 26px }
+.connectView h1 { font-size: 24px; letter-spacing: -.4px }
+.connectView .logo { width: 92px; height: 92px; stroke: none; filter: drop-shadow(0 0 26px #b987ff55) }
+.connectView [role=alert]:not(.message) { color: #ffba73 }
+.connectView .message[role=alert] { color: inherit; font-size: inherit }
+#pairCommand, #naming .profiles { width: 100% }
+.choices button { min-height: 54px; border-radius: 17px; font-size: 16px; font-weight: 600; background: #2a3140 }
+.choices .primary { background: #a4eff0; color: #07252d }
+.choices .quiet { min-height: 46px; background: transparent; color: #b5bed1 }
+.terminal .copy { display: grid; place-items: center; flex: none; width: 46px; padding: 0; background: transparent; color: #b5bed1 }
+.terminal .copied { color: #83dfb9 }
 @media (prefers-reduced-motion: no-preference) {
-  #connecting .logo { animation: breathe 3s ease-in-out infinite }
-  #connecting .dots i { animation-name: pulse-dot; animation-duration: 1.25s; animation-iteration-count: infinite }
-  #connectError { animation: show-error .22s ease-out }
+  .bridge.failed { animation: show-error .22s ease-out }
 }
-@keyframes pulse-dot { 0%, 60%, 100% { opacity: .25 } 30% { opacity: 1 } }
 @keyframes show-error { from { opacity: 0 } }
 section.settings-page { margin-top: 6px; min-height: calc(100% - 6px); padding-bottom: max(32px, env(safe-area-inset-bottom)) }
 .settings-page header { justify-content: flex-start; min-height: 60px }
 .settings-page h1 { font-size: 22px; letter-spacing: -.4px; margin: 0; min-width: 0 }
 #settingsHeader h1 { font-size: 27px }
-.settings-page h2, #editLabel, legend { margin: 23px 4px 10px; font-size: 14px; font-weight: 600; color: #a4eff0 }
-.settings-page svg { display: block; flex: none; width: 21px; height: 21px; stroke: currentColor; stroke-width: 1.8;
+.settings-page h2, legend { margin: 23px 4px 10px; font-size: 14px; font-weight: 600; color: #a4eff0 }
+.settings-page svg:not(:where(.bridge svg, .logo)) { display: block; flex: none; width: 21px; height: 21px; stroke: currentColor; stroke-width: 1.8;
   fill: none; stroke-linecap: round; stroke-linejoin: round }
 .settings-page .back { display: grid; place-items: center; width: 48px; margin-left: -12px; flex: none }
 .settings-page .back svg { width: 24px; height: 24px }
@@ -94,7 +80,7 @@ section.settings-page { margin-top: 6px; min-height: calc(100% - 6px); padding-b
   content: ""; position: absolute; inset: 0 15px auto; height: 1px; background: #343946 }
 #manageProfiles, .profile { display: flex; align-items: center; text-align: left; gap: 12px; min-height: 72px;
   overflow-wrap: anywhere; padding: 12px 15px; font-weight: 600 }
-#manageProfiles { width: 100%; background: #1d212c; border-radius: 19px }
+#manageProfiles { margin-top: 13px; width: 100%; background: #1d212c; border-radius: 19px }
 #manageProfiles svg { margin-inline: 7px; color: #c1cbdf }
 .profile svg:last-child { margin-left: auto; color: #aeb8ca }
 #manageProfiles svg:last-child { width: 18px; margin: 0 0 0 auto }
@@ -103,7 +89,6 @@ section.settings-page { margin-top: 6px; min-height: calc(100% - 6px); padding-b
 .profile > span { min-width: 0 }
 .profile svg:first-child { width: 35px; height: 35px; padding: 7px; background: #2c3241; color: #c5cfdf; border-radius: 11px }
 .profile.active { background: linear-gradient(115deg,#20363e,#1b2b35) }
-.profile.active:disabled { opacity: 1 }
 .profile.active svg:first-child { background: #30525a }
 .profile.active svg { color: #a4eff0 }
 .profile.active strong::after { content: ""; display: inline-block; vertical-align: middle; width: 7px; height: 7px;
@@ -114,24 +99,26 @@ section.settings-page { margin-top: 6px; min-height: calc(100% - 6px); padding-b
 #currentProfile strong { font-size: 18px }
 #currentProfile:not(:has(~ #defaultPicker[hidden])) { border-bottom: 0; border-radius: 19px 19px 0 0 }
 #defaultPicker .modelCards { border-top: 0 }
-#switchProfile { padding-top: 20px }
-#switchTitle { margin: 0 4px 6px }
-#switchList { overflow-y: auto; background: #222734 }
-#switchManage { background: transparent; color: #a4eff0 }
+#switchProfile, #storageSheet { padding-top: 20px }
+#switchList, #newStorages { overflow-y: auto; background: #222734 }
+/* Names are edited in place, within the row of their connection. */
+.profile input { flex: 1; min-width: 0; padding: 0; background: none; outline: none; font-weight: 600 }
+label.profile { color: inherit }
+.profile[role=radio]:not([aria-checked=true]) .symbol:last-child { visibility: hidden }
+.profile[aria-checked=true] .symbol:last-child { color: #a4eff0 }
 .settings-page button:enabled:active { background: #283744 }
 input[type=checkbox] { vertical-align: middle; min-height: 0; width: 18px; height: 18px }
-input[type=password], select { width: 100%; margin-top: 6px }
-#connect, #talk { background: #a4eff0; color: #07252d }
-#forget, #addProfile { display: flex; align-items: center; gap: 10px; justify-content: center; background: transparent }
+select { width: 100%; margin-top: 6px }
+#talk { background: #a4eff0; color: #07252d }
+#forget, #addProfile, #switchAdd { display: flex; align-items: center; gap: 10px; justify-content: center; background: transparent }
 #forget { color: #ffb1b1 }
-#pairing p { margin: 0 0 18px; font-size: 14px }
-#pairing form { grid-template-columns: minmax(0, 1fr); gap: 10px }
-#editName, #addProfile { width: 100% }
+#switchAdd { color: #a4eff0 }
+#addProfile { width: 100% }
 #profileEditor { margin: 0 auto; height: 100dvh; max-height: 100dvh; overflow-y: auto; border-radius: 0; background: #101218;
   padding: calc(max(32px, env(safe-area-inset-top)) + 6px) 18px max(32px, env(safe-area-inset-bottom)) }
 #profileEditor > * { flex: none }
-#editLabel { margin: 12px 4px 0 }
-#profileHost, #profileStatus, #switchStatus { font-size: 14px; color: #bec4d7; overflow-wrap: anywhere }
+#editStorage { margin-top: 13px }
+#profileStatus, #switchStatus { font-size: 14px; color: #bec4d7; overflow-wrap: anywhere }
 #profileStatus, #switchStatus { color: #a4eff0 }
 :is(#profileStatus, #switchStatus).error { color: #ffb1b1 }
 :is(#profileStatus, #switchStatus):empty { display: none }

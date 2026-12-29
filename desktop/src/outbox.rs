@@ -493,20 +493,6 @@ mod tests {
     const ACCEPTED: &str = r#"{"output":{"messageId":"msg_a","attachments":[]}}"#;
 
     #[tokio::test]
-    async fn a_plugin_without_uploads_asks_for_an_update() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let server = format!("http://{}", listener.local_addr().unwrap());
-        let api = Client::authenticated(server, "test", true).unwrap();
-        let worker = std::thread::spawn(move || {
-            let (socket, _, _) = accept(&listener);
-            respond(socket, 200, r#"{"output":{"recent":[],"models":[]}}"#);
-        });
-        let failure = api.startup_models().await.err().unwrap();
-        assert_eq!(failure.detail, "Update the Voxpane plugin on this server");
-        worker.join().unwrap();
-    }
-
-    #[tokio::test]
     async fn only_an_unavailable_rpc_retries_the_same_upload() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let server = format!("http://{}", listener.local_addr().unwrap());

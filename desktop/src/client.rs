@@ -22,6 +22,7 @@ use tauri::Url;
 use zeroize::Zeroizing;
 
 pub mod startup;
+pub mod version;
 
 #[derive(Clone)]
 pub struct Upload {
@@ -85,6 +86,8 @@ pub fn pairing_url(text: &str) -> Result<Url> {
 pub async fn redeem(link: &str) -> Result<(String, Zeroizing<String>)> {
     let url = pairing_url(link)?;
     let server = url.origin().ascii_serialization();
+    let host = server.trim_start_matches("https://").to_owned();
+    let unreachable = || anyhow::anyhow!("Can’t reach {host}");
     let client = reqwest::Client::builder()
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
@@ -96,10 +99,11 @@ pub async fn redeem(link: &str) -> Result<(String, Zeroizing<String>)> {
         .header("Accept", "application/json")
         .send()
         .await
-        .map_err(|_| anyhow::anyhow!("Could not reach the pairing server"))?;
+        .map_err(|_| unreachable())?;
+    ensure!(!response.status().is_server_error(), unreachable());
     ensure!(
         response.status().is_success(),
-        "Pairing failed. Generate a fresh link."
+        "Link expired. Run the command again."
     );
     #[derive(serde::Deserialize)]
     struct Pair {
@@ -602,18 +606,6 @@ fn field<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
 }
 
 impl Client {
-    #[cfg(feature = "integration-test")]
-    pub fn mock(port: u16) -> Result<Self> {
-        Ok(Self {
-            http: reqwest::Client::builder().no_proxy().build()?,
-            uploader: reqwest::Client::builder().no_proxy().build()?,
-            server: format!("http://127.0.0.1:{port}"),
-            cache: None,
-            speed: Arc::new(AtomicUsize::new(100_000)),
-            uploads: Default::default(),
-        })
-    }
-
     pub fn authenticated(server: String, password: &str, local: bool) -> Result<Self> {
         let mut value = header::HeaderValue::from_str(&format!(
             "Basic {}",
@@ -691,10 +683,6 @@ impl Client {
     }
     pub async fn models(&self) -> Result<Catalog> {
         let output = self.rpc("models", json!({})).await?;
-        ensure!(
-            output["uploads"].is_string(),
-            "Update the Voxpane plugin on this server"
-        );
         let mut catalog: Catalog = serde_json::from_value(output)?;
         ensure!(
             catalog.models.iter().any(|m| m.audio),

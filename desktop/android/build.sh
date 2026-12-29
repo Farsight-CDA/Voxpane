@@ -25,6 +25,10 @@ if ! grep -q androidx.biometric "$gradle"; then
     implementation("androidx.credentials:credentials:1.6.0")\
     implementation("androidx.credentials:credentials-play-services-auth:1.6.0")' "$gradle"
 fi
+if ! grep -q play-services-code-scanner "$gradle"; then
+  sed -i '/^dependencies {/a\
+    implementation("com.google.android.gms:play-services-code-scanner:16.1.0")' "$gradle"
+fi
 if ! grep -q 'com.yubico.yubikit:fido:' "$gradle"; then
   sed -i '/^dependencies {/a\
     implementation("com.yubico.yubikit:android:3.4.0")\
@@ -43,6 +47,10 @@ if ! grep -q android.permission.NFC "$main/AndroidManifest.xml"; then
 fi
 if ! grep -q RECORD_AUDIO "$main/AndroidManifest.xml"; then
   sed -i '/android.permission.INTERNET/a\    <uses-permission android:name="android.permission.RECORD_AUDIO" />' "$main/AndroidManifest.xml"
+fi
+# Download the QR scanner together with the app.
+if ! grep -q mlkit.vision.DEPENDENCIES "$main/AndroidManifest.xml"; then
+  sed -i '/<\/application>/i\        <meta-data android:name="com.google.mlkit.vision.DEPENDENCIES" android:value="barcode_ui" />' "$main/AndroidManifest.xml"
 fi
 sed -i 's/<application$/<application android:allowBackup="false"/' "$main/AndroidManifest.xml"
 rules=gen/android/app/proguard-rules.pro

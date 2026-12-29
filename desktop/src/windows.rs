@@ -873,7 +873,7 @@ pub fn snapshot(
         let target = s.settings_switch.take();
         return Ok(
             json!({"settings":s.prefs,"windows":cfg!(windows),"status":s.shortcut_error.as_ref().or(s.notice.as_ref()).map_or("",String::as_str),"models":s.catalog.models,"connected":s.client.is_some(),
-                "tray":crate::tray::status(&s),"settingsPage":page,"switchTo":target,
+                "tray":crate::tray::status(&s),"pairing":s.progress.pairing.failure,"settingsPage":page,"switchTo":target,
                 "profiles":s.profiles,"connectionId":s.connection.id,"listeningModel":s.listener(),
                 "local":s.connection.local,"sessionOnly":s.connection.session_only,
                 "server":s.connection.server,"saved":s.connection.saved,"active":s.connection.active}),
@@ -1195,9 +1195,9 @@ async fn run(window: &Popup, op: &str, value: Value) -> Result<Value> {
     }
     if label == "settings" {
         match op {
-            "local" | "pair" | "select" | "remember" | "sessionOnly" | "forget" | "rename"
-            | "disconnect" => {
-                crate::connection::connect(app, op, &value).await?;
+            "pair" | "select" | "remember" | "sessionOnly" | "forget" | "rename" | "disconnect" => {
+                let connected = crate::connection::connect(app, op, &value).await?;
+                return Ok(json!(connected));
             }
             "autostart" => {
                 if let Some(enable) = value.as_bool() {
@@ -1210,6 +1210,15 @@ async fn run(window: &Popup, op: &str, value: Value) -> Result<Value> {
                 return Ok(json!(app.autolaunch().is_enabled()?));
             }
             "devices" => return Ok(json!(audio::devices()?)),
+            "clipboardText" => {
+                let read = || arboard::Clipboard::new()?.get_text();
+                let text = tokio::task::spawn_blocking(read).await?;
+                return Ok(json!(text.unwrap_or_default()));
+            }
+            "releases" => {
+                open::that_detached(crate::client::version::RELEASES)
+                    .context("Could not open your browser")?;
+            }
             "save" => save(app, serde_json::from_value(value)?)?,
             "refresh" => {
                 let catalog = connected(app)?.models().await?;

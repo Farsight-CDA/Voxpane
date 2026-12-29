@@ -1,4 +1,5 @@
 import { action, asset, snapshot, type Page, type Preferences, type Settings } from "./ipc"
+import { PAIR, bridge, pairingLink, problem, showProblem, showWaiting, terminal, type Failure, type Problem, type Step, type Target } from "./connect"
 import { modelPicker, modelSummary } from "./modelPicker"
 import { startModels } from "./start"
 import { answerDocument } from "./answer"
@@ -12,7 +13,7 @@ import { duration, showProgress } from "./progress"
 
 function $(id: "modifierDelay" | "feedbackDelay" | "feedbackRange" | "escapeDelay" | "escapeRange" | "link" | "launch" | "newName" | "profileName"): HTMLInputElement
 function $(id: "mic" | "quality" | "alwaysOnTop"): HTMLSelectElement
-function $(id: "stop" | "prev" | "next" | "pair" | "clear" | "pin" | "sessionModel" | "talk" | "attach"): HTMLButtonElement
+function $(id: "stop" | "prev" | "next" | "clear" | "pin" | "sessionModel" | "talk" | "attach"): HTMLButtonElement
 function $(id: string): HTMLElement
 function $(id: string) {
   const element = document.getElementById(id)
@@ -56,11 +57,16 @@ const defaults = modelPicker($("defaultPicker"), (model) => {
 $("generalTab").prepend(icon("settings"))
 $("connectionTab").prepend(icon("connections"))
 $("back").append(icon("back"))
+$("paste").append(icon("paste"))
 $("disconnect").prepend(icon("disconnected"))
+for (const id of ["switchAdd", "addProfile"]) $(id).prepend(icon("add"))
+$("remember").prepend(icon("passkey"))
+$("pairCommand").append(terminal(PAIR))
+$("protection").querySelector(".message")!.prepend(bridge("server", "done"))
 settingsTabs(() => {
   if (picking) picked()
   defaults.back()
-  closePage()
+  if (!connecting) closePage()
 })
 const modifier = /^(Alt|Control|Shift)(Left|Right)$/
 let pendingKey = ""
@@ -74,236 +80,268 @@ function gestures() {
   $("clear").disabled = !prefs.shortcut
 }
 let connecting = false
-let adding = false, editing = "", savingProfile = false, activeId: string | undefined, latest: Settings
+// The page within the list of connections
+let page: "list" | "edit" | "link" | "stage" | "save" = "list"
+// The connection being edited, or getting a new link
+let editing = "", renewing = ""
+let activeId: string | undefined, latest: Settings
+const profileOf = (id: string) => latest.profiles.entries.find(p => p.id === id)
 function message(text: string) {
   for (const status of document.querySelectorAll(".connectionMessage")) status.textContent = text
 }
-function selectMode(remote: boolean) {
-  $("localMode").setAttribute("aria-pressed", String(!remote))
-  $("remoteMode").setAttribute("aria-pressed", String(remote))
-  $("localPanel").hidden = remote
-  $("remotePanel").hidden = !remote
+function open(next: typeof page) {
+  page = next
   message("")
-  if (remote) $("link").focus()
-  else $("link").value = ""
-  preview()
-}
-$("localMode").onclick = () => selectMode(false)
-$("remoteMode").onclick = () => selectMode(true)
-$("link").onkeydown = (e) => {
-  if (e.key === "Enter") $("pair").click()
+  showConnections(latest)
 }
 function closePage() {
-  adding = false
-  editing = ""
-  selectMode(false)
-  showConnections(latest)
+  if (page === "edit") rename()
+  editing = renewing = ""
+  $("link").value = ""
+  linkChanged()
+  open("list")
 }
 // Return to the list of connections from one of its pages.
 function back() {
-  if ($("connection").hidden || connecting || $("pageHeader").hidden) return false
+  if ($("connection").hidden || connecting || page === "list") return false
   closePage()
   return true
 }
 $("back").onclick = back
-$("addProfile").onclick = () => addConnection(false)
+
 const menu = $("switchMenu")
 menu.addEventListener("beforetoggle", event => {
   if ((event as ToggleEvent).newState !== "open") return
-  const row = $("switch").parentElement!.getBoundingClientRect()
+  const row = $("switch").getBoundingClientRect()
   menu.style.cssText = `left:${row.left}px; top:${row.bottom + 6}px; width:${row.width}px`
 })
-async function switchTo(id: string) {
-  await connectionAction(() => action("select", { id }), "")
+async function switchTo(id: string, accepted?: string) {
+  await connectionAction(() => action("select", { id, accepted }), "")
   // Leave the menu open to choose another connection after a failed switch.
   const done = latest.active && latest.connectionId === id
   if (done || !latest.active) menu.hidePopover()
   return done
 }
-$("applyName").onclick = () => {
-  const profile = { id: editing, name: $("profileName").value }
-  return connectionAction(() => action("rename", profile))
+function rename() {
+  const id = editing, name = $("profileName").value.trim()
+  if (!name || profileOf(id)?.name === name) return
+  return connectionAction(() => action("rename", { id, name }), "")
 }
+$("profileName").onkeydown = e => { if (e.key === "Enter") back() }
 $("removeProfile").onclick = () => {
-  const id = editing
-  if ($("removeHint").textContent) return connectionAction(() => action("forget", { id }))
-  $("removeHint").textContent = "Remove this connection and its saved settings from this computer?"
-  $("removeProfile").textContent = "Confirm removal"
-}
-$("saveLater").onclick = () => {
-  savingProfile = true
-  $("saveLater").hidden = true
-  $("protection").hidden = false
-  $("newName").focus()
-}
-function preview() {
-  let origin = ""
-  try {
-    const url = new URL($("link").value.trim())
-    if (url.protocol === "https:" && !url.username && !url.password && !url.search && !url.hash &&
-        /^\/auth\/connect\/[\w-]+$/.test(url.pathname))
-      origin = url.origin
-  } catch {}
-  $("destination").textContent = origin ? `Connect to ${origin}` : $("link").value ? "Enter a valid HTTPS pairing link." : ""
-  $("pair").disabled = connecting || !origin
-}
-$("link").oninput = preview
-$("pair").onclick = () => {
-  const link = $("link").value
-  return connectionAction(() => action("pair", { link }))
-}
-$("remember").onclick = () => {
-  const name = $("newName").value
-  return connectionAction(
-    () => action("remember", { name }),
-    "Create your passkey, then confirm it to encrypt the connection.",
-  )
+  const id = editing, button = $("removeProfile")
+  if (!button.classList.contains("confirm")) {
+    button.classList.add("confirm")
+    button.textContent = "Remove from this computer"
+    return
+  }
+  return connectionAction(async () => {
+    if (latest.active && latest.connectionId === id) await action("disconnect")
+    await action("forget", { id })
+  }).then(() => { if (!profileOf(id)) open("list") })
 }
 $("disconnect").onclick = () => {
   menu.hidePopover()
   return connectionAction(() => action("disconnect"), "Disconnecting…")
 }
-for (const op of ["local", "sessionOnly"] as const) {
-  $(op).onclick = () => connectionAction(() => action(op))
+
+// A pairing link works only once. Keep it until the connection succeeds, so that it can be tried again.
+function askForLink(id = "") {
+  menu.hidePopover()
+  if ($("connection").hidden) $("connectionTab").click()
+  renewing = id
+  open("link")
+  $("link").focus()
 }
-async function connectionAction(run: () => Promise<void>, progress = "Working…") {
+$("addProfile").onclick = $("switchAdd").onclick = () => askForLink()
+function linkChanged(reason = "") {
+  $("linkError").textContent = reason
+  $("link").toggleAttribute("aria-invalid", !!reason)
+  ;($("submitLink") as HTMLButtonElement).disabled = !$("link").value.trim()
+}
+$("link").oninput = () => linkChanged()
+$("link").onkeydown = e => { if (e.key === "Enter") return pair() }
+$("paste").onclick = async () => {
+  $("link").value = (await action("clipboardText")).trim()
+  linkChanged()
+  $("link").focus()
+}
+async function pair(accepted?: string) {
+  const parsed = pairingLink($("link").value)
+  if ("error" in parsed) return linkChanged(parsed.error)
   if (connecting) return
   connecting = true
-  const controls = document.querySelectorAll<HTMLButtonElement | HTMLInputElement>("#current button:enabled, #connection button:enabled, #link")
+  linkChanged()
+  const id = renewing, name = profileOf(id)?.name ?? parsed.host
+  showWaiting($("pairStage"), name, "server", [{ label: "Cancel", quiet: true, run: () => action("cancelConnect") }])
+  open("stage")
+  let connected = false, failure = ""
+  try {
+    await saving
+    connected = await action("pair", { link: parsed.link, id, accepted })
+  } catch (e) {
+    failure = String(e)
+  }
+  connecting = false
+  await refresh()
+  if (connected) {
+    $("link").value = ""
+    linkChanged()
+    // Only Windows can keep a remote connection.
+    if (!latest.windows) return $("currentTab").click()
+    $("newName").value = name
+    open("save")
+    if (id) await remember()
+  } else if (latest.pairing) {
+    const { pairing } = latest
+    const found = problem({ name }, pairing)
+    const choices = solutions(found, () => void pair(), accept => void pair(accept), () => {
+      $("link").value = ""
+      askForLink(id)
+    })
+    showProblem($("pairStage"), found, pairing, choices)
+  } else {
+    askForLink(id)
+    linkChanged(failure)
+  }
+}
+$("submitLink").onclick = () => pair()
+function solutions(found: Problem, retry: () => void, accept: (plugin: string) => void, renew: () => void): Step[] {
+  const { fix, accept: plugin } = found
+  return [
+    fix === "download" ? { label: "Download", run: () => action("releases") }
+      : fix === "pair" ? { label: "Reconnect", run: renew }
+      : { label: "Try again", run: retry },
+    ...(fix === "download" ? [{ label: "Try again", secondary: true, run: retry }] : []),
+    ...(plugin ? [{ label: "Connect anyway", quiet: true, run: () => accept(plugin) }] : []),
+  ]
+}
+async function remember() {
+  const name = $("newName").value
+  await connectionAction(() => action("remember", { name }).then(() => {}), "Create your passkey, then confirm it.")
+  if (latest.saved) $("currentTab").click()
+}
+$("remember").onclick = remember
+$("newName").onkeydown = e => { if (e.key === "Enter") return remember() }
+$("sessionOnly").onclick = async () => {
+  await connectionAction(() => action("sessionOnly"))
+  $("currentTab").click()
+}
+$("saveLater").onclick = () => {
+  $("connectionTab").click()
+  $("newName").value = profileOf(latest.connectionId)?.name ?? host(latest)
+  open("save")
+}
+async function connectionAction(run: () => Promise<unknown>, progress = "Working…") {
+  if (connecting) return
+  connecting = true
+  const controls = document.querySelectorAll<HTMLButtonElement | HTMLInputElement>(
+    "#current > button:enabled, #currentConnection > button:enabled, #currentStage button:enabled, #connection button:enabled, #connection input:enabled")
   for (const control of controls) control.disabled = true
   message(progress)
-  $("link").value = ""
   try {
     await saving
     await run()
-    adding = false
-    editing = ""
     message("")
     await refresh()
   } catch (e) {
     await refresh()
-    message(latest.tray.failure && !adding && !editing ? "" : String(e))
+    // The current connection and the menu explain a failed connection themselves.
+    message(latest.tray.failure && page === "list" ? "" : String(e))
   } finally {
     connecting = false
     for (const control of controls) control.disabled = false
+    linkChanged()
     showConnections(latest)
-    preview()
   }
 }
 
 function editProfile(id: string) {
-  const profile = latest.profiles.entries.find(p => p.id === id)
-  if (!profile) return
   editing = id
-  adding = false
-  $("profileName").value = profile.name
-  $("removeProfile").hidden = latest.active && latest.connectionId === id
-  $("removeProfile").textContent = "Remove connection…"
-  $("removeHint").textContent = ""
-  showConnections(latest)
+  $("profileName").value = profileOf(id)!.name
+  $("removeProfile").textContent = "Remove"
+  $("removeProfile").classList.remove("confirm")
+  open("edit")
   $("profileName").focus()
 }
 
 const host = (s: Settings) => s.server ? new URL(s.server).host : ""
 
+let stage = ""
+function showStage(view: HTMLElement | null, state: unknown, render: (view: HTMLElement) => void) {
+  const next = view ? JSON.stringify(state) : ""
+  $("currentStage").hidden = !view
+  // Keep the focus and running animations while nothing changes.
+  if (stage === next) return
+  stage = next
+  if (view) render(view)
+}
 function selectedProfile(s: Settings) {
   const t = s.tray
-  const selected = s.profiles.entries.find(p => p.id === t.id)
+  const selected = profileOf(t.id)
   const active = s.active && s.connectionId === t.id
-  const ready = active && t.kind === "ready"
   const others = s.profiles.entries.some(p => p.id !== t.id)
-  $("currentConnection").dataset.state = t.kind
+  const target: Target = { name: selected?.name || (active && host(s)) || "Not connected", local: selected ? selected.local : s.local }
+  $("current").dataset.state = t.kind
   const toggle = $("switch") as HTMLButtonElement
-  toggle.querySelector(".tone")!.replaceChildren(icon(t.kind))
+  toggle.querySelector(".tone")!.replaceChildren(icon(target.local ? "local" : "server"))
   toggle.querySelector(":scope > svg")?.remove()
-  toggle.disabled = !others && !s.active
-  toggle.title = toggle.disabled ? "" : others ? "Switch connection" : "Connection options"
-  if (!toggle.disabled) toggle.append(icon(others ? "swap" : "down"))
-  // The sidebar has the name.
+  toggle.append(icon("swap"))
+  toggle.title = "Switch connection"
+  // Without another connection, only the problem below matters.
+  toggle.hidden = !active && (t.switching || !others)
+  $("selectedName").textContent = target.name
+  $("selectedState").textContent = active ? t.text : ""
   const tab = $("currentTab")
   tab.querySelector("svg")?.remove()
-  tab.prepend(icon((selected ? selected.local : s.active && s.local) ? "local" : "server"))
-  $("currentName").textContent = tab.title = selected?.name || (active && host(s)) || "Not connected"
-  $("currentName").classList.toggle("online", ready)
-  $("selectedState").textContent = t.text
-  $("selectedHost").textContent = !selected && !active ? "Choose a connection"
-    : (selected ? selected.local : s.local) ? "This computer"
-    : [active && selected && host(s), selected ? "Passkey" : "Session only"].filter(Boolean).join(" · ")
-  const primary = $("selectedAction") as HTMLButtonElement
-  // Disconnect is in the menu.
-  primary.hidden = !t.command || t.command === "disconnect" || !selected
-  primary.disabled = t.command !== "cancel" && (connecting || t.switching)
-  primary.classList.toggle("highlight", !t.switching)
-  primary.textContent = t.command === "connections" ? "Try again" : t.action
-  primary.onclick = () => {
-    if (t.command === "cancel") return action("cancelConnect")
-    if (t.command === "pair") return addConnection(true)
-    return switchTo(t.id)
-  }
-  const elsewhere = t.failure && t.failure.id !== t.id && s.profiles.entries.find(p => p.id === t.failure!.id)
+  tab.prepend(icon(target.local ? "local" : "server"))
+  $("currentName").textContent = tab.title = target.name
+  tab.classList.toggle("online", active && t.kind === "ready")
+  const elsewhere = t.failure && t.failure.id !== t.id && profileOf(t.failure.id)
   $("switchFailure").textContent = elsewhere ? `Can’t connect to ${elsewhere.name}: ${t.failure!.detail}` : ""
-  $("connectionHint").textContent = ""
-  $("technical").hidden = true
-  if (!selected) return
-  const failure = t.failure?.id === selected.id ? t.failure : null
-  const hints: Record<string, string> = {
-    offline: "Check your network and make sure OpenCode is running.",
-    denied: selected.local ? "Check access to the local OpenCode service." : `Check your access to ${selected.name} or pair again with a new link.`,
-    locked: "Use your passkey to unlock this connection.",
-    local: "Start OpenCode on this computer, then try again.",
-    models: "Check the Voxpane plugin and available audio models.",
-    retry: "Voxpane will try to reconnect automatically.",
+  const connect = (accepted?: string) => void switchTo(t.id, accepted)
+  if (active || !selected) showStage(null, null, () => {})
+  else if (t.switching) {
+    const cancel = t.command === "cancel"
+    showStage($("currentStage"), [t.id, cancel, t.text], view => showWaiting(view, target.name, target.local ? "local" : "server",
+      cancel ? [{ label: "Cancel", quiet: true, run: () => action("cancelConnect") }] : [], t.kind === "connecting" ? "" : t.text))
+  } else {
+    const failure: Failure | null = t.failure?.id === t.id ? t.failure : null
+    const unlock = t.kind === "locked"
+    const found: Problem = failure && !unlock ? problem(target, failure)
+      : { icon: unlock ? "locked" : target.local ? "local" : "server", title: unlock ? `${target.name} is locked` : "Disconnected", hint: failure?.detail, fix: "retry" }
+    const choices = failure && !unlock ? solutions(found, () => connect(), connect, () => askForLink(t.id))
+      : [{ label: unlock ? "Unlock" : "Connect", run: () => connect() }]
+    showStage($("currentStage"), [t.id, target, failure, unlock], view => showProblem(view, found, unlock ? null : failure, choices))
   }
-  $("connectionHint").textContent = hints[t.kind] || ""
-  const details = $("technical") as HTMLDetailsElement
-  details.hidden = !failure
-  if (!failure || details.dataset.profile !== selected.id) details.open = false
-  details.dataset.profile = selected.id
-  const list = details.querySelector("dl")!
-  list.replaceChildren()
-  if (!failure) return
-  function row(key: string, value: string) {
-    const dt = document.createElement("dt"), dd = document.createElement("dd")
-    dt.textContent = key
-    dd.textContent = value
-    list.append(dt, dd)
-  }
-  if (failure.server) row("Server", new URL(failure.server).host)
-  const m = failure.models
-  if (m) row("Request", "models")
-  row(m ? "Response" : "Details", failure.detail)
-  if (m) row("Attempts", `${m.attempts} in ${(m.elapsedMs / 1000).toFixed(1)} s`)
 }
 
-function addConnection(remote: boolean) {
-  if ($("connection").hidden) $("connectionTab").click()
-  adding = true
-  editing = ""
-  showConnections(latest)
-  selectMode(remote || latest.profiles.entries.some(p => p.local))
-}
-
-function profileRow(s: Settings, p: Settings["profiles"]["entries"][number], end: string, open: () => void) {
-  const row = document.createElement("button")
+function profileRow(s: Settings, p: Settings["profiles"]["entries"][number], end: string, open?: () => void) {
+  const row = document.createElement(open ? "button" : "div") as HTMLButtonElement
   row.className = "profile"
   const info = document.createElement("span")
   const title = document.createElement("b")
+  const active = s.active && s.connectionId === p.id
   title.textContent = p.name
-  const detail = document.createElement("small")
-  detail.textContent = p.local ? "This computer" : "Passkey"
-  if (p.id === s.tray.failure?.id) {
-    detail.textContent = s.tray.failure.detail
-    detail.className = "failed"
+  info.append(title)
+  const failed = p.id === s.tray.failure?.id
+  const detail = failed ? s.tray.failure!.detail : active && !p.local && host(s) !== p.name ? host(s) : ""
+  if (detail) {
+    const small = document.createElement("small")
+    small.textContent = detail
+    small.classList.toggle("failed", failed)
+    info.append(small)
   }
-  info.append(title, detail)
   row.append(icon(p.local ? "local" : "server"), info)
   if (end) row.append(icon(end))
-  if (s.active && s.connectionId === p.id) {
+  if (active) {
     title.classList.toggle("online", s.connected)
     row.setAttribute("aria-current", "true")
   }
-  row.disabled = connecting || s.tray.switching || s.tray.recording
-  row.onclick = open
+  if (open) {
+    row.disabled = connecting || s.tray.switching || s.tray.recording
+    row.onclick = open
+  }
   return row
 }
 
@@ -311,56 +349,48 @@ function showConnections(s: Settings) {
   latest = s
   const t = s.tray
   const entries = s.profiles.entries
-  const empty = !entries.length && !s.active
-  const page = adding || empty ? "setup" : editing ? "editProfile" : "manage"
-  for (const id of ["setup", "editProfile", "manage"]) $(id).hidden = id !== page
-  $("pageHeader").hidden = page === "manage" || empty
-  $("setupTitle").hidden = !empty
-  $("pageTitle").textContent = editing ? "Edit connection" : "Add connection"
-  $("currentTab").hidden = $("currentHeading").hidden = empty
+  if (page === "save" && (!s.active || s.saved)) page = "list"
+  if (page === "edit" && !profileOf(editing)) page = "list"
+  for (const [id, name] of [["manage", "list"], ["editProfile", "edit"], ["linkForm", "link"], ["pairStage", "stage"], ["protection", "save"]])
+    $(id).hidden = page !== name
+  $("pageHeader").hidden = page === "save"
+  $("back").hidden = page === "list"
+  ;($("back") as HTMLButtonElement).disabled = connecting
+  const renewed = profileOf(renewing)?.name
+  $("pageTitle").textContent = page === "list" ? "Connections"
+    : page === "edit" ? profileOf(editing)!.name
+    : renewed ? `Reconnect ${renewed}` : "Add connection"
   if ($("current").hidden) menu.hidePopover()
   const busy = connecting || t.switching || t.recording
-  for (const id of ["addProfile", "disconnect"]) ($(id) as HTMLButtonElement).disabled = busy
-  $("localMode").hidden = entries.some((p) => p.local)
+  for (const id of ["addProfile", "switchAdd", "disconnect"]) ($(id) as HTMLButtonElement).disabled = busy
   selectedProfile(s)
-  $("profiles").replaceChildren(...entries.map(p => profileRow(s, p, "chevron", () => editProfile(p.id))))
+  $("profiles").replaceChildren(...entries.map(p => profileRow(s, p, p.local ? "" : "chevron", p.local ? undefined : () => editProfile(p.id))))
   $("switchList").replaceChildren(...entries.map(p => {
     const active = s.active && s.connectionId === p.id
     return profileRow(s, p, active ? "check" : "", () => active ? menu.hidePopover() : void switchTo(p.id))
   }))
   $("disconnect").hidden = !s.active
-  $("account").hidden = !s.active || s.saved
-  const canSave = s.windows && s.active && !s.saved
-  $("protection").hidden = !canSave || (s.sessionOnly && !savingProfile)
-  $("saveLater").hidden = !canSave || !s.sessionOnly || savingProfile
+  $("saveLater").hidden = !s.windows || !s.active || s.saved
 }
 function configure(s: Settings, opened = false) {
   document.body.classList.add("settings")
   $("settings").hidden = false
-  // Continue with a new connection on its own page. It may still have to be saved.
-  const added = !$("setup").hidden && !!s.connectionId && activeId !== s.connectionId
   if (activeId !== s.connectionId) {
     activeId = s.connectionId
-    savingProfile = adding = false
-    editing = ""
-    $("newName").value = host(s)
     prefs = s.settings
   }
   showConnections(s)
-  const tab = $("currentTab").hidden ? "connectionTab" : "currentTab"
-  if (s.settingsPage || !initialized || opened || added || (tab === "connectionTab" && !$("current").hidden)) {
-    $(tab).click()
-    if (s.settingsPage === "add" || s.settingsPage === "pair") addConnection(s.settingsPage === "pair")
-    // Without a selected connection, there is nothing to do except choose one.
-    if (s.settingsPage === "connections" && !s.active && !s.profiles.entries.some(p => p.id === s.tray.id)) menu.showPopover()
+  if (s.settingsPage || !initialized || opened) {
+    $("currentTab").click()
+    if (s.settingsPage === "pair") askForLink(s.tray.id)
   }
-  $("title").textContent = "Voxpane — Settings"
+  $("title").textContent = "Voxpane"
   $("status").textContent = ["Ready", "Connecting…", "Disconnected"].includes(s.status) ? "" : s.status
   if (!initialized) prefs = s.settings
   $("alwaysOnTop").value = prefs.always_on_top == null ? "ready" : prefs.always_on_top ? "always" : "never"
   $("quality").value = prefs.quality
   // While switching, the header already shows the next connection.
-  $("defaultPicker").hidden = !s.models.length || (s.active && s.tray.id !== s.connectionId)
+  $("defaultPicker").hidden = !s.models.length || !s.active || s.tray.id !== s.connectionId
   defaults.render(s.models, prefs.model || s.models[0]?.id || "", s.listeningModel, s.connectionId)
   const requested = wanted, created = !initialized
   wanted = ""

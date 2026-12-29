@@ -20,6 +20,7 @@ from urllib.parse import parse_qs, urlparse
 from PIL import Image
 
 calls = []
+checked = []
 followed = []
 objects = {}
 parts = {}
@@ -135,7 +136,12 @@ class API(BaseHTTPRequestHandler):
         if offline.is_set():
             return self.connection.shutdown(socket.SHUT_RDWR)
         calls.append(op)
-        if op == "models":
+        if op == "version":
+            # The connection has to check this before anything else.
+            assert calls.pop() == op
+            checked.append(op)
+            self.reply(output={"version": os.environ["VOXPANE_VERSION"]})
+        elif op == "models":
             self.reply(output={"models": [
                 {"id": model, "name": "Test", "variants": ["high"], "audio": True},
                 {"id": "test/text", "name": "Text agent", "variants": [], "audio": False},
@@ -282,7 +288,6 @@ def keys(*names):
 
 server = ThreadingHTTPServer(("127.0.0.1", 0), API)
 threading.Thread(target=server.serve_forever, daemon=True).start()
-os.environ["VOXPANE_TEST_PORT"] = str(server.server_port)
 children = []
 launchers = []
 install = home / ".local/share/Voxpane-Test"
@@ -347,7 +352,7 @@ try:
     run("xset", "r", "off")
     assert launch(1).wait(timeout=20) == 0
     assert version() == "1"
-    # The first launch opens the settings, which load the models once more.
+    # The first launch connects to this computer and opens the settings, which load the models once more.
     eventually(lambda: calls.count("models") >= 2)
     time.sleep(1)
     # Configuring a conversation is local until the first recording.
@@ -363,13 +368,10 @@ try:
     assert "voice_send" not in calls and "create_session" not in calls, calls
     run("pactl","set-source-mute","mic","0")
     profiles = home / ".config/de.farsight-cda.voxpane/profiles.json"
-    # "Connect locally" saves the first connection.
     screenshot("settings")
-    run("xdotool","mousemove","700","447","click","1")
-    eventually(profiles.exists)
-    time.sleep(.5)
     saved = json.loads(profiles.read_text())
     assert len(saved["entries"]) == 1 and saved["entries"][0]["local"]
+    assert saved["selected"] == saved["entries"][0]["id"] and checked
     assert "fixture" not in profiles.read_text()
     before=run("xdotool","getwindowfocus")
     record()

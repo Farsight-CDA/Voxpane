@@ -84,8 +84,12 @@ try {
           }
           return { profiles: window.profiles, selected: window.selected }
         }
+        if (op === "scan" || op === "clipboardText") return { text: window.text }
+        if (op === "releases") window.visited = op
+        if (op === "cancelConnect") window.cancel?.()
         if (op === "connect") {
           window.target = input.id
+          window.accepted = input.accepted
           await window.connectDelay
           if (window.failure) return { id: input.id, profiles: window.profiles, failure: window.failure }
         }
@@ -102,11 +106,17 @@ try {
         }
         if (op === "pair") {
           window.paired = input
-          window.profiles.push({ id: "two", name: input.name, mode: "session", server: "https://other.example" })
+          if (window.holdPair && await new Promise(resolve => {
+            window.cancel = () => resolve(true)
+            window.finishPair = () => resolve(false)
+          })) return null
+          if (window.expired) throw "Link expired. Run the command again."
+          const known = window.profiles.find(p => p.id === input.id)
+          if (!known) window.profiles.push({ id: "two", name: input.name, mode: "session", server: "https://other.example" })
+          if (window.failure) return { id: "two", profiles: window.profiles, failure: window.failure }
         }
         if (op === "connect" || op === "pair") return {
-          id: op === "pair" ? "two" : input.id || "one", profiles: window.profiles,
-          warning: op === "pair" ? "Provider unavailable. Session only. Retry in Settings." : "",
+          id: input.id || (op === "pair" ? "two" : "one"), profiles: window.profiles, warning: "",
           server: op === "pair" ? "https://other.example" : "https://example.org", models: [
           { id: "voice/a", name: "A", variants: ["high"], audio: true },
           { id: "voice/b", name: "B", variants: ["low", "max"], audio: true },
@@ -276,8 +286,8 @@ try {
   const currentProfile = page.locator("#currentProfile")
   await currentProfile.getByText("Devbox").waitFor()
   await manage.waitFor()
-  // There is nothing to switch to with a single connection.
-  assert.ok(await currentProfile.getByRole("button").isDisabled())
+  // Even a single connection leads to adding another one.
+  assert.ok(await currentProfile.getByRole("button").isEnabled())
   assert.equal(await page.getByRole("tab").count(), 0)
   const version = page.locator("#version")
   assert.ok(await version.textContent())
@@ -1484,40 +1494,95 @@ try {
   assert.equal(saved.listeningModel, "voice/c")
   await manage.tap()
   await page.tap("#addProfile")
-  // System back returns to Connections and drops the pairing link.
-  await page.fill("input[type=password]", "https://other.example/auth/connect/test")
   assert.equal(await page.evaluate(() => window.settingsBackEnabled), true)
-  await page.evaluate(() => window.dispatchEvent(new Event("settings-back")))
+  await back()
   await page.locator("#connections").waitFor()
-  assert.equal(await page.evaluate(() => window.settingsBackEnabled), true)
   await page.tap("#addProfile")
-  assert.equal(await page.inputValue("input[type=password]"), "")
-  assert.equal(await page.locator("#pairStorage input").count(), 4)
-  await page.fill("#profileName", "Other server")
-  await page.fill("input[type=password]", "https://other.example/auth/connect/test")
-  await page.tap("#pairStorage input[value=session]")
-  assert.equal(await page.textContent("#connect"), "Connect")
-  await page.tap("#pairStorage input[value=passkey]")
-  await page.tap("#connect")
-  await page.getByText(/Provider unavailable/).waitFor()
-  assert.equal(await page.evaluate(() => window.paired.mode), "passkey")
+  const step = name => page.locator("section:not([hidden])").getByRole("button", { name }).tap()
+  const linkError = text => page.locator("#linkError").getByText(text).waitFor()
+  // The QR code lists every address of the server. Only HTTPS works from here.
+  const qr = (...urls) => JSON.stringify({ code: "abc_1", urls })
+  for (const [text, hint] of [
+    ["hello", "This is not a pairing link."],
+    [qr("http://127.0.0.1:4096"), "This link only works on the server itself."],
+    [qr("http://127.0.0.1:4096", "http://192.168.0.4:4096"), "Voxpane needs HTTPS. Run opencode pair --remote."],
+  ]) {
+    await page.evaluate(text => { window.text = text }, text)
+    await step("Scan QR code")
+    await linkError(hint)
+  }
+  assert.equal(await page.evaluate(() => window.paired), undefined)
+  // Closing the scanner changes nothing.
+  await page.evaluate(() => { window.text = undefined })
+  await step("Scan QR code")
+  assert.ok(await page.locator("#pairing").isVisible())
+  await page.evaluate(text => { window.text = text; window.holdPair = true }, qr("http://127.0.0.1:4096", "https://other.example/"))
+  await step("Scan QR code")
+  await page.locator("#stageView").getByText("other.example").waitFor()
+  assert.deepEqual(await page.evaluate(() => window.paired),
+    { link: "https://other.example/auth/connect/abc_1", id: "", name: "other.example", mode: "session" })
+  await step("Cancel")
+  await page.locator("#pairing").waitFor()
+  await page.evaluate(() => {
+    window.holdPair = false
+    window.expired = true
+    window.text = " https://other.example/auth/connect/test\n"
+  })
+  await step("Paste link")
+  await linkError("Link expired. Run the command again.")
+  // The link is used up once it was accepted. Trying again only needs the connection.
+  const fail = failure => page.evaluate(failure => { window.failure = failure }, { attempts: 1, elapsedMs: 90, detail: "Failed", ...failure })
+  await page.evaluate(() => { window.expired = false })
+  await fail({ missing: true })
+  await step("Paste link")
+  await page.getByText("Voxpane plugin missing").waitFor()
+  await page.locator("#stageView").getByText(/^opencode plugin add/).waitFor()
+  const versions = { app: "0.12.0", plugin: "0.11.4", older: "plugin", compatible: false }
+  await fail({ versions })
+  await step("Try again")
+  await page.getByText("Update the plugin").waitFor()
+  // Only a different patch version can be used anyway.
+  assert.equal(await page.getByText("Connect anyway").count(), 0)
+  await fail({ versions: { ...versions, plugin: "0.12.3", older: "app", compatible: true } })
+  await step("Try again")
+  await page.getByText("Update Voxpane").waitFor()
+  await step("Download")
+  await page.waitForFunction(() => window.visited === "releases")
+  await page.evaluate(() => { window.failure = null })
+  await step("Connect anyway")
+  // A new connection gets its name and protection after it works.
+  await page.locator("#naming").waitFor()
+  assert.deepEqual(await page.evaluate(() => [window.target, window.accepted]), ["two", "0.12.3"])
+  await page.fill("#newName", "Other server")
+  await page.locator("#newStorage").getByText("Device unlock").tap()
+  await page.locator("#newStorages").getByText("Passkey").tap()
+  await page.evaluate(() => { window.cancelUnlock = true })
+  await step("Done")
+  await page.locator("#saveError").getByText("Cancelled").waitFor()
+  await page.evaluate(() => { window.cancelUnlock = false })
+  await step("Done")
+  await idle()
+  assert.equal(await page.evaluate(() => window.profiles[1].mode), "passkey")
   await settings.tap()
-  await currentProfile.getByText("other.example · Session only").waitFor()
-  assert.equal(await page.locator("#editStorage").isVisible(), false)
+  await currentProfile.getByText("other.example", { exact: true }).waitFor()
   const configure = name => page.getByRole("button", { name: `Connection settings: ${name}` }).tap()
   await manage.tap()
   await configure("Other server")
+  const protection = page.locator("#editStorage [aria-checked=true]")
+  const protect = async name => {
+    await page.locator("#editStorage").getByText(name).tap()
+    await protection.getByText(name).waitFor()
+  }
   await page.evaluate(() => { window.cancelUnlock = true })
-  await page.tap("#editStorage input[value=yubikey]")
-  await page.getByText(/Cancelled/).waitFor()
-  assert.ok(await page.locator("#editStorage input[value=session]").isChecked())
-  assert.equal(await page.evaluate(() => window.profiles[1].mode), "session")
+  await page.locator("#editStorage").getByText("YubiKey").tap()
+  await page.locator("#profileStatus").getByText(/Cancelled/).waitFor()
+  assert.equal(await protection.innerText(), "Passkey")
+  assert.equal(await page.evaluate(() => window.profiles[1].mode), "passkey")
   await page.evaluate(() => { window.cancelUnlock = false })
-  await page.tap("#editStorage input[value=yubikey]")
-  await page.getByText("Connection updated").waitFor()
+  await protect("Don’t save")
   await page.evaluate(() => window.dispatchEvent(new Event("settings-back")))
   await page.locator("#profileEditor").waitFor({ state: "hidden" })
-  await page.locator("#profileList").getByText("other.example · YubiKey").waitFor()
+  await page.locator("#profileList").getByText("other.example · Not saved").waitFor()
   assert.equal(await page.locator("#profileList button").count(), 2)
   await page.tap("#backSettings")
   // Connections are switched from the current one. A failure keeps it and the list.
@@ -1541,14 +1606,13 @@ try {
   await idle()
   assert.equal(await sheetOpen(), false)
   await settings.tap()
-  await currentProfile.getByText("example.org · Device unlock").waitFor()
+  await currentProfile.getByText("example.org", { exact: true }).waitFor()
   await manage.tap()
   await configure("Other server")
-  await page.tap("#editStorage input[value=device]")
-  await page.getByText("Connection updated").waitFor()
+  await protect("Device unlock")
   await page.fill("#editName", "Staging")
   await page.tap("#closeProfile")
-  await page.locator("#profileList").getByText("other.example · Device unlock").waitFor()
+  await page.locator("#profileList").getByText("Staging").waitFor()
   assert.match(await page.locator("#profileList [aria-current]").innerText(), /Devbox/)
   await configure("Staging")
   await page.tap("#forget")
@@ -1570,7 +1634,7 @@ try {
     window.selected = "two"
   })
   await page.reload()
-  await page.locator("#targetName").getByText("Home").waitFor()
+  await page.locator("#stageView").getByText("Home").waitFor()
   assert.equal(await page.evaluate(() => window.target), "two")
   const shots = async name => {
     if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/android-${name}.png`, animations: "disabled" })
@@ -1590,50 +1654,59 @@ try {
   await page.reload()
   await page.tap("#startupSettings")
   await page.tap("#done")
-  await page.locator("#connecting").waitFor()
+  await page.locator("#stageView").getByText("Cancel").waitFor()
   await page.evaluate(() => {
     window.failure = { status: 503, detail: "503 Service Unavailable", network: true, attempts: 4, elapsedMs: 9050 }
     window.finishConnect()
   })
-  await page.getByText("Can't reach Home").waitFor()
-  assert.equal(await page.locator("#technical").evaluate(d => d.open), false)
-  assert.equal(await page.locator("#connectError button").first().innerText(), "Try again")
+  await page.getByText("Can’t reach Home").waitFor()
+  const details = page.locator("#stageView details")
+  assert.equal(await details.evaluate(d => d.open), false)
   await shots("unreachable")
-  await page.tap("#technical summary")
+  await details.locator("summary").tap()
   await page.getByText("503 Service Unavailable").waitFor()
   await page.getByText("4 in 9.1 s").waitFor()
   await shots("details")
   await page.evaluate(() => {
     window.failure = { status: 401, detail: "401 Unauthorized", network: false, attempts: 1, elapsedMs: 91 }
   })
-  assert.equal(await page.locator("#connectionSettings").innerText(), "Switch connection")
-  await page.tap("#connectionSettings")
+  await step("Switch connection")
   await page.locator("#switchList").getByText("Devbox").waitFor()
   await back()
   assert.equal(await sheetOpen(), false)
-  await page.tap("#tryAgain")
-  await page.getByText("Home denied access").waitFor()
-  assert.equal(await page.locator("#connectError button").first().innerText(), "Connection settings")
-  assert.equal(await page.locator("#technical").evaluate(d => d.open), false)
+  await step("Try again")
+  await page.getByText("Home needs a new link").waitFor()
   assert.equal(await page.evaluate(() => window.target), "two")
   await shots("denied")
-  await page.tap("#connectionSettings")
+  await page.tap("#startupSettings")
+  await manage.tap()
   await page.locator("#profileList").getByText("Devbox").waitFor()
   await back()
   await manage.waitFor()
-  await manage.tap()
-  await page.tap("#addProfile")
   await back()
-  await page.locator("#connections").waitFor()
-  await back()
-  await manage.waitFor()
-  await back()
-  await page.getByText("Home denied access").waitFor()
+  await page.getByText("Home needs a new link").waitFor()
   await page.waitForFunction(() => !window.settingsBackEnabled)
-  await page.evaluate(() => { window.failure = null })
-  await page.tap("#connectionSettings")
+  // A new link keeps the name and protection of the connection.
+  await page.evaluate(() => {
+    window.failure = null
+    window.text = "https://home.example/auth/connect/new"
+  })
+  await step("Paste link")
+  await idle()
+  assert.deepEqual(await page.evaluate(() => window.paired),
+    { link: "https://home.example/auth/connect/new", id: "two", name: "Home", mode: "passkey" })
+  // A failed switch explains itself and keeps the current connection.
+  await settings.tap()
+  await currentProfile.tap()
+  await page.evaluate(() => {
+    window.failure = { status: 503, detail: "503 Service Unavailable", network: true, attempts: 4, elapsedMs: 9050 }
+  })
+  await choose("Devbox")
+  await page.getByText("Can’t reach Devbox").waitFor()
   await back()
-  await currentProfile.getByText("Not connected").tap()
+  await currentProfile.getByText("Home", { exact: true }).waitFor()
+  await page.evaluate(() => { window.failure = null })
+  await currentProfile.tap()
   await choose("Devbox")
   await idle()
   assert.equal(await page.evaluate(() => window.target), "one")

@@ -468,61 +468,12 @@ main h2 {
   letter-spacing: -.35px;
   margin: 18px 0 4px;
 }
-.modes {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 12px;
-  margin: 16px 0;
-}
-.modes button {
-  position: relative;
-  text-align: left;
-  padding: 14px;
-  border-radius: 11px;
-}
-.modes button[aria-pressed="true"] {
-  background: color-mix(in srgb, var(--accent) 9%, var(--paper));
-  border-color: var(--accent);
-}
-.modes button::after {
-  content: "";
-  position: absolute;
-  top: 14px;
-  right: 14px;
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  border: 1px solid var(--secondary);
-}
-.modes button[aria-pressed="true"]::after {
-  background: var(--accent);
-  border-color: var(--accent);
-  box-shadow: inset 0 0 0 3px var(--paper);
-}
-.modes svg {
-  display: block;
-  width: 23px;
-  margin-bottom: 10px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.65;
-  stroke-linecap: round;
-}
-.modes [aria-pressed="true"] svg, :is(#current, #connection) .quiet {
-  color: var(--accent);
-}
-.modes small {
-  display: block;
-  color: var(--secondary);
-  font-size: 13px;
-}
 :is(#current, #connection) .primary {
   width: 100%;
   background: var(--accent);
   color: var(--paper);
   font-weight: 600;
   padding: 10px;
-  margin: 8px 0;
   border: 0;
 }
 :is(#current, #connection) .primary:enabled:hover {
@@ -530,28 +481,8 @@ main h2 {
 }
 :is(#current, #connection) .quiet {
   border-color: transparent;
+  color: var(--secondary);
   flex: none;
-}
-#sessionOnly {
-  width: 100%;
-}
-#newName { width: 100% }
-#protection {
-  padding: 16px;
-  background: var(--tint);
-  border-radius: 10px;
-}
-#current #protection h2 {
-  margin-top: 0;
-  font-size: 17px;
-}
-#saveLater {
-  margin-top: 10px;
-}
-#link {
-  width: 100%;
-  padding: 10px;
-  user-select: text;
 }
 h3 {
   margin: 18px 0 10px;

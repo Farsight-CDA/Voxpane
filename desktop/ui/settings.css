@@ -5,7 +5,7 @@ body.settings {
   --line:#353c4b;
 }
 .settings header { color:var(--ink); margin:0; padding:0 16px }
-#settings { grid-template-columns:180px minmax(0,1fr) }
+#settings { grid-template-columns:206px minmax(0,1fr) }
 #settings aside { background:#151820; padding:8px 11px 15px }
 #settings aside h3 { margin:18px 10px 8px; color:#98a6bb; font-size:12px }
 #currentName { min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
@@ -24,19 +24,20 @@ body.settings {
 #pageHeader button { display:grid; padding:6px; margin-left:-7px }
 #pageHeader svg { width:20px; height:20px }
 #settings button:not([role=tab],.modelCard) { font-size:13px; font-weight:600 }
-#settings button:not([role=tab],.primary,.modelCard,.quiet,.profile,#switch,.highlight,.modelTools button) {
+#settings button:not([role=tab],.primary,.modelCard,.quiet,.profile,.copy,.modelTools button) {
   background:#242a36; border-color:#414a59;
 }
-#settings button:enabled:not([role=tab],.primary,.highlight):hover { background:#303c4c }
-#settings button:is(.highlight,.primary) { background:var(--accent); color:#08272d; border-color:transparent }
-#settings button.highlight:hover { filter:brightness(.92) }
+#settings button:enabled:not([role=tab],.primary):hover { background:#303c4c }
+#settings button.primary { background:var(--accent); color:#08272d; border-color:transparent }
+#settings button.primary:enabled:hover { filter:brightness(1.08) }
+#settings button.primary:disabled { opacity:.4 }
 #currentConnection, #profiles, #switchMenu, #settings .modelCards, #settings label.launch {
   border:1px solid var(--line); border-radius:12px; background:var(--tint); overflow:hidden;
 }
 #settings .profile { display:flex; align-items:center; gap:12px; margin:0; padding:10px 14px; min-height:61px; text-align:left }
 #settings button.profile { width:100%; font-size:14px }
 #settings button.profile { border:0; border-radius:0; background:transparent }
-#settings :is(.profile, #switch) > span:not(.tone) { flex:1; min-width:0 }
+#settings .profile > span:not(.tone) { flex:1; min-width:0 }
 #settings .profile :is(b, small) { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
 #settings .profile small { margin-top:2px; font-size:12px; font-weight:400; color:var(--secondary) }
 #settings .profile .symbol { color:#b9c3d6 }
@@ -46,38 +47,56 @@ body.settings {
 #settings .online::after {
   content:""; display:inline-block; width:7px; height:7px; margin:0 0 2px 8px; border-radius:50%; background:#83dfb9;
 }
+#settings [role=tab].online::after { flex:none; margin:0 0 0 auto }
 /* The models belong to the connection. One frame holds both. */
 #currentConnection { border:1.5px solid color-mix(in srgb,var(--tone) 40%,var(--paper)) }
-#currentConnection > .profile { padding:0; gap:0; background:color-mix(in srgb,var(--tone) 10%,var(--paper)) }
 #settings #switch {
-  display:flex; align-items:center; gap:12px; flex:1; min-height:70px; padding:10px 15px; border:0; border-radius:0;
-  background:transparent; text-align:left;
+  min-height:74px; padding:10px 15px; background:color-mix(in srgb,var(--tone) 10%,var(--paper));
 }
-#settings #switch:disabled { opacity:1 }
-#settings #switch:enabled:hover { background:#ffffff0c }
-#settings #switch .symbol { color:var(--tone) }
-#selectedAction { margin-right:14px }
+#settings #switch:enabled:hover { background:color-mix(in srgb,var(--tone) 16%,var(--paper)) }
+#settings #switch .symbol { color:var(--tone); animation:none }
+#settings #switch b { font-size:16px }
 #settings .modelCards { border:0; border-top:1px solid var(--line); border-radius:0 }
 #switchMenu { position:fixed; inset:auto; margin:0; padding:0; color:var(--ink); background:#2a3040; border-color:#4a5266;
   max-height:60vh; overflow-y:auto; scrollbar-width:thin; box-shadow:0 14px 34px #000a }
 #settings #switchMenu .profile { min-height:52px }
 #settings #switchMenu .profile[aria-current] { background:#263d47 }
 #settings #switchMenu button.profile:enabled:hover { background:#38415a }
-#settings #switchMenu #disconnect { min-height:44px; border-top:1px solid #4a5266 }
-#addProfile { margin-top:10px }
-#account, #switchFailure { margin-top:14px }
+#settings #switchMenu :is(#switchAdd, #disconnect) { border-top:1px solid #4a5266 }
+#addProfile, #saveLater { display:flex; align-items:center; gap:8px; margin-top:12px; padding:9px 15px }
+.connectionMessage:empty, #switchFailure:empty { display:none }
+#switchFailure { margin-top:14px }
 #current #switchFailure { color:#ffba73 }
-#editProfile > div { display:flex; gap:8px }
-#editProfile input { flex:1; font-size:14px }
-#removeProfile { margin-top:18px; color:#ffb1b1 }
-#settings #selectedState { color:var(--tone); font-size:15px }
-#settings #selectedHost { color:#c0ccd8 }
-#settings #connectionHint { margin:10px 15px; color:#d0d6df }
-#settings #technical { font-size:12.5px; margin:0 15px 12px }
-#technical summary { cursor:pointer; color:var(--accent); width:fit-content }
-#technical dl { display:grid; grid-template-columns:auto 1fr; gap:3px 18px; margin:6px 0 0; font-size:12px }
-#technical dt { color:var(--secondary) }
-#technical dd { margin:0; user-select:text }
+#settings #selectedState { color:var(--tone); font-size:13px }
+#connection input {
+  width:100%; min-height:46px; margin:0; padding:0 15px; border:1px solid var(--line); border-radius:12px; background:#171b23; font-size:15px;
+}
+#connection input:focus { outline:0; border-color:var(--accent) }
+#settings #removeProfile { margin-top:12px; color:#ff9f9f }
+#settings #removeProfile.confirm { background:#4a2a30; color:#ffc4c4 }
+#linkForm { display:grid; gap:26px; margin:26px 0 0; padding:0; list-style:none; counter-reset:step }
+#linkForm li { position:relative; display:grid; gap:10px; grid-template-columns:minmax(0,1fr); padding-left:45px; counter-increment:step }
+#linkForm li::before {
+  content:counter(step); position:absolute; left:0; top:0; width:30px; height:30px; display:grid; place-items:center; border-radius:50%;
+  background:#24474e; color:var(--accent); font-weight:700;
+}
+#linkForm li:first-child::after { content:""; position:absolute; left:14px; top:38px; bottom:-18px; width:2px; background:#2d3645 }
+#linkForm :is(b, label) { display:block; margin:0; line-height:30px; font-size:15px; font-weight:600; color:var(--ink) }
+.linkField { position:relative }
+#settings #link { padding-right:52px }
+#settings #link[aria-invalid] { border-color:#ff9f7a }
+#paste { position:absolute; right:4px; top:4px; width:42px; height:38px; display:grid; place-items:center; padding:0 }
+#paste .symbol { color:var(--accent) }
+#connection #linkError { margin:0; color:#ffba73 }
+#linkError:empty { display:none }
+#settings :is(#submitLink, .choices button) { min-height:44px; border-radius:12px; font-size:14px }
+#settings .copy { display:grid; place-items:center; width:36px; height:36px; padding:0; border:0; border-radius:9px; background:none; color:var(--secondary) }
+#settings .copy.copied { color:#83dfb9 }
+#settings .connectView { justify-content:center; min-height:calc(100% - 52px) }
+#settings #currentStage:first-child, #currentConnection:has(> #switch[hidden]) + .connectView { min-height:100% }
+#settings .connectView > * { max-width:340px }
+#settings .connectView summary { font-weight:400 }
+#currentConnection:has(> #switch[hidden]) { display:none }
 #settings .profile .failed { color:#ffba73 }
 #settings .modelCards { gap:0 }
 #settings .modelCard { border:0; border-radius:0; min-height:75px }

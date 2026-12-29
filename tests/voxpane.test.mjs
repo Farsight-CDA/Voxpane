@@ -1053,6 +1053,14 @@ const audio = {
 const textModel = { ...audio, id: "text", capabilities: { ...capabilities, input: ["text"] } }
 const models = { list: async () => ({ data: [audio, textModel] }) }
 
+test("clients can check the version before anything else", async () => {
+  const { handlers, dispose } = await location()
+  try {
+    const { version } = await Bun.file(join(import.meta.dir, "../plugin/voxpane/package.json")).json()
+    expect(await handlers.version({}, {})).toEqual({ version })
+  } finally { dispose() }
+})
+
 test("create_session inherits OpenCode permissions and scopes popup instructions to marked turns", async () => {
   const put = mock(async () => {})
   const session = {

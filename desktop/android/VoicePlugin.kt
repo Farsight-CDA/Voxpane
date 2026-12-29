@@ -25,6 +25,9 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import androidx.lifecycle.lifecycleScope
+import com.google.mlkit.vision.barcode.common.Barcode
+import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import kotlinx.coroutines.launch
 import android.util.Base64
 import android.view.HapticFeedbackConstants
@@ -255,6 +258,28 @@ class VoicePlugin(private val host: Activity) : Plugin(host) {
             } catch (_: Exception) {
                 invoke.reject("Could not read the clipboard.")
             }
+        }
+    }
+
+    @Command
+    fun clipboardText(invoke: Invoke) {
+        host.runOnUiThread {
+            val clip = host.getSystemService(ClipboardManager::class.java)?.primaryClip
+            val item = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)
+            invoke.resolve(JSObject().put("text", item?.text?.toString().orEmpty()))
+        }
+    }
+
+    // Google Play services show the camera, so the app needs no permission for it.
+    @Command
+    fun scan(invoke: Invoke) {
+        host.runOnUiThread {
+            val options = GmsBarcodeScannerOptions.Builder()
+                .setBarcodeFormats(Barcode.FORMAT_QR_CODE).enableAutoZoom().build()
+            GmsBarcodeScanning.getClient(host, options).startScan()
+                .addOnSuccessListener { invoke.resolve(JSObject().put("text", it.rawValue.orEmpty())) }
+                .addOnCanceledListener { invoke.resolve(JSObject()) }
+                .addOnFailureListener { invoke.reject("The scanner isn’t available. Paste the link instead.") }
         }
     }
 

@@ -85,6 +85,8 @@ export const rpc = Rpc.define({
       input: strict(updateRequests),
       output: strict(S.Struct({ sessions: S.Array(S.Union([update, status, failure])) })),
     },
+    // Clients check this before anything else. Keep it stable across all versions.
+    version: { input: empty, output: strict(S.Struct({ version: text })) },
     models: { input: empty, output: strict(catalog) },
     create_session: { input: strict(createSession), output: strict(S.Struct({ sessionId: text })) },
   },

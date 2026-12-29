@@ -1,3 +1,5 @@
+import type { Failure } from "./connect"
+
 export interface Preferences {
   shortcut: string
   model: string
@@ -35,7 +37,9 @@ interface Snapshot {
 
 export interface Settings extends Snapshot {
   tray: TrayStatus
-  settingsPage?: "default" | "connections" | "add" | "pair"
+  settingsPage?: "default" | "connections" | "pair"
+  // Why the latest pairing failed after its link was accepted
+  pairing: Failure | null
   switchTo?: string | null
   connectionId: string
   profiles: {
@@ -60,13 +64,7 @@ export interface TrayStatus {
   action: string
   recording: boolean
   switching: boolean
-  failure?: {
-    id: string
-    kind: string
-    detail: string
-    server?: string
-    models?: import("./startup").ModelFailure
-  }
+  failure?: (Failure & { id: string }) | null
 }
 
 interface Card extends Snapshot {
@@ -125,10 +123,12 @@ type Actions = {
   recentModels: []
   refresh: []
   sessionOnly: []
-  pair: [value: { link: string }]
-  local: []
+  // An ID renews the access of a saved connection.
+  pair: [value: { link: string; id: string; accepted?: string }]
+  clipboardText: []
+  releases: []
   remember: [value: { name: string }]
-  select: [value: { id: string }]
+  select: [value: { id: string; accepted?: string }]
   disconnect: [value?: { id: string }]
   cancelConnect: []
   forget: [value: { id: string }]
@@ -177,6 +177,6 @@ export function action<K extends keyof Actions>(op: K, ...args: Actions[K]) {
   type Result = K extends "answerPreview" ? string | null :
     K extends "content" ? { y: number; hash: string } | null :
     K extends "clipboard" ? import("./attachments").Upload :
-    K extends "autostart" ? boolean : K extends "devices" | "recentModels" ? string[] : void
+    K extends "autostart" | "pair" ? boolean : K extends "clipboardText" ? string : K extends "devices" | "recentModels" ? string[] : void
   return window.__TAURI_INTERNALS__.invoke<Result>("action", { op, value: args[0] ?? null })
 }

@@ -4,6 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Voxpane</title>
+  <link rel="stylesheet" href="status.css">
+  <link rel="stylesheet" href="connect.css">
   <link rel="stylesheet" href="android.css">
   <link rel="stylesheet" href="attachments.css">
   <link rel="stylesheet" href="picker.css">
@@ -28,52 +30,44 @@
       <rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/>
       <path d="M7 7.5h.1M7 16.5h.1"/>
     </symbol>
+    <symbol id="link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l2-2"/></symbol>
     <symbol id="swap" viewBox="0 0 24 24"><path d="M4 8h15m-4-4 4 4-4 4M20 16H5m4-4-4 4 4 4"/></symbol>
     <symbol id="chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
     <symbol id="check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
   </svg>
   <main>
     <section id="startup">
-      <div id="connecting">
-        <button id="startupSettings" aria-label="Settings" aria-controls="preferences" disabled>
-          <svg width="22" height="22" aria-hidden="true"><use href="#gear"/></svg>
-        </button>
-        <svg class="logo" width="92" height="92" aria-hidden="true"><use href="#mark"/></svg>
-        <div role="status"><h1>Connecting…</h1><div id="targetName"></div></div>
-        <div class="dots" aria-hidden="true"><i></i><i></i><i></i></div>
-      </div>
-      <div id="connectError" hidden>
-        <div class="message">
-          <svg class="problem" viewBox="0 0 24 24" aria-hidden="true">
-            <g id="unreachable">
-              <path d="M2 2l20 20M8.6 4.6a16 16 0 0 1 13 3.1M2.4 7.7a16 16 0 0 1 2.8-1.8M5.2 11.6a11 11 0 0 1 3.5-1.8M14.4 9.5a11 11 0 0 1 4.4 2.1M8.4 15.6a6 6 0 0 1 7.2 0"/>
-              <circle cx="12" cy="19.7" r="1.25" fill="currentColor" stroke="none"/>
-            </g>
-            <g id="denied"><rect x="5" y="10" width="14" height="11" rx="2.5"/><path d="M8 10V7a4 4 0 1 1 8 0v3M12 14v3"/></g>
-            <g id="otherProblem"><circle cx="12" cy="12" r="9"/><path d="M12 7v6m0 4h.01"/></g>
-          </svg>
-          <div role="alert"><h1 id="errorTitle"></h1><p id="errorHint"></p></div>
-          <button id="tryAgain"><svg width="19" height="19" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11a9 9 0 1 1 2.4 7.3M3 4v7h7"/></svg>Try again</button>
-          <button id="connectionSettings" aria-controls="connections">Connection settings</button>
-        </div>
-        <details id="technical">
-          <summary>Technical details</summary>
-          <dl id="diagnostics"></dl>
-        </details>
-      </div>
+      <button id="startupSettings" aria-label="Settings" aria-controls="preferences" disabled>
+        <svg width="22" height="22" aria-hidden="true"><use href="#gear"/></svg>
+      </button>
+      <div id="stageView" class="connectView"></div>
     </section>
     <section id="pairing" class="settings-page" hidden>
       <header>
-        <button id="cancelPair" class="back" aria-label="Back to connections" hidden><svg aria-hidden="true"><use href="#arrow"/></svg></button>
-        <h1 id="pairTitle">Connect to OpenCode</h1>
+        <button id="cancelPair" class="back" aria-label="Back"><svg aria-hidden="true"><use href="#arrow"/></svg></button>
       </header>
-      <p>Run <code>opencode pair</code> on your server and paste its one-time HTTPS link.</p>
-      <form>
-        <input aria-label="Pairing link" type="password" placeholder="https://…/auth/connect/…" autocomplete="off" required>
-        <input id="profileName" aria-label="Connection name" maxlength="64" placeholder="Connection name (optional)">
-        <div id="pairStorage"></div>
-        <button id="connect">Connect &amp; save</button>
-      </form>
+      <div class="connectView">
+        <div class="message">
+          <svg class="logo" width="92" height="92" aria-hidden="true"><use href="#mark"/></svg>
+          <h1 id="pairTitle"></h1>
+          <div id="pairCommand"></div>
+          <p id="linkError" role="alert"></p>
+        </div>
+        <div id="linkSources" class="choices"></div>
+      </div>
+    </section>
+    <section id="naming" class="settings-page" hidden>
+      <div class="connectView">
+        <div class="message">
+          <h1>Connected</h1>
+          <div class="profiles">
+            <label class="profile"><svg aria-hidden="true"><use href="#server"/></svg><input id="newName" aria-label="Name" maxlength="64" enterkeyhint="done" autocomplete="off"></label>
+            <button id="newStorage" class="profile" aria-haspopup="dialog"></button>
+          </div>
+          <p id="saveError" role="alert"></p>
+        </div>
+        <div class="choices"><button id="saveNew" class="primary">Done</button></div>
+      </div>
     </section>
     <section id="preferences" class="settings-page" hidden>
       <header id="settingsHeader"><h1>Settings</h1><button id="done">Done</button></header>
@@ -85,10 +79,9 @@
       <div id="defaultPicker"></div>
       <div id="defaultError" role="alert"></div>
       <div id="appSettings">
-        <h2>All connections</h2>
         <button id="manageProfiles" aria-controls="connections">
-          <svg aria-hidden="true"><use href="#server"/></svg>
-          <span>Manage connections<small>Add, edit or remove</small></span>
+          <svg aria-hidden="true"><use href="#link"/></svg>
+          <span>Connections</span>
           <svg aria-hidden="true"><use href="#chevron"/></svg>
         </button>
         <fieldset id="quality">
@@ -114,15 +107,6 @@
         <span><strong></strong><small></small></span>
         <svg aria-hidden="true"><use/></svg>
       </button>
-    </template>
-    <template id="storage">
-      <fieldset>
-        <legend>Connection storage</legend>
-        <label><input type="radio" value="session"><span>Session only<small>Keep in memory until the app exits</small></span></label>
-        <label><input type="radio" value="device" checked><span>Device unlock<small>Strong biometrics or Android 11+ screen lock</small></span></label>
-        <label><input type="radio" value="passkey"><span>Passkey<small>Requires a linked domain and a provider with PRF</small></span></label>
-        <label><input type="radio" value="yubikey"><span>YubiKey<small>NFC or USB-C · FIDO2 PIN and PRF required</small></span></label>
-      </fieldset>
     </template>
     <section id="conversation" hidden>
       <header>
@@ -181,20 +165,20 @@
   <dialog id="profileEditor" class="settings-page" aria-labelledby="profileTitle">
     <header>
       <button id="closeProfile" class="back" aria-label="Back" autofocus><svg aria-hidden="true"><use href="#arrow"/></svg></button>
-      <h1 id="profileTitle">Edit connection</h1>
+      <h1 id="profileTitle"></h1>
     </header>
-    <div id="profileHost"></div>
-    <label id="editLabel" for="editName">Connection name</label>
-    <input id="editName" maxlength="64" placeholder="Connection name" enterkeyhint="done" autocomplete="off">
-    <div id="editStorage"></div>
+    <div class="profiles"><label class="profile"><svg aria-hidden="true"><use href="#server"/></svg><input id="editName" aria-label="Name" maxlength="64" enterkeyhint="done" autocomplete="off"></label></div>
+    <div id="editStorage" class="profiles" role="radiogroup" aria-label="Protection"></div>
     <div id="profileStatus" role="status"></div>
-    <button id="forget"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18m-15 0 1 15h10l1-15M9 6V3h6v3m-5 4v7m4-7v7"/></svg>Remove connection</button>
+    <button id="forget"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18m-15 0 1 15h10l1-15M9 6V3h6v3m-5 4v7m4-7v7"/></svg>Remove</button>
   </dialog>
-  <dialog id="switchProfile" class="settings-page" aria-labelledby="switchTitle">
-    <h2 id="switchTitle">Switch connection</h2>
+  <dialog id="switchProfile" class="settings-page" aria-label="Switch connection">
     <div id="switchList" class="profiles"></div>
     <div id="switchStatus" role="status"></div>
-    <button id="switchManage">Manage connections</button>
+    <button id="switchAdd"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16M4 12h16"/></svg>Add connection</button>
+  </dialog>
+  <dialog id="storageSheet" class="settings-page" aria-label="Protection">
+    <div id="newStorages" class="profiles" role="radiogroup" aria-label="Protection"></div>
   </dialog>
   <dialog id="removeProfile" aria-labelledby="removeTitle">
     <h2 id="removeTitle">Remove connection?</h2>

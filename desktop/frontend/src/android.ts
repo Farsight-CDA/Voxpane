@@ -8,7 +8,8 @@ import { uploads, type Upload } from "./upload"
 import { duration, showProgress } from "./progress"
 import { modelPicker, modelSummary } from "./modelPicker"
 import { startModels } from "./start"
-import { connecting, connectionFailed, type ModelFailure } from "./startup"
+import { PAIR, bridge, pairingLink, problem, showProblem, showWaiting as showTarget, terminal, buttons, type ModelFailure, type Step } from "./connect"
+import { icon } from "./statusIcon"
 import { zoomable } from "./zoom"
 import type { Model, Page } from "./ipc"
 
@@ -316,29 +317,30 @@ let blocked: { reason: string; ids: string[] } | undefined
 let pendingSend = false
 let sentAt = 0
 let backRegistration = Promise.resolve()
+let backVisible = false
 
 // Settings can be opened from both the startup screen and a conversation.
 const inSettings = () => !el("connections").hidden || (!el("preferences").hidden && !button("done").hidden)
-  || (!el("pairing").hidden && !button("cancelPair").hidden)
+  || (!el("pairing").hidden && !button("cancelPair").hidden) || !el("naming").hidden
+  || (!el("startup").hidden && !!profile)
 
 // Without anything to close or leave, system back exits the app.
 function registerBack() {
-  const visible = inSettings() || menu.open || switcher.open || sheet.dialog.open || trail.length > 0
+  const visible = inSettings() || menu.open || switcher.open || storageSheet.open || sheet.dialog.open || trail.length > 0
+  if (visible === backVisible) return
+  backVisible = visible
   backRegistration = backRegistration
     .then(() => invoke("settingsVisible", { visible }))
     .catch(e => status(String(e)))
 }
 
-function screen(id: "conversation" | "preferences" | "connections" | "pairing" | "startup") {
+function screen(id: "conversation" | "preferences" | "connections" | "pairing" | "naming" | "startup") {
   const wasSettings = inSettings()
   if (id === "preferences") {
     button("done").hidden = !profile && !startupId
     showCurrent()
   }
-  if (id === "pairing") {
-    button("cancelPair").hidden = !profiles.length
-    el("pairTitle").textContent = profiles.length ? "Add connection" : "Connect to OpenCode"
-  }
+  if (id === "pairing") button("cancelPair").hidden = !profiles.length
   for (const section of document.querySelectorAll("section")) section.hidden = section.id !== id
   document.querySelector("main")!.scrollTop = 0
   if (wasSettings !== inSettings()) registerBack()
@@ -351,40 +353,47 @@ function screen(id: "conversation" | "preferences" | "connections" | "pairing" |
 let starting = false
 function lock(value: boolean) {
   busy = value
-  for (const id of ["pairing", "profileList", "currentProfile", "switchProfile", "editStorage", "editName", "closeProfile", "start"]) el(id).inert = value
+  for (const id of ["pairing", "naming", "storageSheet", "profileList", "currentProfile", "switchProfile", "editStorage", "editName", "closeProfile", "start"]) el(id).inert = value
   // Browsing settings never has to wait for the startup request.
   for (const id of ["manageProfiles", "backSettings", "done"]) button(id).disabled = value && !starting
   button("switcher").disabled = value
-  for (const id of ["attach", "settings", "new", "connect", "forget", "addProfile", "backDefaults", "doneModels", "backModels"]) button(id).disabled = value
+  for (const id of ["attach", "settings", "new", "forget", "addProfile", "backDefaults", "doneModels", "backModels"]) button(id).disabled = value
   talk.disabled = answerMic.disabled = value && pointer === undefined && hold !== "locked"
   stopButton.disabled = value
   if (!busy) void updates()
 }
 
-const storageNames: Record<string, string> = { session: "Session only", device: "Device unlock", passkey: "Passkey", yubikey: "YubiKey" }
+const storages = { device: "Device unlock", passkey: "Passkey", yubikey: "YubiKey", session: "Don’t save" }
+type Storage = keyof typeof storages
 const input = (id: string) => el(id) as HTMLInputElement
-function storage(id: string) {
-  const container = el(id)
-  container.append((el("storage") as HTMLTemplateElement).content.cloneNode(true))
-  const radios = Array.from(container.querySelectorAll("input"))
-  for (const radio of radios) radio.name = id
-  return {
-    get mode() { return radios.find(r => r.checked)!.value },
-    set mode(value: string) { for (const r of radios) r.checked = r.value === value },
+function storageRow(id: Storage, name: string, end: string) {
+  const text = document.createElement("strong")
+  text.textContent = name
+  return [icon(id), text, ...(end ? [icon(end)] : [])]
+}
+function storage(id: string, change: (mode: Storage) => void) {
+  const rows = (Object.keys(storages) as Storage[]).map(mode => {
+    const row = document.createElement("button")
+    row.className = "profile"
+    row.value = mode
+    row.setAttribute("role", "radio")
+    row.append(...storageRow(mode, storages[mode], "check"))
+    row.onclick = () => change(mode)
+    return row
+  })
+  el(id).append(...rows)
+  return (selected: string) => {
+    for (const row of rows) row.setAttribute("aria-checked", String(row.value === selected))
   }
 }
-const pairStorage = storage("pairStorage")
-const editStorage = storage("editStorage")
-el("pairStorage").onchange = () => {
-  button("connect").textContent = pairStorage.mode === "session" ? "Connect" : "Connect & save"
-}
+const showEditStorage = storage("editStorage", mode => updateProfile(false, mode))
 
 function profileRow(p: Profile | undefined, icon: "swap" | "chevron" | "check" | "", action: () => void) {
   const template = el("profileRow") as HTMLTemplateElement
   const row = template.content.firstElementChild!.cloneNode(true) as HTMLButtonElement
   row.querySelector("strong")!.textContent = p?.name ?? "Not connected"
   const host = p && p.name !== p.server && p.server?.replace(/^https:\/\//, "")
-  row.querySelector("small")!.textContent = p ? [host, storageNames[p.mode]].filter(Boolean).join(" · ") : "Choose a connection"
+  row.querySelector("small")!.textContent = p ? [host, p.mode === "session" && "Not saved"].filter(Boolean).join(" · ") : "Choose a connection"
   if (icon) row.querySelector("svg:last-child use")!.setAttribute("href", `#${icon}`)
   else row.querySelector("svg:last-child")!.remove()
   if (p && p.id === profile) {
@@ -397,10 +406,8 @@ function profileRow(p: Profile | undefined, icon: "swap" | "chevron" | "check" |
 
 function showCurrent() {
   const active = profiles.find(p => p.id === profile)
-  const only = !!active && profiles.length < 2
-  const row = profileRow(active, only ? "" : "swap", openSwitcher)
-  row.disabled = only
-  if (!only) row.setAttribute("aria-description", "Switch connection")
+  const row = profileRow(active, "swap", openSwitcher)
+  row.setAttribute("aria-description", "Switch connection")
   el("currentProfile").replaceChildren(row)
   el("currentProfile").hidden = !active && (starting || !profiles.length)
 }
@@ -416,8 +423,15 @@ function showProfiles(catalog: Catalog) {
   }))
   el("switchList").replaceChildren(...profiles.map(p => {
     const active = p.id === profile
-    return profileRow(p, active ? "check" : "", () => active ? switcher.close() : switchProfile(p))
+    return profileRow(p, active ? "check" : "", () => active ? keepProfile() : switchProfile(p))
   }))
+}
+function keepProfile() {
+  switcher.close()
+  // Leave the page of another connection that failed.
+  if (el("startup").hidden) return
+  startupId = ""
+  screen("conversation")
 }
 
 function switchStatus(text = "", error = false) {
@@ -431,10 +445,8 @@ function openSwitcher() {
 }
 function switchProfile(p: Profile) {
   if (busy) return
-  // Without a connection, the startup screen shows the progress.
-  if (!profile) switcher.close()
-  else switchStatus(`Connecting to ${p.name}…`)
-  void connect(undefined, p.id)
+  switcher.close()
+  void connect(p.id)
 }
 // Leave the choice to the user. Nothing else works without a connection.
 function chooseConnection() {
@@ -447,9 +459,9 @@ switcher.oncancel = e => { if (busy) e.preventDefault() }
 switcher.onclick = e => {
   if (!busy && e.target === switcher && e.clientY < switcher.getBoundingClientRect().top) switcher.close()
 }
-button("switchManage").onclick = () => {
+button("switchAdd").onclick = () => {
   switcher.close()
-  screen("connections")
+  askForLink()
 }
 
 let sessionWrites = Promise.resolve()
@@ -505,17 +517,41 @@ async function openConversation({ reopen, warning }: NonNullable<typeof pendingO
   if (warning) status(warning)
 }
 
-async function connect(pair?: object, id = "") {
+const stage = el("stageView")
+// Paired, but not saved yet. The user names these connections after the first success.
+const unsaved = new Map<string, Storage>()
+type Pair = { link: string; host: string; id: string }
+// The plugin version that the user connected to anyway, see version.rs.
+const accepted = (id: string) => localStorage.getItem(`accepted:${id}`) ?? ""
+
+function showConnecting(name = "Connecting…") {
+  showTarget(stage, name, "server", [{ label: "Cancel", quiet: true, run: () => invoke("cancelConnect") }])
+}
+function showFailure(id: string, failure: { detail: string; models?: ModelFailure }) {
+  const target = profiles.find(p => p.id === id) ?? { name: "OpenCode" }
+  const found = problem(target, failure)
+  const again: Step = { label: "Try again", run: () => connect(id) }
+  const steps: Step[] = found.fix === "pair" ? linkSources(id)
+    : found.fix === "download" ? [{ label: "Download", run: () => invoke("releases") }, { ...again, secondary: true }]
+    : [again]
+  if (found.accept) steps.push({ label: "Connect anyway", quiet: true, run: () => {
+    localStorage.setItem(`accepted:${id}`, found.accept!)
+    return connect(id)
+  } })
+  if (profiles.length > 1) steps.push({ label: "Switch connection", quiet: true, run: openSwitcher })
+  showProblem(stage, found.fix === "pair" ? { ...found, command: PAIR } : found, failure, steps)
+}
+
+async function connect(id = "", pair?: Pair) {
   if (busy) return
   starting = !profile && !pair
   lock(true)
   retry.hidden = true
-  if (starting) {
-    startupId = id
-    button("startupSettings").disabled = !id
-    screen("startup")
-    connecting(profiles.find(p => p.id === id))
-  } else if (pair) status("Connecting…")
+  const known = profiles.find(p => p.id === (pair?.id || id))
+  startupId = known?.id ?? ""
+  showConnecting(known?.name ?? pair?.host)
+  screen("startup")
+  button("startupSettings").disabled = !starting || !id
   try {
     await sessionWrites
     if (starting && !id) {
@@ -525,33 +561,33 @@ async function connect(pair?: object, id = "") {
       if (!target) {
         starting = false
         if (profiles.length) chooseConnection()
-        else screen("pairing")
+        else askForLink()
         return
       }
-      id = target.id
-      connecting(target)
-    }
-    if (starting) {
-      startupId = id
+      id = startupId = target.id
+      showConnecting(target.name)
       button("startupSettings").disabled = false
     }
-    const info = await invoke<Connection | FailedConnection | null>(pair ? "pair" : "connect", pair ?? { id })
+    const info = await invoke<Connection | FailedConnection | null>(pair ? "pair" : "connect", pair
+      ? { link: pair.link, id: pair.id, name: known?.name ?? pair.host, mode: known?.mode ?? "session" }
+      : { id, accepted: accepted(id) })
     if (!info) {
-      // The user cancelled the unlock.
+      // The user cancelled the unlock or the request.
       starting = false
       showProfiles(await invoke<Catalog>("profiles"))
-      if (profile) switchStatus()
+      if (pair && !known) askForLink()
       else if (profiles.length) chooseConnection()
-      else screen("pairing")
+      else askForLink()
       return
     }
+    showProfiles(info)
+    const mode = profiles.find(p => p.id === info.id)?.mode
+    if (pair && mode === "session" && known?.mode !== "session") unsaved.set(info.id, (known?.mode as Storage) ?? "device")
     if ("failure" in info) {
       // Pairing can have succeeded before loading the models failed. Retry by ID,
       // without ever retaining or redeeming the one-time link again.
       startupId = info.id
-      showProfiles(info)
-      connectionFailed(profiles.find(p => p.id === startupId), info.failure, profiles.length > 1)
-      if (!starting) screen("startup")
+      showFailure(info.id, { detail: info.failure.detail, models: info.failure })
       return
     }
     startupId = ""
@@ -565,91 +601,152 @@ async function connect(pair?: object, id = "") {
     showQuality(info.settings.quality)
     if (validDock(info.settings.dock)) dock = info.settings.dock
     showProfiles(info)
-    switcher.close()
-    const open = { reopen, warning: info.warning }
+    const naming = unsaved.has(info.id)
+    pendingOpen = { reopen, warning: naming ? "" : info.warning }
+    if (naming) askToSave(info.warning)
     // Never pull the user out of Settings if the request finishes there.
-    if (starting && inSettings()) pendingOpen = open
-    else await openConversation(open)
+    else if (!(starting && inSettings() && el("startup").hidden)) await openConversation(pendingOpen)
   } catch (e) {
-    if (starting && !profile) {
-      connectionFailed(profiles.find(p => p.id === id), { detail: String(e) }, profiles.length > 1)
-      return
-    }
-    showProfiles(await invoke<Catalog>("profiles").catch(() => ({ profiles })))
+    const detail = String(e)
     if (pair) {
-      screen(profiles.length ? "connections" : "pairing")
-      status(String(e))
-    } else switchStatus(String(e), true)
+      // The link was not accepted.
+      showProfiles(await invoke<Catalog>("profiles").catch(() => ({ profiles })))
+      askForLink(pair.id, detail)
+    } else if (profile) {
+      leaveStartup()
+      openSwitcher()
+      switchStatus(detail, true)
+    } else showFailure(id, { detail })
   } finally {
     starting = false
+    button("startupSettings").disabled = !startupId && !profile
     showCurrent()
     lock(false)
   }
 }
 
-button("tryAgain").onclick = () => connect(undefined, startupId)
-button("startupSettings").onclick = () => screen("preferences")
-button("connectionSettings").onclick = () => {
-  // Without access, a new pairing link helps. Otherwise another server may work.
-  if (profiles.length > 1 && !el("connectError").classList.contains("denied")) openSwitcher()
-  else screen("connections")
-}
-
-document.querySelector("form")!.onsubmit = event => {
-  event.preventDefault()
-  if (busy) return
-  const field = document.querySelector<HTMLInputElement>("input[type=password]")!
-  const link = field.value
-  field.value = ""
-  void connect({ link, mode: pairStorage.mode, name: input("profileName").value })
-}
-button("addProfile").onclick = () => {
-  input("profileName").value = ""
+// ---------- A new connection, or a new link for a saved one
+let renewing = ""
+el("pairCommand").append(terminal(PAIR))
+function askForLink(id = "", error = "") {
+  renewing = id
+  const known = profiles.find(p => p.id === id)
+  el("pairTitle").textContent = known ? `Reconnect ${known.name}` : profiles.length ? "Add connection" : "Connect to OpenCode"
+  el("linkError").textContent = error
   screen("pairing")
 }
-button("cancelPair").onclick = () => {
-  document.querySelector<HTMLInputElement>("input[type=password]")!.value = ""
-  screen("connections")
+function linkSources(id?: string): Step[] {
+  const read = async (op: "scan" | "clipboardText") => {
+    if (busy) return
+    const target = id ?? renewing
+    try {
+      const { text } = await invoke<{ text?: string }>(op)
+      // The user closed the scanner.
+      if (text === undefined) return
+      const parsed = pairingLink(text)
+      if ("error" in parsed) return askForLink(target, parsed.error)
+      await connect("", { ...parsed, id: target })
+    } catch (e) { askForLink(target, String(e)) }
+  }
+  return [
+    { label: "Scan QR code", icon: "scan", run: () => read("scan") },
+    { label: "Paste link", icon: "paste", secondary: true, run: () => read("clipboardText") },
+  ]
 }
+el("linkSources").append(...buttons(linkSources()).children)
+button("addProfile").onclick = () => askForLink()
+button("cancelPair").onclick = () => {
+  if (startupId) screen("startup")
+  else if (profile) screen("connections")
+  else chooseConnection()
+}
+
+// ---------- Name and protect a new connection
+el("naming").querySelector(".message")!.prepend(bridge("server", "done"))
+const storageSheet = el("storageSheet") as HTMLDialogElement
+let newStorage: Storage = "device"
+const showNewStorages = storage("newStorages", mode => {
+  showNewStorage(mode)
+  storageSheet.close()
+})
+function showNewStorage(mode: Storage) {
+  newStorage = mode
+  showNewStorages(mode)
+  button("newStorage").replaceChildren(...storageRow(mode, storages[mode], "down"))
+}
+button("newStorage").onclick = () => {
+  storageSheet.showModal()
+  registerBack()
+}
+storageSheet.onclose = registerBack
+storageSheet.onclick = e => {
+  if (e.target === storageSheet && e.clientY < storageSheet.getBoundingClientRect().top) storageSheet.close()
+}
+function askToSave(warning = "") {
+  input("newName").value = profiles.find(p => p.id === profile)!.name
+  el("saveError").textContent = warning
+  showNewStorage(unsaved.get(profile)!)
+  screen("naming")
+}
+async function saveNew(mode: Storage) {
+  if (busy) return
+  const p = profiles.find(p => p.id === profile)!
+  const name = input("newName").value.trim() || p.name
+  lock(true)
+  el("saveError").textContent = ""
+  try {
+    if (mode !== p.mode || name !== p.name) showProfiles(await invoke<Catalog>("protect", { id: p.id, name, mode }))
+    unsaved.delete(p.id)
+    await openConversation(pendingOpen ?? {})
+  } catch (e) {
+    el("saveError").textContent = String(e)
+  } finally { lock(false) }
+}
+button("saveNew").onclick = () => saveNew(newStorage)
+input("newName").onkeydown = e => { if (e.key === "Enter") input("newName").blur() }
+
+// The previous connection stays usable after a failed switch.
+function leaveStartup() {
+  if (profile) startupId = ""
+  screen("preferences")
+}
+button("startupSettings").onclick = leaveStartup
 const editor = el("profileEditor") as HTMLDialogElement
 const feedback = el("profileStatus")
 let selectedProfile: Profile
 function editProfile(p: Profile) {
   selectedProfile = p
-  el("profileHost").textContent = p.server ?? p.name
+  el("profileTitle").textContent = p.name
   input("editName").value = p.name
-  el("editLabel").hidden = input("editName").hidden = el("editStorage").hidden = !p.server
-  editStorage.mode = p.mode
+  showEditStorage(p.mode)
   feedback.textContent = ""
   editor.showModal()
 }
-async function updateProfile(close = false) {
+async function updateProfile(close = false, mode = selectedProfile.mode) {
   if (busy) return
   const p = selectedProfile
   const name = input("editName").value.trim() || p.server || p.name
-  const mode = editStorage.mode
   if (name === p.name && mode === p.mode) {
     if (close) editor.close()
     return
   }
   lock(true)
   feedback.classList.remove("error")
-  feedback.textContent = "Confirm connection protection…"
+  feedback.textContent = mode === p.mode ? "" : "Confirm connection protection…"
   try {
     showProfiles(await invoke<Catalog>("protect", { id: p.id, name, mode }))
     selectedProfile = profiles.find(item => item.id === p.id)!
-    input("editName").value = selectedProfile.name
-    feedback.textContent = "Connection updated"
+    el("profileTitle").textContent = input("editName").value = selectedProfile.name
+    showEditStorage(selectedProfile.mode)
+    feedback.textContent = ""
     if (close) editor.close()
   } catch (e) {
-    editStorage.mode = p.mode
     input("editName").value = p.name
     feedback.classList.add("error")
     feedback.textContent = String(e)
   }
   finally { lock(false) }
 }
-el("editStorage").onchange = () => updateProfile()
 input("editName").onkeydown = event => {
   if (event.key === "Enter") {
     input("editName").blur()
@@ -673,9 +770,11 @@ async function forget(p: Profile) {
     editor.close()
     if (p.id === profile) changeProfile("")
     conversations.delete(p.id)
+    unsaved.delete(p.id)
+    localStorage.removeItem(`accepted:${p.id}`)
     showProfiles(catalog)
     if (p.id === startupId) startupId = ""
-    if (!profiles.length) screen("pairing")
+    if (!profiles.length) askForLink()
     else if (!profile) chooseConnection()
   } catch (e) { feedback.textContent = String(e) }
   finally { lock(false) }
@@ -891,6 +990,7 @@ window.addEventListener("settings-back", () => {
   if (sheet.dialog.open) return sheet.close()
   const remove = el("removeProfile") as HTMLDialogElement
   if (remove.open) remove.close()
+  else if (storageSheet.open) storageSheet.close()
   else if (switcher.open) {
     if (!busy) switcher.close()
   }
@@ -901,6 +1001,14 @@ window.addEventListener("settings-back", () => {
   }
   else if (!el("conversation").hidden && trail.length) {
     void withNavigationLock(() => navigate(index, trail.slice(0, -1), trail[trail.length - 1]))
+  }
+  else if (!el("startup").hidden) {
+    if (busy) void invoke("cancelConnect")
+    else leaveStartup()
+  }
+  else if (!el("naming").hidden) {
+    showNewStorage("session")
+    void saveNew("session")
   }
   else if (!busy && !el("pairing").hidden && !button("cancelPair").hidden) button("cancelPair").click()
   else if ((!busy || starting) && !el("connections").hidden) screen("preferences")

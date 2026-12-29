@@ -31,8 +31,11 @@ pub fn status(s: &State) -> Status<'_> {
         &f.id
     } else if !s.profiles.selected.is_empty() {
         &s.profiles.selected
-    } else {
+    } else if !p.last.is_empty() {
         &p.last
+    } else {
+        // This computer is always the first connection.
+        s.profiles.entries.first().map_or("", |p| p.id.as_str())
     };
     let profile = s.profiles.get(id).ok();
     let name = profile.map(|p| p.name.as_str()).unwrap_or_else(|| {
@@ -55,8 +58,6 @@ pub fn status(s: &State) -> Status<'_> {
         }
     } else if let Some(f) = failed {
         f.kind
-    } else if s.profiles.entries.is_empty() {
-        "empty"
     } else if profile.is_some_and(|p| !p.local) && !s.profiles.selected.is_empty() {
         "locked"
     } else {
@@ -85,13 +86,26 @@ pub fn status(s: &State) -> Status<'_> {
                 },
             )
         }
-        "empty" => ("No connections yet", "add", "Add connection…"),
         "locked" => ("Unlock required", "select", "Unlock & connect…"),
         "local" => (
-            "Local OpenCode unavailable",
+            "OpenCode isn’t running",
             "connections",
             "Connection settings…",
         ),
+        "missing" => (
+            "Voxpane plugin missing",
+            "connections",
+            "Connection settings…",
+        ),
+        "version" => {
+            let versions = failed.and_then(|f| f.models.as_ref()?.versions.as_ref());
+            let text = if versions.is_some_and(|v| v.older == "app") {
+                "Update Voxpane"
+            } else {
+                "Update the plugin"
+            };
+            (text, "connections", "Connection settings…")
+        }
         "offline" => ("Server unreachable", "connections", "Connection settings…"),
         "denied" if profile.is_some_and(|p| !p.local) => ("Access denied", "pair", "Pair again…"),
         "denied" => ("Access denied", "connections", "Connection settings…"),
@@ -154,7 +168,6 @@ fn icon(base: &Image<'_>, kind: &str) -> Image<'static> {
         "connecting" | "retry" => ([145, 231, 255, 255], [8, 8, 8, 12, 2, 0, 0]),
         "denied" => ([255, 147, 152, 255], [0, 34, 20, 8, 20, 34, 0]),
         "locked" => ([194, 163, 255, 255], [28, 34, 34, 127, 119, 119, 127]),
-        "empty" => ([193, 203, 219, 255], [0, 8, 8, 62, 8, 8, 0]),
         "disconnected" => ([193, 203, 219, 255], [0, 0, 0, 62, 62, 0, 0]),
         _ => ([255, 186, 115, 255], [8, 8, 8, 8, 0, 8, 0]),
     };
@@ -165,7 +178,7 @@ fn icon(base: &Image<'_>, kind: &str) -> Image<'static> {
                 + x as u32 * base.width() / 32)
                 * 4) as usize;
             let mut px: [u8; 4] = base.rgba()[index..index + 4].try_into().unwrap();
-            if matches!(kind, "empty" | "disconnected") {
+            if kind == "disconnected" {
                 px = [px[0], px[0], px[0], px[3]];
             }
             let dist = (x - 23).pow(2) + (y - 23).pow(2);
@@ -239,7 +252,6 @@ pub fn dispatch(app: &AppHandle, op: &str, id: &str) {
         "quit" => app.exit(0),
         "settings" => windows::settings(app),
         "connections" | "select" => windows::settings_page(app, "connections"),
-        "add" => windows::settings_page(app, "add"),
         "pair" => windows::settings_page(app, "pair"),
         "disconnect" => connection::select(app, String::new()),
         "cancel" => connection::cancel(app),
@@ -406,9 +418,7 @@ mod tests {
             .add(Profile {
                 id: "one".into(),
                 name: "Devbox".into(),
-                local: false,
-                model: String::new(),
-                listening_model: String::new(),
+                ..Default::default()
             })
             .unwrap();
         s.profiles.select(Some("one")).unwrap();
@@ -416,8 +426,7 @@ mod tests {
     }
 
     #[test]
-    fn first_use_locked_profiles_and_explicit_disconnect() {
-        assert_eq!(status(&State::default()).command, "add");
+    fn locked_profiles_and_explicit_disconnect() {
         let mut s = saved();
         let v = status(&s);
         assert_eq!((v.name, v.kind, v.command), ("Devbox", "locked", "select"));
@@ -427,6 +436,14 @@ mod tests {
         assert_eq!(
             (v.name, v.kind, v.command),
             ("Devbox", "disconnected", "select")
+        );
+        // Without any choice yet, this computer is ready to connect.
+        s.progress.last.clear();
+        s.profiles.include_local();
+        let v = status(&s);
+        assert_eq!(
+            (v.name, v.kind, v.command),
+            ("This computer", "disconnected", "select")
         );
     }
 
@@ -482,7 +499,6 @@ mod tests {
             "offline",
             "denied",
             "recording",
-            "empty",
         ] {
             assert!(icons.insert(icon(&base, kind).rgba().to_vec()));
         }

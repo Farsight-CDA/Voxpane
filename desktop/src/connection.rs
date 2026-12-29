@@ -1,4 +1,4 @@
-use crate::profiles::{name, Profile, Profiles};
+use crate::profiles::{Profile, Profiles};
 use crate::{
     client::{startup::ModelFailure, Client},
     state, tray, update, windows,
@@ -13,6 +13,15 @@ use zeroize::Zeroizing;
 pub struct Connections {
     path: PathBuf,
     operation: tokio::sync::Mutex<()>,
+    // A pairing link works only once. Keep its result until the connection
+    // succeeds, so that the same link can be tried again.
+    redeemed: std::sync::Mutex<Option<Redeemed>>,
+}
+
+struct Redeemed {
+    link: Zeroizing<String>,
+    server: String,
+    token: Zeroizing<String>,
 }
 
 // Keep in-flight work separate from the current session. A failed switch
@@ -23,6 +32,14 @@ pub struct Progress {
     pub retry: Option<Instant>,
     pub last: String,
     pub failure: Option<Failure>,
+    pub pairing: Pairing,
+}
+
+// The tray only knows saved connections. Settings shows the progress of a new one.
+#[derive(Default)]
+pub struct Pairing {
+    pub failure: Option<Failure>,
+    cancel: Option<tokio::sync::oneshot::Sender<()>>,
 }
 
 pub struct Attempt {
@@ -51,7 +68,11 @@ impl Failure {
         let kind = if matches!(code, Some(401 | 403)) {
             "denied"
         } else if let Some(f) = &models {
-            if f.network {
+            if f.missing {
+                "missing"
+            } else if f.versions.is_some() {
+                "version"
+            } else if f.network {
                 "offline"
             } else {
                 "models"
@@ -84,12 +105,12 @@ impl Failure {
 }
 
 pub fn cancel(app: &AppHandle) {
-    if let Some(tx) = state(app)
-        .progress
-        .pending
-        .as_mut()
+    let mut s = state(app);
+    let pending = s.progress.pending.as_mut();
+    let tx = pending
         .and_then(|p| p.cancel.take())
-    {
+        .or_else(|| s.progress.pairing.cancel.take());
+    if let Some(tx) = tx {
         let _ = tx.send(());
     }
 }
@@ -120,6 +141,8 @@ pub struct Session {
     pub saved: bool,
     pub active: bool,
     #[cfg(windows)]
+    accepted: String,
+    #[cfg(windows)]
     token: Option<Zeroizing<String>>,
 }
 
@@ -139,6 +162,22 @@ impl Connections {
         }
         let key = uuid::Uuid::parse_str(id)?;
         Ok(self.path.with_file_name(format!("connection-{key}.json")))
+    }
+
+    async fn redeem(&self, link: &str) -> Result<(String, Zeroizing<String>)> {
+        let link = Zeroizing::new(link.trim().to_owned());
+        if let Some(r) = &*self.redeemed.lock().unwrap() {
+            if r.link == link {
+                return Ok((r.server.clone(), r.token.clone()));
+            }
+        }
+        let (server, token) = redeem(&link).await?;
+        *self.redeemed.lock().unwrap() = Some(Redeemed {
+            link,
+            server: server.clone(),
+            token: token.clone(),
+        });
+        Ok((server, token))
     }
 }
 
@@ -262,38 +301,35 @@ pub fn setup(app: &AppHandle) -> Result<bool> {
             name: if local { "Local" } else { "Remote" }.into(),
             local,
             model: state(app).prefs.model.clone(),
-            listening_model: String::new(),
+            ..Default::default()
         });
         profiles.selected = "primary".into();
+    }
+    let first = profiles.entries.is_empty();
+    let changed = profiles.include_local();
+    if first {
+        profiles.selected = profiles.entries[0].id.clone();
     }
     let local = profiles
         .get(&profiles.selected)
         .ok()
         .filter(|p| p.local)
         .map(|p| p.id.clone());
-    app.manage(Connections {
+    let config = Connections {
         path,
         operation: Default::default(),
-    });
-    let empty = profiles.entries.is_empty();
+        redeemed: Default::default(),
+    };
+    if changed {
+        profiles.store(&config)?;
+    }
+    app.manage(config);
     state(app).profiles = profiles;
     tray::refresh(app);
-    #[cfg(feature = "integration-test")]
-    if let (None, Ok(port)) = (&local, std::env::var("VOXPANE_TEST_PORT")) {
-        let api = Client::mock(port.parse()?)?;
-        state(app).listener = Some(tauri::async_runtime::spawn(crate::network(
-            app.clone(),
-            api,
-            None,
-        )));
-        return Ok(empty);
-    }
     if let Some(id) = local {
         select(app, id);
-        Ok(false)
-    } else {
-        Ok(empty)
     }
+    Ok(first)
 }
 
 fn save(path: &std::path::Path, data: &[u8]) -> Result<()> {
@@ -346,7 +382,8 @@ fn settings_hwnd(app: &AppHandle) -> Result<isize> {
     Ok(window.hwnd()?.0 as isize)
 }
 
-pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<()> {
+/// Returns false if the user cancelled.
+pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<bool> {
     let config = app.state::<Connections>();
     let _guard = config
         .operation
@@ -359,10 +396,9 @@ pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<()> {
         let mut s = state(app);
         ensure!(s.connection.active && !s.connection.saved, "Pair first");
         s.connection.session_only = true;
-        return Ok(());
+        return Ok(true);
     }
     if matches!(op, "rename" | "forget") {
-        let p = profiles.get(id)?;
         if op == "forget" {
             {
                 let s = state(app);
@@ -371,13 +407,11 @@ pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<()> {
                     "Disconnect first"
                 );
             }
-            if !p.local || p.id == "primary" {
-                let path = config.slot(id)?;
-                if path.try_exists()? {
-                    fs::remove_file(path)?;
-                }
-            }
+            let path = config.slot(id)?;
             profiles.remove(id)?;
+            if path.try_exists()? {
+                fs::remove_file(path)?;
+            }
         } else {
             profiles.rename(id, input_name)?;
         }
@@ -405,7 +439,7 @@ pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<()> {
             }
         }
         tray::refresh(app);
-        return Ok(());
+        return Ok(true);
     }
     #[cfg(windows)]
     if op == "remember" {
@@ -425,22 +459,31 @@ pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<()> {
             let mut s = state(app);
             ensure!(s.connection.active, "Connection expired");
             let id = s.connection.id.clone();
-            let label = name(
+            let label = crate::profiles::name(
                 input_name,
                 s.connection.server.as_deref().unwrap_or("Remote"),
             )?;
             let path = config.slot(&id)?;
-            profiles.add(Profile {
-                id: id.clone(),
-                name: label,
-                local: false,
-                model: s.prefs.model.clone(),
-                listening_model: s.listening_model.clone(),
-            })?;
+            // A new link for a saved connection only replaces its credentials.
+            let known = profiles.get(&id).is_ok();
+            if known {
+                profiles.rename(&id, &label)?;
+            } else {
+                profiles.add(Profile {
+                    id: id.clone(),
+                    name: label,
+                    local: false,
+                    model: s.prefs.model.clone(),
+                    listening_model: s.listening_model.clone(),
+                    accepted: s.connection.accepted.clone(),
+                })?;
+            }
             profiles.select(Some(&id))?;
             save(&path, &serde_json::to_vec(&vault)?)?;
             if let Err(e) = profiles.store(&config) {
-                let _ = fs::remove_file(path);
+                if !known {
+                    let _ = fs::remove_file(path);
+                }
                 return Err(e);
             }
             s.profiles = profiles;
@@ -449,31 +492,38 @@ pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<()> {
             s.connection.sessions.enable(app, &id)?;
         }
         tray::refresh(app);
-        return Ok(());
+        return Ok(true);
     }
     let _switching = Switch::begin(app)?;
     let target = match op {
         "select" => Some(profiles.get(id)?.clone()),
-        "local" => {
-            let p = Profile {
-                id: uuid::Uuid::new_v4().to_string(),
-                name: name(input_name, "Local")?,
-                local: true,
-                model: String::new(),
-                listening_model: String::new(),
-            };
-            profiles.add(p.clone())?;
-            Some(p)
-        }
+        // Without an ID, the link adds a new connection.
+        "pair" if !id.is_empty() => Some(profiles.get(id)?.clone()),
         "pair" | "disconnect" => None,
         _ => bail!("Unknown connection action"),
     };
     let local_target = target.as_ref().is_some_and(|p| p.local);
+    ensure!(
+        op != "pair" || !local_target,
+        "Expected a remote connection"
+    );
+    let accepted = value["accepted"]
+        .as_str()
+        .or(target.as_ref().map(|p| p.accepted.as_str()))
+        .unwrap_or_default()
+        .to_owned();
     let next = if op == "disconnect" {
         None
     } else {
         let mut origin = None;
-        if op == "select" {
+        let (tx, mut cancelled) = tokio::sync::oneshot::channel();
+        let mut cancel = Some(tx);
+        if op == "pair" {
+            state(app).progress.pairing = Pairing {
+                failure: None,
+                cancel: cancel.take(),
+            };
+        } else {
             let mut s = state(app);
             s.progress.pending = Some(Attempt {
                 id: id.into(),
@@ -494,7 +544,12 @@ pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<()> {
             } else {
                 match op {
                     "pair" => {
-                        redeem(value["link"].as_str().context("Missing pairing link")?).await?
+                        let link = value["link"].as_str().context("Missing pairing link")?;
+                        tokio::select! {
+                            biased;
+                            _ = &mut cancelled => return Ok(None),
+                            result = config.redeem(link) => result?,
+                        }
                     }
                     #[cfg(windows)]
                     "select" => {
@@ -515,36 +570,39 @@ pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<()> {
                 if let Some(info) = registration {
                     api.verify_service(info.pid, &info.version).await?;
                 }
-                api.load_models(|delay| retrying(app, delay))
+                api.load_models(&accepted, |delay| retrying(app, delay))
                     .await
                     .map_err(anyhow::Error::from)
             };
-            // Do not cancel a passkey dialog, a redeemed link, or a switch after
-            // committing the selection. Only saved profiles have a cancel action.
-            let catalog = if op == "select" {
-                let (tx, rx) = tokio::sync::oneshot::channel();
+            // Do not cancel a passkey dialog, or a switch after committing the selection.
+            if op == "select" {
                 if let Some(p) = &mut state(app).progress.pending {
-                    p.cancel = Some(tx);
+                    p.cancel = cancel.take();
                 }
                 tray::refresh(app);
-                tokio::select! {
-                    biased;
-                    _ = rx => return Ok(None),
-                    result = load => result?,
-                }
-            } else {
-                load.await?
+            }
+            let catalog = tokio::select! {
+                biased;
+                _ = &mut cancelled => return Ok(None),
+                result = load => result?,
             };
             let profile = target
                 .as_ref()
                 .map(|p| p.id.clone())
                 .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-            let sessions = crate::sessions::Sessions::load(
+            let mut sessions = crate::sessions::Sessions::load(
                 app,
                 &profile,
                 (!local_target).then_some(token.as_str()),
                 op != "pair",
             )?;
+            if op == "pair" {
+                // The saved list can't be read with the new credentials.
+                let s = state(app);
+                if s.connection.id == profile {
+                    sessions.ids = s.connection.sessions.ids.clone();
+                }
+            }
             Ok(Some((
                 (api, catalog),
                 Session {
@@ -556,6 +614,8 @@ pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<()> {
                     active: true,
                     saved: op != "pair",
                     #[cfg(windows)]
+                    accepted: accepted.clone(),
+                    #[cfg(windows)]
                     token: (op == "pair").then_some(token),
                 },
             )))
@@ -563,24 +623,31 @@ pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<()> {
         match prepare.await {
             Ok(None) => {
                 let mut s = state(app);
-                if !s.connection.active {
+                if !s.connection.active && !id.is_empty() {
                     s.progress.last = id.into();
                 }
-                return Ok(());
+                return Ok(false);
             }
             Ok(next) => next,
             Err(error) => {
+                let redeemed = origin.is_some();
+                let failure = Failure::new(id.into(), local_target, &error, origin);
+                let progress = &mut state(app).progress;
                 if op == "select" {
-                    let mut s = state(app);
-                    s.progress.failure =
-                        Some(Failure::new(id.into(), local_target, &error, origin));
+                    progress.failure = Some(failure);
+                } else if redeemed {
+                    progress.pairing.failure = Some(failure);
                 }
                 return Err(error);
             }
         }
     };
     profiles.select(target.as_ref().map(|p| p.id.as_str()))?;
+    if let Some(p) = target.as_ref().filter(|p| p.accepted != accepted) {
+        profiles.accept(&p.id, &accepted);
+    }
     profiles.store(&config)?;
+    *config.redeemed.lock().unwrap() = None;
     let listener = state(app).listener.take();
     if let Some(task) = listener {
         task.abort();
@@ -627,7 +694,7 @@ pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<()> {
             Some(catalog),
         )));
     }
-    Ok(())
+    Ok(true)
 }
 
 pub fn offline(app: &AppHandle) {
@@ -678,6 +745,7 @@ mod tests {
         let config = Connections {
             path: PathBuf::from("settings/connection.json"),
             operation: Default::default(),
+            redeemed: Default::default(),
         };
         assert!(config.slot("../other").is_err());
         let mut profiles = Profiles::default();
@@ -687,8 +755,7 @@ mod tests {
                 id,
                 name: name.into(),
                 model: model.into(),
-                listening_model: String::new(),
-                local: false,
+                ..Default::default()
             });
         }
         profiles.entries[0].listening_model = "test/audio#low".into();

@@ -17,12 +17,12 @@ try {
   await page.addInitScript(() => {
     const entries = [
       {id:"one", name:"Devbox", local:false},
-      {id:"two", name:"Local", local:true},
+      {id:"two", name:"This computer", local:true},
       {id:"three", name:"Work", local:false},
     ]
     window.calls = []
     window.state = {
-      profiles:{entries, selected:"one"}, windows:true, status:"",
+      profiles:{entries, selected:"one"}, windows:true, pairing:null, status:"",
       models:[], listeningModel:"", connectionId:"", active:false, connected:false, saved:false,
       settings:{shortcut:"Ctrl+Shift+K", mic:"", quality:"medium", feedback_delay:75, modifier_delay:100, escape_delay:50, model:""},
       tray:{ kind:"locked", id:"one", name:"Devbox", text:"Unlock required", command:"select", action:"Unlock & connect…" },
@@ -38,9 +38,25 @@ try {
       calls.push([op,value])
       if (op === "devices") return ["Desktop microphone"]
       if (op === "autostart") return true
-      if (op === "pair" && state.pairs) {
-        Object.assign(state, {connectionId:"new", saved:false, server:"https://new.example.org"})
-        state.tray.id = "new"
+      if (op === "clipboardText") return state.clipboard ?? ""
+      if (op === "pair") {
+        state.pairing = null
+        const result = await new Promise(resolve => { window.answer = resolve })
+        if (result === "cancel") return false
+        if (result.error) throw result.error
+        if (result.models) {
+          state.pairing = {kind:"version", server:"https://new.example.org", detail:"Failed", models:{attempts:1, elapsedMs:80, ...result.models}}
+          throw "Failed"
+        }
+        Object.assign(state, {connectionId:value.id || "new", active:true, connected:true, saved:false, server:"https://new.example.org"})
+        Object.assign(state.tray, {id:value.id || "new", kind:"ready", text:"Connected", failure:null})
+        return true
+      }
+      if (op === "cancelConnect" && window.answer) window.answer("cancel")
+      if (op === "remember") {
+        state.saved = true
+        if (!state.profiles.entries.some(p => p.id === state.connectionId))
+          state.profiles.entries.push({id:state.connectionId, name:value.name, local:false})
       }
       if (op === "select" && state.connects) {
         const {id, name} = state.profiles.entries.find(p => p.id === value.id)
@@ -83,24 +99,25 @@ try {
   assert.ok(await page.getByRole("menuitem",{name:"Work"}).isDisabled())
   await update({...ready, recording:false})
   // The tray lists only the other connections.
-  assert.deepEqual(await page.locator("#connections button").allInnerTexts(), ["Local","Work"])
+  assert.deepEqual(await page.locator("#connections button").allInnerTexts(), ["This computer","Work"])
   await shot("tray","#menu")
   await page.getByRole("menuitem",{name:"Work"}).click()
   assert.deepEqual(await page.evaluate(() => calls.at(-1)), ["switch","three"])
   await page.setViewportSize({width:680,height:550})
   await page.goto(new URL("../ui/index.html",import.meta.url).href)
-  await page.locator("#selectedState").getByText("Unlock required").waitFor()
+  await page.getByText("Devbox is locked").waitFor()
   assert.equal(await page.locator("#defaultPicker").isVisible(),false)
   assert.equal(await page.evaluate(() => calls.some(([op]) => op === "select")),false)
   await shot("locked-settings")
   await update(offline)
   await page.getByRole("button",{name:"Try again"}).click()
-  assert.deepEqual(await page.evaluate(() => calls.at(-1)), ["select",{id:"one"}])
-  await page.click("#technical summary")
+  assert.deepEqual(await page.evaluate(() => calls.at(-1)), ["select",{id:"one", accepted:undefined}])
+  await page.getByText("Technical details").click()
   await page.getByText("4 in 8.6 s").waitFor()
   await shot("details")
   await update({kind:"retry", switching:true, text:"Retrying in 4 s", command:"cancel", action:"Stop retrying", failure:null})
-  await page.click("#selectedAction")
+  await page.getByText("Retrying in 4 s").waitFor()
+  await page.getByRole("button",{name:"Cancel"}).click()
   assert.equal(await page.evaluate(() => calls.at(-1)[0]),"cancelConnect")
   await page.click("#recordingTab")
   assert.equal(await page.inputValue("#quality"), "medium")
@@ -131,7 +148,8 @@ try {
   await page.keyboard.press("Home")
   assert.ok(await page.locator("#current").isVisible())
   await shot("access")
-  await page.click("#selectedAction")
+  await page.getByRole("button",{name:"Reconnect"}).click()
+  await page.getByText("Reconnect Devbox").waitFor()
   await page.locator("#link").waitFor()
   await page.click("#back")
   await page.locator("#profiles").waitFor()
@@ -150,7 +168,7 @@ try {
   await page.keyboard.press("Escape")
   // A failed switch keeps the connection and the menu open.
   const menu = page.locator("#switchMenu")
-  assert.equal(await page.locator("#selectedAction").isVisible(),false)
+  assert.equal(await page.locator("#currentStage").isVisible(),false)
   await page.click("#switch")
   assert.match(await menu.locator("[aria-current]").innerText(),/Devbox/)
   await shot("menu")
@@ -175,13 +193,21 @@ try {
   const selects = await page.evaluate(() => calls.filter(([op]) => op === "select").length)
   await page.locator("#profiles").getByText("Work").click()
   assert.equal(await page.inputValue("#profileName"),"Work")
-  assert.equal(await page.locator("#removeProfile").isVisible(),false)
   await page.keyboard.press("Escape")
+  // This computer is always there and keeps its name.
+  assert.equal(await page.locator("#profiles button").count(),2)
+  assert.equal(await page.locator("#profiles > div").innerText(),"This computer")
   await page.locator("#profiles").getByText("Devbox").click()
   assert.ok(await page.locator("#removeProfile").isVisible())
   assert.equal(await page.evaluate(() => calls.filter(([op]) => op === "select").length),selects)
+  // Removing asks once more. Leaving the page saves a new name.
+  await page.click("#removeProfile")
+  await page.getByText("Remove from this computer").waitFor()
+  assert.equal(await page.evaluate(() => calls.some(([op]) => op === "forget")),false)
+  await page.fill("#profileName","Server")
   await page.click("#back")
   await page.locator("#profiles").waitFor()
+  await page.waitForFunction(() => calls.some(([op,value]) => op === "rename" && value.name === "Server"))
   await page.click("#recordingTab")
   await shot("recording")
   await page.click("#generalTab")
@@ -194,13 +220,87 @@ try {
   await page.locator("#switch").waitFor()
   await update({}, {settingsPage:"pair"})
   await page.locator("#link").waitFor()
-  // A new connection opens its own page, where it can be saved.
-  await page.fill("#link", "https://new.example.org/auth/connect/abc")
-  await page.evaluate(() => { state.pairs = true })
-  await page.click("#pair")
+  await page.click("#back")
+  await page.click("#currentTab")
+  // Pasting only fills in the link. A failure keeps it to try again.
+  await page.click("#switch")
+  await page.click("#switchAdd")
+  await page.getByText("opencode pair --remote").waitFor()
+  assert.ok(await page.locator("#submitLink").isDisabled())
+  const pairs = () => page.evaluate(() => calls.filter(([op]) => op === "pair").map(([,value]) => value))
+  const paste = async text => {
+    await page.evaluate(text => { state.clipboard = text }, text)
+    await page.click("#paste")
+    await page.waitForFunction(text => document.getElementById("link").value === text, text)
+  }
+  for (const [text, hint] of [
+    ["hello", "This is not a pairing link."],
+    ["https://new.example.org/auth/connect/a?b=c", "This is not a pairing link."],
+    ["http://127.0.0.1:4096/auth/connect/abc", "This link only works on the server itself."],
+    ["http://192.168.0.4:4096/auth/connect/abc", "Voxpane needs HTTPS. Run opencode pair --remote."],
+  ]) {
+    await paste(text)
+    await page.click("#submitLink")
+    await page.locator("#linkError").getByText(hint).waitFor()
+  }
+  const link = "https://new.example.org/auth/connect/abc"
+  await paste(link)
+  assert.deepEqual(await pairs(), [])
+  await shot("link")
+  const answer = value => page.evaluate(value => window.answer(value), value)
+  await page.click("#submitLink")
+  await page.locator("#pairStage").getByText("new.example.org").waitFor()
+  await shot("pairing")
+  await page.locator("#pairStage").getByText("Cancel").click()
+  await page.locator("#submitLink:enabled").click()
+  await answer({error:"Link expired. Run the command again."})
+  await page.locator("#linkError").getByText("Link expired").waitFor()
+  assert.equal(await page.inputValue("#link"), link)
+  await page.click("#submitLink")
+  await answer({models:{missing:true}})
+  await page.getByText("Voxpane plugin missing").waitFor()
+  await page.locator("#pairStage").getByText(/^opencode plugin add/).waitFor()
+  await shot("plugin")
+  await page.locator("#pairStage").getByText("Try again").click()
+  const versions = {app:"0.12.0", plugin:"0.11.4", older:"plugin", compatible:false}
+  await answer({models:{versions}})
+  await page.getByText("Update the plugin").waitFor()
+  await page.getByText("0.11.4").waitFor()
+  // Only a different patch version can be used anyway.
+  assert.equal(await page.getByText("Connect anyway").count(), 0)
+  await shot("version")
+  await page.locator("#pairStage").getByText("Try again").click()
+  await answer({models:{versions:{...versions, plugin:"0.12.3", older:"app", compatible:true}}})
+  await page.getByText("Update Voxpane").waitFor()
+  await page.locator("#pairStage").getByText("Download").click()
+  assert.equal(await page.evaluate(() => calls.at(-1)[0]),"releases")
+  await page.getByText("Connect anyway").click()
+  assert.deepEqual((await pairs()).at(-1), {link, id:"", accepted:"0.12.3"})
+  await answer({})
+  // A new connection can be saved right away.
   await page.locator("#protection").waitFor()
-  assert.equal(await page.locator("#currentTab").innerText(),"new.example.org")
-  assert.equal(await page.locator("#current").getByText("new.example.org").count(),0)
+  assert.equal(await page.inputValue("#newName"),"new.example.org")
+  await shot("save")
+  await page.fill("#newName","New server")
+  await page.click("#remember")
+  await page.locator("#currentTab").getByText("New server").waitFor()
+  assert.ok(await page.locator("#current").isVisible())
+  // A new link for a saved connection keeps its name.
+  await update({...denied, id:"one", failure:{...denied.failure, id:"one"}}, {active:false, connected:false, connectionId:""})
+  await page.getByRole("button",{name:"Reconnect"}).click()
+  await page.fill("#link", link)
+  await page.keyboard.press("Enter")
+  await page.locator("#pairStage").getByText("Devbox").waitFor()
+  await answer({})
+  await page.locator("#currentTab").getByText("Devbox").waitFor()
+  assert.equal((await pairs()).at(-1).id,"one")
+  assert.deepEqual(await page.evaluate(() => calls.findLast(([op]) => op === "remember")[1]), {name:"Devbox"})
+  // Without another connection, only the problem matters.
+  await update({id:"two", kind:"local", text:"OpenCode isn’t running", failure:{id:"two", kind:"local", detail:"No server"}},
+    {active:false, connected:false, connectionId:"", models:[], profiles:{entries:[{id:"two", name:"This computer", local:true}], selected:"two"}})
+  await page.locator("#currentStage").getByText("OpenCode isn’t running").waitFor()
+  assert.equal(await page.locator("#switch").isVisible(),false)
+  await shot("local")
   // Settings opened by the tray only for a switch close again afterwards.
   await page.addInitScript(() => {
     Object.assign(state, {active:true, connected:true, saved:true, connects:true, connectionId:"one", server:"https://dev.example.org", switchTo:"three"})
@@ -208,7 +308,7 @@ try {
   })
   await page.reload()
   await page.waitForFunction(() => calls.at(-1)?.[0] === "close")
-  assert.deepEqual(await page.evaluate(() => calls.find(([op]) => op === "select")), ["select",{id:"three"}])
+  assert.deepEqual(await page.evaluate(() => calls.find(([op]) => op === "select")), ["select",{id:"three", accepted:undefined}])
   assert.equal(await page.evaluate(() => calls.some(([op]) => op === "refresh")),false)
   assert.deepEqual(errors,[])
   console.log("Passed: tray actions, profile switching, connection details, keyboard navigation and settings")

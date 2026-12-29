@@ -7,7 +7,7 @@
 [data-state="connecting"], [data-state="retry"] { --tone:#91e7ff }
 [data-state="denied"], [data-state="recording"] { --tone:#ff9398 }
 [data-state="locked"] { --tone:#c2a3ff }
-[data-state="offline"], [data-state="models"], [data-state="local"] { --tone:#ffba73 }
+[data-state="offline"], [data-state="models"], [data-state="local"], [data-state="missing"], [data-state="version"] { --tone:#ffba73 }
 .tone {
   display:grid; place-items:center; flex:none; color:var(--tone); border-radius:50%;
   background:color-mix(in srgb,var(--tone) 11%,transparent); height:34px; width:34px;

@@ -8,7 +8,7 @@ pub struct Profiles {
     pub selected: String,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Profile {
     pub id: String,
     pub name: String,
@@ -16,6 +16,9 @@ pub struct Profile {
     pub model: String,
     #[serde(default)]
     pub listening_model: String,
+    // The plugin version that the user connected to anyway.
+    #[serde(default)]
+    pub accepted: String,
 }
 
 pub fn name(input: &str, fallback: &str) -> Result<String> {
@@ -29,6 +32,26 @@ pub fn name(input: &str, fallback: &str) -> Result<String> {
 }
 
 impl Profiles {
+    /// This computer is always available. Returns whether anything changed.
+    pub fn include_local(&mut self) -> bool {
+        const NAME: &str = "This computer";
+        let index = self.entries.iter().position(|p| p.local);
+        if index == Some(0) && self.entries[0].name == NAME {
+            return false;
+        }
+        let mut local = index.map_or_else(
+            || Profile {
+                id: uuid::Uuid::new_v4().to_string(),
+                local: true,
+                ..Default::default()
+            },
+            |i| self.entries.remove(i),
+        );
+        local.name = NAME.into();
+        self.entries.insert(0, local);
+        true
+    }
+
     pub fn get(&self, id: &str) -> Result<&Profile> {
         self.entries
             .iter()
@@ -36,15 +59,14 @@ impl Profiles {
             .context("Unknown connection")
     }
 
+    // Only Windows can keep a remote connection.
+    #[cfg(any(windows, test))]
     pub fn add(&mut self, profile: Profile) -> Result<()> {
         ensure!(
             !profile.id.is_empty() && !self.entries.iter().any(|p| p.id == profile.id),
             "Invalid or duplicate connection ID"
         );
-        ensure!(
-            !profile.local || !self.entries.iter().any(|p| p.local),
-            "Local is already saved"
-        );
+        ensure!(!profile.local, "This computer is always available");
         self.entries.push(profile);
         Ok(())
     }
@@ -63,17 +85,24 @@ impl Profiles {
             .iter_mut()
             .find(|p| p.id == id)
             .context("Unknown connection")?;
+        ensure!(!profile.local, "This computer keeps its name");
         profile.name = name(input, "")?;
         Ok(())
     }
 
     pub fn remove(&mut self, id: &str) -> Result<()> {
-        self.get(id)?;
+        ensure!(!self.get(id)?.local, "This computer is always available");
         self.entries.retain(|p| p.id != id);
         if self.selected == id {
             self.selected.clear();
         }
         Ok(())
+    }
+
+    pub fn accept(&mut self, id: &str, plugin: &str) {
+        if let Some(p) = self.entries.iter_mut().find(|p| p.id == id) {
+            p.accepted = plugin.to_owned();
+        }
     }
 
     pub fn set_model(&mut self, id: &str, model: &str, listening: bool) -> bool {
@@ -102,12 +131,16 @@ fn profile_changes_are_scoped() {
             .add(Profile {
                 id: id.into(),
                 name: id.into(),
-                local: false,
-                model: String::new(),
-                listening_model: String::new(),
+                ..Default::default()
             })
             .unwrap();
     }
+    assert!(profiles.include_local());
+    assert!(!profiles.include_local());
+    let local = profiles.entries[0].id.clone();
+    assert!(profiles.entries[0].local && profiles.entries.len() == 3);
+    assert!(profiles.rename(&local, "Other").is_err());
+    assert!(profiles.remove(&local).is_err());
     profiles.select(Some("one")).unwrap();
     assert!(profiles.select(Some("unknown")).is_err());
     assert!(profiles.add(profiles.get("one").unwrap().clone()).is_err());
