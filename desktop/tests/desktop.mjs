@@ -85,6 +85,18 @@ try {
   await page.setViewportSize({ width: 520, height: 320 })
   await page.evaluate(() => { window.composing = false; calls.length = 0; return refresh() })
   assert.ok(await start.isHidden())
+  // Clicks on the title bar or an edge must not start a native window drag.
+  for (const [y, call] of [[20, { op: "drag" }], [2, { op: "resize", value: "North" }]]) {
+    await page.mouse.move(200, y)
+    await page.mouse.down()
+    await page.mouse.up()
+    await page.mouse.move(230, y)
+    assert.deepEqual(await page.evaluate(() => calls), [])
+    await page.mouse.down()
+    await page.mouse.move(260, y, { steps: 10 })
+    await page.mouse.up()
+    assert.deepEqual(await page.evaluate(() => calls.splice(0).map(({ op, value }) => value ? { op, value } : { op })), [call])
+  }
   await page.locator("#waiting svg").waitFor()
   assert.equal(await page.textContent("#elapsed"), "0:42")
   assert.ok(await page.isHidden("#time"))

@@ -232,6 +232,10 @@ impl Card {
 // Use physical coordinates throughout so dragging to a different DPI doesn't
 // multiply the desktop origin by the new monitor's scaling factor.
 fn layout(w: &Popup, v: &Value) -> Result<()> {
+    // Resizing would restore the window and count its size as chosen by the user.
+    if w.is_maximized()? {
+        return Ok(());
+    }
     let app = w.app_handle();
     let Some(m) = w.current_monitor()? else {
         return Ok(());
@@ -1138,7 +1142,12 @@ async fn run(window: &Popup, op: &str, value: Value) -> Result<Value> {
         return Ok(Value::Null);
     }
     if op == "resize" && label != "settings" {
-        window.start_resize_dragging(serde_json::from_value(value)?)?;
+        if !window.is_maximized()? {
+            window.start_resize_dragging(serde_json::from_value(value)?)?;
+        } else if value.as_str().is_some_and(|edge| edge.starts_with("North")) {
+            // Maximized windows cannot be resized. The top edge belongs to the title bar.
+            window.start_dragging()?;
+        }
         return Ok(Value::Null);
     }
     if op == "answerPreview" {

@@ -387,6 +387,20 @@ const scroll = new Map<string, number>()
 let clock: number, resize: number
 let displayed: { index: number; request: number; page: Page; height: number; y: number; ready: boolean } | null = null
 let beforePdf: { page: Page; y: number; title: string } | null = null
+// Start native window drags on movement only. On Windows, one that arrives after
+// a click has already ended blocks all later ones (tauri-apps/tao#1470).
+function dragOnMove(down: MouseEvent, start: () => Promise<unknown>) {
+  if (down.button !== 0) return
+  const press = new AbortController()
+  const { signal } = press
+  window.addEventListener("mousemove", move => {
+    if (!(move.buttons & 1)) return press.abort()
+    if (Math.hypot(move.screenX - down.screenX, move.screenY - down.screenY) < 4) return
+    press.abort()
+    start().catch(error)
+  }, { signal })
+  window.addEventListener("mouseup", () => press.abort(), { signal })
+}
 // Tauri's automatic undecorated resize handler only covers single-view windows.
 // The answer view leaves four logical pixels of shell exposed on either side.
 function installResizeEdges() {
@@ -407,9 +421,8 @@ function installResizeEdges() {
     else if (cursor === "n" || cursor === "s") edge.style.height = "5px"
     else edge.style.width = "4px"
     edge.onmousedown = (e) => {
-      if (e.button !== 0) return
-      e.preventDefault()
-      action("resize", direction).catch(error)
+      if (e.button === 0) e.preventDefault()
+      dragOnMove(e, () => action("resize", direction))
     }
     document.body.append(edge)
   }
@@ -932,7 +945,7 @@ $("launch").onchange = async () => {
   }
 }
 document.querySelector("header")!.onmousedown = (e) => {
-  if (e.button === 0 && e.target instanceof Element && !e.target.closest("button")) action("drag")
+  if (e.target instanceof Element && !e.target.closest("button")) dragOnMove(e, () => action("drag"))
 }
 $("prev").onclick = () => browse(-1)
 $("next").onclick = () => browse(1)
