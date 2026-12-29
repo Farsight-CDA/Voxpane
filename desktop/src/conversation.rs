@@ -7,6 +7,7 @@ use eventsource_stream::Eventsource;
 use futures_util::{Stream, StreamExt};
 use serde_json::Value;
 use std::{
+    future::Future,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex, Weak,
@@ -14,7 +15,7 @@ use std::{
     task::Poll,
     time::Duration,
 };
-use tokio::time::{interval_at, timeout, Instant, MissedTickBehavior};
+use tokio::time::{sleep, timeout, Instant};
 
 pub struct Changes {
     pub update: VoiceUpdate,
@@ -24,8 +25,11 @@ pub struct Changes {
     pub resume: Vec<String>,
 }
 
-// A completion event can be lost or arrive before the answer is readable.
-const CHECK: Duration = Duration::from_secs(5);
+// Events trigger the reads. A regular check only makes up for lost ones.
+const CHECK: Duration = Duration::from_secs(30);
+// An answer can become readable shortly after the event that ends its turn.
+// Check soon after it, then less and less often.
+const SETTLE: Duration = Duration::from_secs(2);
 
 pub enum Signal {
     Event(Value),
@@ -134,12 +138,34 @@ impl Client {
 fn with_checks(
     mut events: impl Stream<Item = Result<Value>> + Unpin,
 ) -> impl Stream<Item = Result<Signal>> + Unpin {
-    let mut checks = interval_at(Instant::now() + CHECK, CHECK);
-    checks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut pause = CHECK;
+    let mut check = Box::pin(sleep(pause));
     futures_util::stream::poll_fn(move |cx| match events.poll_next_unpin(cx) {
-        Poll::Ready(event) => Poll::Ready(event.map(|e| e.map(Signal::Event))),
-        Poll::Pending => checks.poll_tick(cx).map(|_| Some(Ok(Signal::Check))),
+        Poll::Ready(event) => {
+            if matches!(&event, Some(Ok(event)) if ends_turn(event)) {
+                pause = SETTLE;
+                check.as_mut().reset(Instant::now() + pause);
+            }
+            Poll::Ready(event.map(|e| e.map(Signal::Event)))
+        }
+        Poll::Pending => check.as_mut().poll(cx).map(|()| {
+            pause = (pause * 2).min(CHECK);
+            check.as_mut().reset(Instant::now() + pause);
+            Some(Ok(Signal::Check))
+        }),
     })
+}
+
+fn ends_turn(event: &Value) -> bool {
+    matches!(
+        event["type"].as_str(),
+        Some(
+            "session.idle"
+                | "session.execution.succeeded"
+                | "session.execution.failed"
+                | "session.execution.interrupted"
+        )
+    )
 }
 
 pub fn changed_session(event: &Value) -> Option<&str> {
@@ -275,7 +301,7 @@ mod tests {
     async fn checks_continue_between_events_until_the_stream_ends() {
         let events = futures_util::stream::unfold(0, |n| async move {
             tokio::time::sleep(Duration::from_secs(1)).await;
-            (n < 7).then(|| (Ok(json!(n)), n + 1))
+            (n < 40).then(|| (Ok(json!(n)), n + 1))
         });
         let mut stream = with_checks(events.boxed());
         let (mut events, mut checks) = (0, 0);
@@ -285,7 +311,23 @@ mod tests {
                 Signal::Check => checks += 1,
             }
         }
-        assert_eq!((events, checks), (7, 1));
+        assert_eq!((events, checks), (40, 1));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn checks_slow_down_after_a_turn_has_ended() {
+        let start = Instant::now();
+        let ended = json!({"type":"session.execution.succeeded"});
+        let events =
+            futures_util::stream::once(async { Ok(ended) }).chain(futures_util::stream::pending());
+        let mut stream = with_checks(events.boxed());
+        assert!(matches!(stream.next().await, Some(Ok(Signal::Event(_)))));
+        let mut checks = vec![];
+        for _ in 0..6 {
+            assert!(matches!(stream.next().await, Some(Ok(Signal::Check))));
+            checks.push(start.elapsed().as_secs());
+        }
+        assert_eq!(checks, [2, 6, 14, 30, 60, 90]);
     }
 
     #[test]
