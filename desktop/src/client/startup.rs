@@ -103,7 +103,7 @@ mod tests {
                     }
                 }
                 reader.read_exact(&mut vec![0; len])?;
-                let body = r#"{"output":{"models":[{"id":"a","name":"A","variants":[],"audio":true}],"recent":[]}}"#;
+                let body = r#"{"output":{"models":[{"id":"a","name":"A","variants":[],"audio":true}],"recent":[],"uploads":"/uploads"}}"#;
                 write!(
                     socket,
                     "HTTP/1.1 {code} Test\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",

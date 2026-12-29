@@ -545,7 +545,7 @@ async function connect(pair?: object, id = "") {
       return
     }
     if ("failure" in info) {
-      // Pairing can have succeeded before list_models failed. Retry by ID,
+      // Pairing can have succeeded before loading the models failed. Retry by ID,
       // without ever retaining or redeeming the one-time link again.
       startupId = info.id
       showProfiles(info)

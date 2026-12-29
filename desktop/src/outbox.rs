@@ -376,12 +376,6 @@ fn unreachable(error: &anyhow::Error) -> bool {
     }
 }
 
-// The server answered, but does not take the request.
-pub fn refused(error: &anyhow::Error) -> bool {
-    let status = http(error).and_then(reqwest::Error::status);
-    status.is_some_and(|s| !matches!(s.as_u16(), 401 | 403 | 502..=504))
-}
-
 // HTTP errors name the full URL, which says nothing to the user.
 pub fn describe(error: &anyhow::Error) -> String {
     match http(error) {
@@ -456,6 +450,27 @@ mod tests {
         (path, body)
     }
 
+    // Stores uploaded parts on the way to the next other request.
+    fn accept(listener: &TcpListener) -> (TcpStream, String, Value) {
+        loop {
+            let (socket, _) = listener.accept().unwrap();
+            let (path, body) = raw_request(&socket);
+            if !path.starts_with("POST /api/experimental/fs/write?path=") {
+                return (
+                    socket,
+                    path,
+                    serde_json::from_slice(&body).unwrap_or_default(),
+                );
+            }
+            respond(socket, 200, "{}");
+        }
+    }
+
+    fn hash(data: &[u8]) -> String {
+        use ring::digest::{digest, SHA256};
+        crate::cache::hex(digest(&SHA256, data))
+    }
+
     fn respond(mut socket: TcpStream, status: u16, body: &str) {
         let length = body.len();
         write!(
@@ -465,15 +480,30 @@ mod tests {
         .unwrap();
     }
 
-    fn recording_id(socket: &TcpStream) -> Value {
-        let (path, body) = request(socket);
+    fn recording_id(listener: &TcpListener) -> (TcpStream, Value) {
+        let (socket, path, body) = accept(listener);
         assert_eq!(path, "POST /api/rpc/voxpane/voice_send HTTP/1.1");
         let input = &body["input"];
         assert_eq!(input["sessionId"], "ses_a");
         assert_eq!(input["files"], json!([]));
-        assert!(input.get("wav").is_none());
-        assert!(input["ogg"].as_str().unwrap().starts_with("T2dnUw"));
-        input["id"].clone()
+        assert!(!input["ogg"].as_array().unwrap().is_empty());
+        (socket, input["id"].clone())
+    }
+
+    const ACCEPTED: &str = r#"{"output":{"messageId":"msg_a","attachments":[]}}"#;
+
+    #[tokio::test]
+    async fn a_plugin_without_uploads_asks_for_an_update() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = format!("http://{}", listener.local_addr().unwrap());
+        let api = Client::authenticated(server, "test", true).unwrap();
+        let worker = std::thread::spawn(move || {
+            let (socket, _, _) = accept(&listener);
+            respond(socket, 200, r#"{"output":{"recent":[],"models":[]}}"#);
+        });
+        let failure = api.startup_models().await.err().unwrap();
+        assert_eq!(failure.detail, "Update the Voxpane plugin on this server");
+        worker.join().unwrap();
     }
 
     #[tokio::test]
@@ -483,20 +513,19 @@ mod tests {
         let api = Client::authenticated(server, "test", true).unwrap();
         let take = Recording::new(b"OggS".to_vec(), "test/audio".into(), Default::default());
         let expected = json!({"input": {
-            "sessionId": "ses_a", "id": take.id, "ogg": "T2dnUw==", "files": [],
+            "sessionId": "ses_a", "id": take.id, "ogg": [hash(b"OggS")], "files": [],
             "listener": "test/audio", "question": "Continue?"
         }});
         let worker = std::thread::spawn(move || {
             for kind in [Some("rpc.unavailable"), None, Some("rpc.invalid_input")] {
-                let (socket, _) = listener.accept().unwrap();
-                let (path, body) = request(&socket);
+                let (socket, path, body) = accept(&listener);
                 assert_eq!(path, "POST /api/rpc/voxpane/voice_send HTTP/1.1");
                 assert_eq!(body, expected);
                 if let Some(kind) = kind {
                     let error = json!({"_tag":"RpcError","type":kind});
                     respond(socket, 400, &error.to_string());
                 } else {
-                    respond(socket, 200, "{}");
+                    respond(socket, 200, ACCEPTED);
                 }
             }
         });
@@ -526,8 +555,6 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_lost_connection_only_repeats_the_part_on_its_way() {
-        use crate::cache::hex;
-        use ring::digest::{digest, SHA256};
         use std::collections::HashMap;
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let api = part_client(&listener).await;
@@ -543,7 +570,7 @@ mod tests {
                 let (socket, _) = listener.accept().unwrap();
                 let (path, body) = raw_request(&socket);
                 if path.starts_with("POST /api/experimental/fs/write") {
-                    let hash = hex(digest(&SHA256, &body));
+                    let hash = hash(&body);
                     assert!(
                         path.contains(&format!("?path=%2Fup+load%2F{hash} ")),
                         "{path}"
@@ -578,11 +605,7 @@ mod tests {
                 let files = &input["files"];
                 let result = (join(&input["ogg"]), join(&files[0]["data"]));
                 assert_eq!(files[1]["data"], json!([]));
-                respond(
-                    socket,
-                    200,
-                    r#"{"output":{"messageId":"m","attachments":[]}}"#,
-                );
+                respond(socket, 200, ACCEPTED);
                 return (result, repeated);
             }
         });
@@ -604,28 +627,6 @@ mod tests {
         assert!(progress.iter().all(|p| (0. ..=1.).contains(p)));
     }
 
-    #[tokio::test]
-    async fn a_server_that_refuses_parts_gets_the_whole_message() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let api = part_client(&listener).await;
-        let worker = std::thread::spawn(move || {
-            let (socket, _) = listener.accept().unwrap();
-            assert!(request(&socket).0.contains("/fs/write?"));
-            respond(socket, 404, "");
-            // Do not try again for every recording.
-            for _ in 0..2 {
-                let (socket, _) = listener.accept().unwrap();
-                assert_eq!(request(&socket).1["input"]["ogg"], "T2dnUw==");
-                respond(socket, 200, "{}");
-            }
-        });
-        for _ in 0..2 {
-            let recording = Recording::new(b"OggS".to_vec(), String::new(), Default::default());
-            api.send("ses_a", &recording, None, &|_| {}).await.unwrap();
-        }
-        worker.join().unwrap();
-    }
-
     #[test]
     fn interrupted_recordings_need_individual_decisions_behind_an_upload() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -634,9 +635,7 @@ mod tests {
         let worker = std::thread::spawn(move || {
             // Normal messages never query or answer a form.
             for _ in 0..3 {
-                let (socket, _) = listener.accept().unwrap();
-                let id = recording_id(&socket);
-                prompts.send((socket, id)).unwrap();
+                prompts.send(recording_id(&listener)).unwrap();
             }
         });
         let (events, seen) = mpsc::channel();
@@ -663,7 +662,7 @@ mod tests {
         outbox.push(last, host.clone());
         assert_eq!(outbox.status().unwrap().waiting, 3);
         assert!(!outbox.failed());
-        respond(first, 200, "{}");
+        respond(first, 200, ACCEPTED);
         assert_eq!((next(), next()), ("delivered", "failed"));
         let status = outbox.status().unwrap();
         assert_eq!(status.error.as_deref(), Some("Interrupted"));
@@ -678,7 +677,7 @@ mod tests {
         for id in [expected, tail] {
             let (socket, actual) = prompt();
             assert_eq!(actual, id);
-            respond(socket, 200, "{}");
+            respond(socket, 200, ACCEPTED);
             assert_eq!(next(), "delivered");
         }
         worker.join().unwrap();
@@ -691,10 +690,10 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let server = format!("http://{}", listener.local_addr().unwrap());
         let worker = std::thread::spawn(move || {
-            let (socket, _) = listener.accept().unwrap();
-            let (_, body) = request(&socket);
-            assert_eq!(body["input"]["files"], json!([{"name":"a","data":"YQ=="}]));
-            respond(socket, 200, "{}");
+            let (socket, _, body) = accept(&listener);
+            let files = &body["input"]["files"];
+            assert_eq!(*files, json!([{"name":"a","data":[hash(b"a")]}]));
+            respond(socket, 200, ACCEPTED);
             for status in [500, 200] {
                 let (socket, _) = listener.accept().unwrap();
                 assert!(request(&socket).0.contains("/form/frm_a/reply"));
@@ -749,9 +748,9 @@ mod tests {
         let id = item.id.clone();
         let worker = std::thread::spawn(move || {
             for status in [502, 409] {
-                let (socket, _) = listener.accept().unwrap();
-                assert_eq!(recording_id(&socket), id);
-                respond(socket, 200, "{}");
+                let (socket, actual) = recording_id(&listener);
+                assert_eq!(actual, id);
+                respond(socket, 200, ACCEPTED);
                 let (socket, _) = listener.accept().unwrap();
                 let (path, body) = request(&socket);
                 assert!(path.starts_with("POST /api/session/ses_a/form/frm_original/reply"));
@@ -783,14 +782,14 @@ mod tests {
         let server = format!("http://{}", listener.local_addr().unwrap());
         let (prompts, received) = mpsc::channel();
         std::thread::spawn(move || {
-            for (n, socket) in listener.incoming().enumerate() {
-                let socket = socket.unwrap();
-                prompts.send(recording_id(&socket)).unwrap();
+            for n in 0..6 {
+                let (socket, id) = recording_id(&listener);
+                prompts.send(id).unwrap();
                 match n {
                     // The server has the recording, but its response is lost.
                     0 => drop(socket),
                     2 => respond(socket, 500, "{}"),
-                    _ => respond(socket, 200, "{}"),
+                    _ => respond(socket, 200, ACCEPTED),
                 }
             }
         });

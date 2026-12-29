@@ -1432,7 +1432,7 @@ try {
   await list(["ses_offline", "ses_a"])
   saved.open = []
   saved.model = "unavailable"
-  // An older plugin cannot name the latest models. The default remains.
+  // Without the latest models, the default remains.
   await page.addInitScript(() => { window.recentError = true })
   await page.reload()
   await idle()

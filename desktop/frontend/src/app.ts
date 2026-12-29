@@ -270,7 +270,7 @@ function selectedProfile(s: Settings) {
   }
   if (failure.server) row("Server", new URL(failure.server).host)
   const m = failure.models
-  if (m) row("Request", "list_models")
+  if (m) row("Request", "models")
   row(m ? "Response" : "Details", failure.detail)
   if (m) row("Attempts", `${m.attempts} in ${(m.elapsedMs / 1000).toFixed(1)} s`)
 }

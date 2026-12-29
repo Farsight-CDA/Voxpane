@@ -490,6 +490,8 @@ mod tests {
             .to_string();
             let get = format!("GET /api/fs/read/{}/{hash}?", &hash[..2]);
             for (method, body) in [
+                ("POST /api/experimental/fs/write", "{}"), // recording
+                ("POST /api/experimental/fs/write", "{}"),
                 ("POST /api/rpc/voxpane/voice_send", upload.as_str()),
                 ("POST /api/rpc/voxpane/voice_update", history.as_str()),
                 (get.as_str(), "abc"), // manual deletion
