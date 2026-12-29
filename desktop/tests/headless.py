@@ -30,6 +30,7 @@ spoken = []
 background_done = threading.Event()
 background_reply = threading.Event()
 first_read = threading.Event()
+readable = threading.Event()
 history_ready = threading.Event()
 fail_prompt = threading.Event()
 working = threading.Event()
@@ -193,10 +194,14 @@ class API(BaseHTTPRequestHandler):
             else:
                 items = turns[:1] + turns[2:]
                 busy = len(turns) == 2 or not background_done.is_set() or working.is_set()
-                # The first snapshot is busy. Drop the completion event entirely.
-                if len(turns) == 1 and not first_read.is_set():
-                    first_read.set()
+                # The turn ends after the first snapshot, but its answer only becomes
+                # readable a second later. No further event announces it.
+                if len(turns) == 1 and not readable.is_set():
                     items = []
+                    if not first_read.is_set():
+                        first_read.set()
+                        events.put({"type": "session.execution.succeeded", "data": {"sessionID": session}})
+                        threading.Timer(1, readable.set).start()
                 if background_done.is_set():
                     assert background_reply.wait(10)
                     items.insert(1, "<view title='Demo'><a href='sub/detail.html'><div style='height:80px;background:#1278ab'>Background</div></a>"
