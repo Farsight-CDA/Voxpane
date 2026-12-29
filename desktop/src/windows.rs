@@ -904,7 +904,7 @@ pub fn snapshot(
         "pinned":card.view.pinned,"manualPin":card.view.manual_pin.is_some(),"listeningModel":s.listener(),
         "composing":card.composing(),
         "progressText":card.voice.progress_text,"failedTurn":card.failed_turn,
-        "elapsed":card.started.map(|t|t.elapsed().as_millis()),"stopping":card.stopping,
+        "elapsed":card.elapsed(),"stopping":card.stopping,
         "session":card.session,"question":card.voice.question,"upload":card.outbox.status(),"connected":s.client.is_some(),"models":s.catalog.models,"count":card.pages.len(),"index":index,"scroll":card.view.scroll,"page":page}),
     )
 }
@@ -1344,6 +1344,29 @@ mod registration_tests {
         assert!(matches!(prefs.quality, crate::recording::Quality::Medium));
         assert_eq!(prefs.feedback_delay, 75);
         assert_eq!(prefs.escape_delay, if cfg!(windows) { 50 } else { 100 });
+    }
+
+    #[test]
+    fn the_clock_continues_from_the_server_and_ends_with_the_request() {
+        let update = |elapsed| crate::client::VoiceUpdate {
+            elapsed,
+            ..Default::default()
+        };
+        let mut card = Card::default();
+        assert_eq!(card.elapsed(), None);
+        card.follow(update(Some(3_600_000)), true);
+        assert!((3_600_000..3_601_000).contains(&card.elapsed().unwrap()));
+        // A recording on its way keeps the clock running.
+        card.activity(true);
+        assert!(card.elapsed().unwrap() >= 3_600_000);
+        // A new request starts over, even if background work has kept the conversation busy.
+        card.follow(update(Some(0)), true);
+        assert!(card.elapsed().unwrap() < 1000);
+        card.follow(update(Some(5000)), true);
+        card.activity(false);
+        assert_eq!(card.elapsed(), None);
+        card.activity(true);
+        assert!(card.elapsed().unwrap() < 1000);
     }
 
     #[test]

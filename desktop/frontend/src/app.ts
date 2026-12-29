@@ -8,7 +8,7 @@ import { icon } from "./statusIcon"
 import { attachments } from "./attachments"
 import { questions, type Draft } from "./question"
 import { uploads, type Upload } from "./upload"
-import { showProgress } from "./progress"
+import { duration, showProgress } from "./progress"
 
 function $(id: "modifierDelay" | "feedbackDelay" | "feedbackRange" | "escapeDelay" | "escapeRange" | "link" | "launch" | "newName" | "profileName"): HTMLInputElement
 function $(id: "mic" | "quality" | "alwaysOnTop"): HTMLSelectElement
@@ -882,8 +882,7 @@ async function refresh(index: number | null = null, opened = false): Promise<voi
   if (running) {
     const start = performance.now() - (s.elapsed ?? 0)
     const tick = () => {
-      const t = Math.floor((performance.now() - start) / 1000)
-      const elapsed = `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`
+      const elapsed = duration(performance.now() - start)
       if (waiting) {
         $("elapsed").textContent = elapsed
         return
@@ -895,7 +894,7 @@ async function refresh(index: number | null = null, opened = false): Promise<voi
     }
     tick()
     clock = setInterval(tick, 250)
-  } else $("time").textContent = s.page ? `◷  ${s.page.seconds.toFixed(1)}s` : ""
+  } else $("time").textContent = s.page ? `◷  ${duration(s.page.seconds * 1000)}` : ""
   if (!newFailure && index === null && count === s.count && count && current !== s.index) return refresh(current)
   current = s.index
   count = s.count

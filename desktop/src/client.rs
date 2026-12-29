@@ -445,6 +445,8 @@ pub struct VoiceUpdate {
     pub question: Option<Question>,
     #[serde(rename = "progressText")]
     pub progress_text: Option<String>,
+    // Milliseconds since the request began, as of this update.
+    pub elapsed: Option<u64>,
     pub title: String,
     pub model: String,
     #[cfg(target_os = "android")]

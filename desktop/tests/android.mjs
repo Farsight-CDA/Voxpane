@@ -190,7 +190,7 @@ try {
         }
         if (op === "updates") return window.responses.shift() ?? {
           session: window.resumed?.id || "ses_a", busy: window.busy, pages: [], resume: [], errors: [],
-          progressText: window.progressText,
+          progressText: window.progressText, elapsed: window.workedFor,
           title: "Voxpane voice question", owners: [], lastAnswerId: "msg_old", question: window.asked, upload: window.outbox,
         }
       },
@@ -414,6 +414,11 @@ try {
   await waiting.getByText("Checking files").waitFor()
   assert.equal(await page.locator("footer").textContent(), "")
   if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/android-waiting.png` })
+  // The request began long before this app was opened.
+  await page.evaluate(() => { window.workedFor = 3_782_000 })
+  await progress("Checking more files")
+  await waiting.getByRole("timer").filter({ hasText: /^63:0[2-9]$/ }).waitFor()
+  await page.evaluate(() => { delete window.workedFor })
   await page.emulateMedia({ reducedMotion: "reduce" })
   assert.equal(await waiting.locator("svg").evaluate(e => getComputedStyle(e).animationName), "none")
   await page.emulateMedia({ reducedMotion: "no-preference" })

@@ -43,6 +43,8 @@ const status = S.Struct({
 })
 const update = S.Struct({
   ...status.fields, after: S.String, progressText: S.NullOr(text),
+  // Milliseconds since the request began, while the conversation is busy.
+  elapsed: S.NullOr(size),
   answers: S.Array(S.Struct({
     id: text, text: S.String, model: S.String, seconds: S.Finite, manifest: S.NullOr(manifest),
   })),

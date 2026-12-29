@@ -427,7 +427,7 @@ export async function voiceUpdate(requests: readonly UpdateRequest[], signal: Ab
   async function read({ id, after }: UpdateRequest) {
     signal.throwIfAborted()
     try {
-      return { id, ...await readUpdate(client, id, after, signal) }
+      return { id, ...withElapsed(await readUpdate(client, id, after, signal)) }
     } catch (error) {
       signal.throwIfAborted()
       const { _tag, message } = error as { _tag?: string, message?: string }
@@ -449,28 +449,39 @@ export async function readUpdate(client: OpenCodeClient, sessionID: string, afte
   // with the new answer, or the new idle flag with the previous page.
   for (;;) {
     signal.throwIfAborted()
-    const { publishing, ...result } = await completed(client, sessionID, after, signal)
+    const { publishing, request, ...result } = await completed(client, sessionID, after, signal)
     const jobs = await client.experimental.job.list({ sessionID, descendants: true, status: "running" }, { signal })
     const owners = [...new Set(jobs.filter(j => j.kind !== "shell" || !j.persistent).map(j => j.sessionID))]
     // Interrupt leaves pending input in the inbox. Only the live service knows
     // which executions are still running, especially after a restart.
     const running = (await client.session.active({ signal }))[sessionID]?.type === "running"
     let busy = running || publishing || owners.length > 0
-    if (!busy) {
+    let since = request?.start
+    if (!busy || request?.answered) {
       // Keep a newly sent recording's popup open while OpenCode starts the turn.
       const inbox = await client.session.inbox.list({ sessionID }, { ...mediaRefs, signal })
-      const since = Math.max(info.time.idle ?? 0, Date.now() - startTimeout)
-      busy = inbox.some(item => item.type === "user" && item.delivery === "steer" && item.time.created > since)
+      const recent = Math.max(info.time.idle ?? 0, Date.now() - startTimeout)
+      const sent = inbox.filter(item => item.type === "user" && item.delivery === "steer" && item.time.created > recent)
+      if (sent.length) {
+        busy = true
+        since = Math.min(...sent.map(item => item.time.created))
+      }
     }
     const current = await client.session.get({ sessionID }, { signal })
     if (info.time.idle === current.time.idle && info.time.busy === current.time.busy) {
       const model = current.model ? modelChoice(current.model) : ""
       const question = busy ? await pendingQuestion(client, sessionID, signal) : null
       if ("progressText" in result && (!running || question)) result.progressText = null
-      return { ...result, title: current.title ?? "", model, busy, owners, question }
+      return { ...result, ...(request && { since: busy ? since ?? null : null }),
+        title: current.title ?? "", model, busy, owners, question }
     }
     info = current
   }
+}
+
+/** Clients get a duration, because their clock can differ from ours. */
+export function withElapsed<T extends { since?: number | null }>({ since, ...update }: T) {
+  return { ...update, ...(since !== undefined && { elapsed: since === null ? null : Math.max(0, Date.now() - since) }) }
 }
 
 async function pendingQuestion(client: OpenCodeClient, sessionID: string, signal: AbortSignal) {
@@ -499,14 +510,27 @@ function commentary(message: Extract<SessionMessageInfo, { type: "assistant" }>)
   }
 }
 
+// A request begins with the first message after the previous turn. Messages sent before
+// its answer don't restart the clock, and neither do the results of its background jobs.
+function begins(message: SessionMessageInfo) {
+  return message.type === "user" || (message.type === "synthetic" && message.metadata?.source === "automation")
+}
+
+function ends(message: SessionMessageInfo) {
+  return message.type === "idle" || stopped(message)
+}
+
 async function completed(client: OpenCodeClient, sessionID: string, after: string | undefined, signal: AbortSignal) {
   const messages: SessionMessageInfo[] = []
   let collecting = after !== undefined
-  let voice: boolean | undefined
   let candidate = ""
   let lastAnswerId = ""
   let newest = true
   let publishing = false
+  // Messages up to the checkpoint only tell when the current request began.
+  let known = 0
+  let opened = false
+  let begun = after === undefined
   // Scan newest first. Even a status-only read needs the user marker behind
   // the latest successful answer, which may follow several synthetic turns.
   for await (const message of history(client, sessionID, 12, signal)) {
@@ -519,36 +543,45 @@ async function completed(client: OpenCodeClient, sessionID: string, after: strin
     }
     newest = false
     if (message.id === after) collecting = false
-    if (collecting) messages.push(message)
+    if (after !== undefined) messages.push(message)
+    if (!collecting) {
+      known++
+      if (begins(message)) opened = true
+      else if (opened && ends(message)) begun = true
+    }
     if (!candidate && stopped(message)
       && message.content.some(p => p.type === "text" && p.text.trim())) {
       candidate = message.id
     }
-    if (message.type !== "user") continue
-    const marked = message.metadata?.voxpane === true
-    if (marked && candidate && !lastAnswerId) lastAnswerId = candidate
-    if (!collecting) voice ??= marked
-    if (!collecting && lastAnswerId) break
-    candidate = ""
+    if (message.type === "user") {
+      if (message.metadata?.voxpane === true && candidate && !lastAnswerId) lastAnswerId = candidate
+      candidate = ""
+    }
+    if (!collecting && lastAnswerId && begun) break
   }
   if (after && collecting) throw new Error("Conversation checkpoint missing.")
-  if (after === undefined) return { publishing, lastAnswerId }
+  if (after === undefined) return { publishing, request: undefined, lastAnswerId }
 
   const answers = []
+  let voice = false
   let start: number | undefined
+  let answered = true
   let progressText: string | null = null
-  for (const m of messages.reverse()) {
+  for (const [i, m] of messages.reverse().entries()) {
+    if (answered && begins(m)) {
+      start = m.time.created
+      answered = false
+    }
     start ??= m.time.created
     if (m.type === "user") {
       progressText = null
       voice = m.metadata?.voxpane === true
-      start = m.time.created
     } else if (stopped(m)) {
       progressText = null
       after = m.id
+      answered = true
+      if (!voice || i < known) continue
       const seconds = Math.max(0, m.time.completed - start) / 1000
-      start = undefined
-      if (!voice) continue
       const text = m.content.filter(p => p.type === "text").map(p => p.text).join("\n").trim()
       if (text) answers.push({ id: m.id, text, seconds, model: modelChoice(m.model) })
     } else if (m.type === "assistant" && voice) {
@@ -556,8 +589,8 @@ async function completed(client: OpenCodeClient, sessionID: string, after: strin
     } else if (m.type === "idle") {
       progressText = null
       after = m.id
-      if (voice && m.outcome === "failed") answers.push({ id: m.id, text: "", model: "", seconds: 0 })
-      start = undefined
+      answered = true
+      if (voice && i >= known && m.outcome === "failed") answers.push({ id: m.id, text: "", model: "", seconds: 0 })
     }
   }
   // Only returned answers need manifests. Bound file reads when opening a long history.
@@ -577,7 +610,7 @@ async function completed(client: OpenCodeClient, sessionID: string, after: strin
       return { ...answer, manifest }
     })))
   }
-  return { publishing, after, answers: published, lastAnswerId, progressText }
+  return { publishing, request: { start, answered }, after, answers: published, lastAnswerId, progressText }
 }
 
 const modelPattern = /^([^/#\s]+)\/([^#\s]+)(?:#([^#\s]+))?$/

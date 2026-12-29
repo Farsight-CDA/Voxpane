@@ -557,7 +557,7 @@ impl Connection {
                     "title":self.voice.title, "model":self.voice.model,
                     "owners":self.voice.owners, "lastAnswerId":self.voice.last_answer_id,
                     "pages":pages, "summaries":others, "question":self.voice.question,
-                    "progressText":self.voice.progress_text,
+                    "progressText":self.voice.progress_text, "elapsed":self.voice.elapsed,
                     "busy":self.voice.busy, "upload":self.outbox.status(),
                     "elsewhere":self.elsewhere(), "refresh":missed.any()
                 }))
@@ -689,7 +689,7 @@ async fn sync(connection: &Mutex<Connection>) -> Result<Value> {
     c.snapshots.extend(pages.iter().map(|p| p.snapshot.clone()));
     Ok(json!({"session":session,"resume":resume,"pages":pages,
         "title":c.voice.title,"busy":outdated || c.voice.busy,"question":c.voice.question,
-        "progressText":c.voice.progress_text,"failedTurn":failed_turn.filter(|_| !outdated),
+        "progressText":c.voice.progress_text,"elapsed":c.voice.elapsed,"failedTurn":failed_turn.filter(|_| !outdated),
         "owners":c.voice.owners,"lastAnswerId":c.voice.last_answer_id,"model":c.voice.model,
         "refresh":refresh,"errors":errors,"upload":c.outbox.status()}))
 }

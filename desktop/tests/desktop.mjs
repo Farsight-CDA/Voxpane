@@ -33,7 +33,7 @@ try {
           busy: false, progressText: window.progressText, failedTurn: window.failedTurn ?? null,
           models: [{ id: "test/fast", audio: true, variants: [], name: "Fast" }],
           question: window.pendingQuestion, upload: window.pendingUpload, elapsed: window.working || window.pendingQuestion || window.pendingUpload ? 42000 : null, count: window.noPage ? 0 : window.pages ?? 1, scroll: { 0: 260 }, index: window.noPage ? 0 : (window.pages ?? 1) - 1, listeningModel: "", status: "",
-          page: window.noPage ? null : { html: window.answer ?? (shown === (window.pages ?? 1) - 1 ? null : "<p>Example</p>"), title: "Current answer", model: "test/fast", seconds: 1 },
+          page: window.noPage ? null : { html: window.answer ?? (shown === (window.pages ?? 1) - 1 ? null : "<p>Example</p>"), title: "Current answer", model: "test/fast", seconds: 3782.6 },
         }
         if (op === "display") { window.displayed = value; return }
         if (op === "answerPreview") {
@@ -147,6 +147,10 @@ try {
   await page.locator("#waiting").waitFor({ state: "hidden" })
   assert.equal(await page.textContent("#waitingProgress"), "")
   assert.ok(await page.isVisible("#time"))
+  assert.equal(await page.textContent("#time"), "Working…  0:42")
+  await page.evaluate(() => { window.working = false; return refresh() })
+  assert.equal(await page.textContent("#time"), "◷  63:02")
+  await page.evaluate(() => { window.working = true; return refresh() })
   const revision = await page.evaluate(() => displayed.revision)
   // Progress on a follow-up leaves the answer alone and waits on the next page.
   await page.evaluate(() => contentEvent(displayed.revision, { type: "ready", height: 400 }))

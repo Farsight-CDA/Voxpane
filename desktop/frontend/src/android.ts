@@ -5,7 +5,7 @@ import { swipe } from "./swipe"
 import { attachments, type Upload as Attachment } from "./attachments"
 import { questions, type Draft, type Question } from "./question"
 import { uploads, type Upload } from "./upload"
-import { showProgress } from "./progress"
+import { duration, showProgress } from "./progress"
 import { modelPicker, modelSummary } from "./modelPicker"
 import { startModels } from "./start"
 import { connecting, connectionFailed, type ModelFailure } from "./startup"
@@ -16,7 +16,7 @@ const el = (id: string) => document.getElementById(id)!
 const button = (id: string) => el(id) as HTMLButtonElement
 declare const VOXPANE_VERSION: string
 el("version").textContent = VOXPANE_VERSION
-type Snapshot = { title: string; model: string; busy: boolean; owners: string[]; lastAnswerId: string; question?: Question | null; progressText?: string | null }
+type Snapshot = { title: string; model: string; busy: boolean; owners: string[]; lastAnswerId: string; question?: Question | null; progressText?: string | null; elapsed?: number | null }
 type Session = { title: string; busy: boolean; owners: string[]; lastAnswerId?: string; unread: boolean; question?: string }
 let sessions = new Map<string, Session>()
 let recent: string[] = []
@@ -226,15 +226,17 @@ el("quality").onchange = async e => {
   }
 }
 
-type Update = Snapshot & { pages: Page[]; session: string; resume: string[]; failedTurn: string | null; errors: string[]; refresh: boolean; upload?: Upload | null }
+type Update = Snapshot & { since?: number; pages: Page[]; session: string; resume: string[]; failedTurn: string | null; errors: string[]; refresh: boolean; upload?: Upload | null }
 type Failure = { error: string; retry: boolean; delay: number }
-function elapsed(since: number) {
-  const seconds = Math.floor((performance.now() - since) / 1000)
-  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`
+
+// The server knows when the request began, even if this app has just been opened.
+function since({ elapsed }: Snapshot) {
+  return elapsed == null ? undefined : Date.now() - elapsed
 }
 
 const waiting = el("waiting")
 let waitClock: number | undefined
+// Unlike performance.now(), this clock keeps running while the phone sleeps.
 let workingSince = 0
 function waitForAnswer(visible: boolean) {
   waiting.hidden = !visible
@@ -244,7 +246,7 @@ function waitForAnswer(visible: boolean) {
     return
   }
   if (waitClock !== undefined) return
-  const tick = () => { el("elapsed").textContent = elapsed(workingSince) }
+  const tick = () => { el("elapsed").textContent = duration(Date.now() - workingSince) }
   tick()
   waitClock = setInterval(tick, 1000)
 }
@@ -258,8 +260,8 @@ let watching = false
 let followed = 0
 let sentAfter = 0
 let progress: string | null | undefined
-function workingState(active: boolean, progressText?: string | null, failure = false) {
-  if (active && !working) workingSince = performance.now()
+function workingState(active: boolean, progressText?: string | null, failure = false, since?: number) {
+  if (active) workingSince = since ?? (working ? workingSince : Date.now())
   working = active
   failed = failure
   progress = progressText
@@ -1167,7 +1169,7 @@ async function resume(id: string) {
     showUploads(history)
     if (pages.length) await show(pages.length - 1)
     status(ready ? "" : "Tap to enable the microphone")
-    workingState(history.busy, history.progressText)
+    workingState(history.busy, history.progressText, false, since(history))
     asked.render(history.question, pages.length > 0)
     if (history.refresh) schedule()
     return true
@@ -1245,6 +1247,7 @@ async function updates() {
   try {
     const update = deferred ?? await invoke<Update | Failure | null>("updates")
     if (epoch !== version || !update) return
+    if (!deferred && !("error" in update)) update.since = since(update)
     if ("error" in update) {
       if (!busy) offerRefresh(update.retry ? "Reconnecting…" : update.error)
       if (update.retry) schedule(update.delay)
@@ -1286,7 +1289,7 @@ async function updates() {
     // Updates contain only new answers. Polling an idle session keeps its failure page.
     const active = update.busy || pendingSend
     const idle = !active && !update.pages.length && !update.errors.length
-    workingState(active, update.progressText, !!update.failedTurn || (failed && idle))
+    workingState(active, update.progressText, !!update.failedTurn || (failed && idle), update.since)
     asked.render(update.question, pages.length > 0)
     status(update.errors.join(" · ") || blocked?.reason || (working || ready ? "" : "Tap to enable the microphone"))
     if (staleModel || update.refresh) schedule()
@@ -1404,7 +1407,7 @@ function setHold(next?: Hold) {
   }
   if (!locked) hint(next === "free" ? "" : `Release to ${next}`)
   else {
-    const tick = () => hint(`Recording ${elapsed(began)}`)
+    const tick = () => hint(`Recording ${duration(performance.now() - began)}`)
     lockedAt = performance.now()
     clock = setInterval(tick, 500)
     tick()

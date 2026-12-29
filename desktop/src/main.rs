@@ -320,6 +320,20 @@ impl Card {
         }
     }
 
+    fn follow(&mut self, update: client::VoiceUpdate, busy: bool) {
+        self.voice = update;
+        self.activity(busy);
+        // The server knows when the request began, even if this window is new.
+        if self.voice.elapsed.is_some() {
+            self.started = Some(Instant::now());
+        }
+    }
+
+    fn elapsed(&self) -> Option<u64> {
+        let since = self.started?.elapsed().as_millis() as u64;
+        Some(self.voice.elapsed.unwrap_or(0) + since)
+    }
+
     // Follow the conversation and its uploads.
     fn activity(&mut self, busy: bool) {
         let busy = busy || self.outbox.sending();
@@ -328,6 +342,7 @@ impl Card {
             self.started.get_or_insert_with(std::time::Instant::now);
         } else {
             self.started = None;
+            self.voice.elapsed = None;
             self.stopping = false;
             self.stop_notice = None;
         }
@@ -499,8 +514,8 @@ async fn sync_voice(app: &AppHandle, label: &str) -> Result<()> {
             c.refresh();
         }
         c.takes.rescue(&c.outbox, update.question.as_ref());
-        c.activity(update.busy || outdated);
-        c.voice = update;
+        let busy = update.busy || outdated;
+        c.follow(update, busy);
     }
     Ok(())
 }

@@ -30,7 +30,7 @@ const plugin = (await import("../plugin/voxpane/index.ts")).default
 const { rpc } = await import("../plugin/voxpane/rpc.ts")
 const { viewTitle } = await import("../plugin/voxpane/response.ts")
 const { answerManifest, createSnapshot } = await import("../plugin/voxpane/artifacts.ts")
-const { readUpdate } = await import("../plugin/voxpane/voice.ts")
+const { readUpdate, withElapsed } = await import("../plugin/voxpane/voice.ts")
 const { Message } = await import(pluginModule("@opencode/ai/effect"))
 if (original === undefined) delete process.env.XDG_DATA_HOME
 else process.env.XDG_DATA_HOME = original
@@ -332,12 +332,80 @@ test("voice updates pair completed pages with job activity across idle boundarie
   stop()
   const next = await update(live.after)
   expect(next.answers.map(a => [a.text, a.seconds])).toEqual([
-    ["before queued prompt", 2], ["after queued prompt", 2],
+    ["before queued prompt", 5], ["after queued prompt", 2],
   ])
   expect((await readUpdate(client, sessionID, undefined, context.signal)).lastAnswerId).toBe(next.after)
   idle()
   expect((await update(next.after)).answers).toEqual([])
   expect((await update(checkpoint)).answers).toEqual([...live.answers, ...next.answers])
+})
+
+test("the clock runs from the first message of a request to its answer", async () => {
+  const id = "ses_clock"
+  const begin = Date.now() - 200_000
+  const messages = [], inbox = [], active = {}
+  let jobs = [], time = {}
+  const add = (type, second, fields) => messages.push({ type, id: `msg_${messages.length}`, time: { created: begin + second * 1000 }, ...fields })
+  const ask = second => add("user", second, { metadata: { voxpane: true } })
+  const answer = second => add("assistant", second - 1, { finish: "stop", model: { providerID: "test", id: "audio" },
+    content: [{ type: "text", text: `${second}` }], time: { created: begin + (second - 1) * 1000, completed: begin + second * 1000 } })
+  const client = {
+    session: { get: async () => ({ ...voiceInfo(id), time }), active: async () => active,
+      inbox: { list: async () => inbox }, form: { list: async () => [] } },
+    message: { list: async () => ({ data: messages.toReversed(), cursor: {} }) },
+    experimental: { job: { list: async () => jobs } },
+  }
+  const read = after => readUpdate(client, id, after, context.signal)
+  // Seconds from the beginning of the test to the start of the clock
+  const since = async after => ((await read(after)).since - begin) / 1000
+  add("system", 0)
+  ask(1)
+  active[id] = { type: "running" }
+  expect(await since("")).toBe(1)
+  // Further messages before the answer don't matter.
+  ask(5)
+  expect(await since("")).toBe(1)
+  answer(10)
+  const interim = messages.at(-1).id
+  add("idle", 10, { outcome: "succeeded" })
+  delete active[id]
+  jobs = [{ kind: "subagent", sessionID: id }]
+  // The result of a background job belongs to the same request.
+  expect(await since(messages.at(-1).id)).toBe(1)
+  add("synthetic", 30, { metadata: { source: "subagent", state: "completed" } })
+  active[id] = { type: "running" }
+  expect(await since(interim)).toBe(1)
+  answer(32)
+  add("idle", 32, { outcome: "succeeded" })
+  jobs = []
+  delete active[id]
+  let last = messages.at(-1).id
+  expect((await read(last)).since).toBe(null)
+  expect("since" in await read()).toBe(false)
+  // A new request counts as soon as it is accepted.
+  time = { idle: begin + 32_000 }
+  inbox.push({ type: "user", delivery: "steer", time: { created: begin + 199_000 } })
+  jobs = [{ kind: "subagent", sessionID: id }]
+  expect(await since(last)).toBe(199)
+  inbox.pop()
+  jobs = []
+  // So does one after an interruption or a failure, while an automation works on its own.
+  ask(40)
+  add("idle", 41, { outcome: "interrupted" })
+  ask(50)
+  answer(53)
+  add("idle", 53, { outcome: "succeeded" })
+  add("synthetic", 70, { metadata: { source: "automation" } })
+  answer(74)
+  const all = await read("")
+  const seconds = answers => answers.map(a => [a.text, a.seconds])
+  expect(seconds(all.answers)).toEqual([["10", 9], ["32", 31], ["53", 3], ["74", 4]])
+  // The checkpoint of the client makes no difference.
+  expect(seconds((await read(interim)).answers)).toEqual(seconds(all.answers.slice(1)))
+  expect(withElapsed({ since: Date.now() + 5000 })).toEqual({ elapsed: 0 })
+  expect(withElapsed({ since: begin }).elapsed).toBeGreaterThanOrEqual(200_000)
+  expect(withElapsed({ since: null })).toEqual({ elapsed: null })
+  expect(withElapsed({})).toEqual({})
 })
 
 test("only public commentary from the active voice turn appears as progress", async () => {
