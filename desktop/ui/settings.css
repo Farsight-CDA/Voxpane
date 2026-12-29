@@ -8,6 +8,7 @@ body.settings {
 #settings { grid-template-columns:180px minmax(0,1fr) }
 #settings aside { background:#151820; padding:8px 11px 15px }
 #settings aside h3 { margin:18px 10px 8px; color:#98a6bb; font-size:12px }
+#currentName { min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
 #settings aside small { margin: auto 10px 0; font-size:11px; color:#98a6bb }
 #settings [role=tab] {
   padding:10px 11px; min-height:41px; margin-bottom:3px; border-radius:9px; color:#c5ccda;
@@ -16,45 +17,62 @@ body.settings {
 #settings [role=tab]:hover { background:#28303e }
 #settings [aria-selected=true] { background:#243d46; color:var(--accent) }
 #settings [role=tabpanel] { padding:21px 23px; scrollbar-width:thin; scrollbar-gutter:auto; overflow-wrap:anywhere }
-#currentName { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
 #settings h2 { font-size:22px; margin:0; line-height:1.35 }
-#settings h2 + label { margin-top:14px }
+#settings [role=tabpanel] > h3:first-child { margin-top:0 }
 #settings section h3 { color:var(--accent); margin:15px 0 8px; font-size:13px }
-#settings .heading, #listHeader, #editCurrent { display:flex; align-items:center; gap:9px }
-#settings .heading, #listHeader { margin:0; justify-content:space-between }
+#pageHeader { display:flex; align-items:center; gap:6px; margin:-4px 0 14px }
+#pageHeader button { display:grid; padding:6px; margin-left:-7px }
+#pageHeader svg { width:20px; height:20px }
 #settings button:not([role=tab],.modelCard) { font-size:13px; font-weight:600 }
-#settings button:not([role=tab],.primary,.modelCard,.quiet,.edit,.highlight,.modelTools button) {
+#settings button:not([role=tab],.primary,.modelCard,.quiet,.profile,#switch,.highlight,.modelTools button) {
   background:#242a36; border-color:#414a59;
 }
 #settings button:enabled:not([role=tab],.primary,.highlight):hover { background:#303c4c }
 #settings button:is(.highlight,.primary) { background:var(--accent); color:#08272d; border-color:transparent }
 #settings button.highlight:hover { filter:brightness(.92) }
-#profileTitle { min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
-#editCurrent { flex:none }
-#editCurrent svg, #settings .edit svg { width:16px; height:16px }
-#currentState { color:var(--secondary); margin:6px 0 16px; font-size:13px }
-#currentState::before { content:""; display:inline-block; margin:0 8px 1px 2px; width:7px; height:7px; border-radius:50%; background:#91e7ff }
-#currentState.online::before { background:#83dfb9 }
-#currentServer, #selectedProfile, #profiles, #settings .modelCards, #settings label.launch {
+#currentConnection, #profiles, #switchMenu, #settings .modelCards, #settings label.launch {
   border:1px solid var(--line); border-radius:12px; background:var(--tint); overflow:hidden;
 }
-#settings .profile { border:0; border-radius:0; gap:10px; margin:0; padding:10px 13px; min-height:61px }
-#settings .profile small { margin-top:2px; font-size:12px }
-#settings .profile .edit { display:flex; color:var(--secondary) }
-#settings .profile .tone { flex:none }
-#settings .profile + .profile { border-top:1px solid var(--line) }
-#settings #currentServer {
-  background:linear-gradient(115deg,#20363e,#1b2b35); border:1px solid #32505a;
-  border-radius:12px; margin-bottom:23px; font-size:16px; min-height:70px;
+#settings .profile { display:flex; align-items:center; gap:12px; margin:0; padding:10px 14px; min-height:61px; text-align:left }
+#settings button.profile { width:100%; font-size:14px }
+#settings button.profile { border:0; border-radius:0; background:transparent }
+#settings :is(.profile, #switch) > span:not(.tone) { flex:1; min-width:0 }
+#settings .profile :is(b, small) { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+#settings .profile small { margin-top:2px; font-size:12px; font-weight:400; color:var(--secondary) }
+#settings .profile .symbol { color:#b9c3d6 }
+#settings .profile[aria-current] .symbol { color:var(--accent) }
+#settings button.profile:enabled:hover { background:#2a3240 }
+#settings .profile + button.profile { border-top:1px solid var(--line) }
+#settings .online::after {
+  content:""; display:inline-block; width:7px; height:7px; margin:0 0 2px 8px; border-radius:50%; background:#83dfb9;
 }
-#currentServer small { color:#c0d7dc }
-#currentServer .symbol { color:var(--accent) }
-#selectedProfile {
-  background:color-mix(in srgb,var(--tone) 6%,var(--paper)); border-color:color-mix(in srgb,var(--tone) 33%,var(--paper));
+/* The models belong to the connection. One frame holds both. */
+#currentConnection { border:1.5px solid color-mix(in srgb,var(--tone) 40%,var(--paper)) }
+#currentConnection > .profile { padding:0; gap:0; background:color-mix(in srgb,var(--tone) 10%,var(--paper)) }
+#settings #switch {
+  display:flex; align-items:center; gap:12px; flex:1; min-height:70px; padding:10px 15px; border:0; border-radius:0;
+  background:transparent; text-align:left;
 }
-#settings #selectedName { font-size:15px }
-#settings #selectedState { color:var(--tone); font-size:13px }
-#settings #connectionHint { margin:0 15px 11px; color:#d0d6df }
+#settings #switch:disabled { opacity:1 }
+#settings #switch:enabled:hover { background:#ffffff0c }
+#settings #switch .symbol { color:var(--tone) }
+#selectedAction { margin-right:14px }
+#settings .modelCards { border:0; border-top:1px solid var(--line); border-radius:0 }
+#switchMenu { position:fixed; inset:auto; margin:0; padding:0; color:var(--ink); background:#2a3040; border-color:#4a5266;
+  max-height:60vh; overflow-y:auto; scrollbar-width:thin; box-shadow:0 14px 34px #000a }
+#settings #switchMenu .profile { min-height:52px }
+#settings #switchMenu .profile[aria-current] { background:#263d47 }
+#settings #switchMenu button.profile:enabled:hover { background:#38415a }
+#settings #switchMenu #disconnect { min-height:44px; border-top:1px solid #4a5266 }
+#addProfile { margin-top:10px }
+#account, #switchFailure { margin-top:14px }
+#current #switchFailure { color:#ffba73 }
+#editProfile > div { display:flex; gap:8px }
+#editProfile input { flex:1; font-size:14px }
+#removeProfile { margin-top:18px; color:#ffb1b1 }
+#settings #selectedState { color:var(--tone); font-size:15px }
+#settings #selectedHost { color:#c0ccd8 }
+#settings #connectionHint { margin:10px 15px; color:#d0d6df }
 #settings #technical { font-size:12.5px; margin:0 15px 12px }
 #technical summary { cursor:pointer; color:var(--accent); width:fit-content }
 #technical dl { display:grid; grid-template-columns:auto 1fr; gap:3px 18px; margin:6px 0 0; font-size:12px }
@@ -65,9 +83,10 @@ body.settings {
 #settings .modelCard { border:0; border-radius:0; min-height:75px }
 #settings .modelCard + .modelCard { border-top:1px solid var(--line) }
 #settings .modelCard .cardLevel { color:var(--accent) }
-#modelPanel:has(.modelTools:not([hidden])) #currentInfo { display:none }
-#settings #modelHint { font-size:12px; margin:13px 2px }
-#defaultPicker:has(.modelTools:not([hidden])) { height:100% }
+#current:has(.modelTools:not([hidden])) > :not(#currentConnection),
+#currentConnection:has(.modelTools:not([hidden])) > :not(#defaultPicker) { display:none }
+:is(#currentConnection, #defaultPicker):has(.modelTools:not([hidden])) { height:100% }
+#currentConnection:has(.modelTools:not([hidden])) { border:0; border-radius:0; background:transparent }
 #defaultPicker .modelTools { margin-top:0 }
 #defaultPicker .modelPicker { min-height:0; height:auto; flex:1; display:flex; flex-direction:column; background:var(--tint) }
 #defaultPicker [role=radiogroup] { flex:1 }

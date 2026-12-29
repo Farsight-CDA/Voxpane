@@ -9,7 +9,7 @@ export function connecting(target?: Target) {
   el("connectError").hidden = true
 }
 
-export function connectionFailed(target: Target | undefined, failure: ModelFailure | { detail: string }) {
+export function connectionFailed(target: Target | undefined, failure: ModelFailure | { detail: string }, others: boolean) {
   const name = target?.name ?? "OpenCode"
   const models = "attempts" in failure
   const code = models && failure.status
@@ -17,6 +17,7 @@ export function connectionFailed(target: Target | undefined, failure: ModelFailu
   const network = models && failure.network
   const panel = el("connectError")
   el("connectionSettings").hidden = !target
+  el("connectionSettings").textContent = others && !denied ? "Switch connection" : "Connection settings"
   panel.classList.toggle("denied", denied)
   el("denied").toggleAttribute("hidden", !denied)
   el("unreachable").toggleAttribute("hidden", !network)

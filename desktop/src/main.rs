@@ -145,6 +145,7 @@ struct State {
     profiles: profiles::Profiles,
     progress: connection::Progress,
     settings_page: Option<&'static str>,
+    settings_switch: Option<String>,
     switching: bool,
     listener: Option<tauri::async_runtime::JoinHandle<()>>,
     client: Option<Client>,

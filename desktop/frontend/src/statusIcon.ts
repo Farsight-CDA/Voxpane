@@ -18,6 +18,10 @@ const paths: Record<string, string> = {
   cancel: "M6 6l12 12M6 18 18 6",
   stop: "M6 6h12v12H6z",
   check: "m5 12 4 4L19 6",
+  swap: "M4 8h15m-4-4 4 4-4 4M20 16H5m4-4-4 4 4 4",
+  chevron: "m9 6 6 6-6 6",
+  down: "m6 9 6 6 6-6",
+  back: "M20 12H4m7-7-7 7 7 7",
   models: "M12 21a9 9 0 1 1 .01 0M12 7v6m0 4h.01",
 }
 

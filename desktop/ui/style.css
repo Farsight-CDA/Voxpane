@@ -368,7 +368,6 @@ aside small {
 #defaultPicker .modelTools button { align-self: flex-start }
 #defaultPicker .modelTools input { flex: none }
 #sessionPicker .groupTitle { font-size: 11px; gap: 4px; padding-inline: 2px }
-#modelPanel:has(.modelTools:not([hidden])) > :is(h2, p) { display: none }
 .modelPicker [role="radiogroup"] {
   position: relative;
   overflow: auto;
@@ -446,18 +445,18 @@ aside small {
   border-top: 1px solid var(--line);
   padding-top: 18px;
 }
-#connection {
+:is(#current, #connection) {
   overflow-wrap: anywhere;
 }
-#connection p {
+:is(#current, #connection) p {
   margin: 7px 0;
   font-size: 13px;
   color: var(--secondary);
 }
-#connection #connectionMessage {
+:is(#current, #connection) .connectionMessage {
   color: var(--accent);
 }
-#connection p:empty {
+:is(#current, #connection) p:empty {
   display: none;
 }
 main h2 {
@@ -505,7 +504,7 @@ main h2 {
   stroke-width: 1.65;
   stroke-linecap: round;
 }
-.modes [aria-pressed="true"] svg, #connection .quiet {
+.modes [aria-pressed="true"] svg, :is(#current, #connection) .quiet {
   color: var(--accent);
 }
 .modes small {
@@ -513,7 +512,7 @@ main h2 {
   color: var(--secondary);
   font-size: 13px;
 }
-#connection .primary {
+:is(#current, #connection) .primary {
   width: 100%;
   background: var(--accent);
   color: var(--paper);
@@ -522,67 +521,23 @@ main h2 {
   margin: 8px 0;
   border: 0;
 }
-#connection .primary:enabled:hover {
+:is(#current, #connection) .primary:enabled:hover {
   filter: brightness(.92);
 }
-#connection .quiet {
+:is(#current, #connection) .quiet {
   border-color: transparent;
   flex: none;
 }
 #sessionOnly {
   width: 100%;
 }
-.connectionRow {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-top: 16px;
-  gap: 8px;
-}
-.connectionRow #endpoint {
-  margin: 2px 0;
-}
-#connectionState::before {
-  display: inline-block;
-  content: "";
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  margin-right: 7px;
-  background: var(--secondary);
-}
-#connectionState.online::before {
-  background: light-dark(#11855f, #65c99a);
-}
-#listHeader, .profile {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 8px;
-  margin: 12px 0;
-}
-#connection #listHeader h2 { margin: 0 }
-.profile {
-  padding: 10px 12px;
-  border: 1px solid var(--line);
-  border-radius: 9px;
-}
-.profile.current {
-  border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 6%, var(--paper));
-}
-.profile div { flex: 1; min-width: 0 }
-.profile small { display: block; color: var(--secondary) }
-.profile button { flex: none }
-.profile .edit { padding: 6px; border: 0; background: transparent }
-#editProfile input, #newName { width: 100% }
-#protection, #editProfile {
-  margin-top: 12px;
+#newName { width: 100% }
+#protection {
   padding: 16px;
   background: var(--tint);
   border-radius: 10px;
 }
-#connection #protection h2 {
+#current #protection h2 {
   margin-top: 0;
   font-size: 17px;
 }

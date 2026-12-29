@@ -854,13 +854,16 @@ pub fn snapshot(
         }));
     }
     if window.label() == "tray" {
-        return Ok(json!({"tray":crate::tray::status(&s),"notice":s.notice}));
+        return Ok(
+            json!({"tray":crate::tray::status(&s),"notice":s.notice,"profiles":s.profiles.entries}),
+        );
     }
     if window.label() == "settings" {
         let page = s.settings_page.take();
+        let target = s.settings_switch.take();
         return Ok(
             json!({"settings":s.prefs,"windows":cfg!(windows),"status":s.shortcut_error.as_ref().or(s.notice.as_ref()).map_or("",String::as_str),"models":s.catalog.models,"connected":s.client.is_some(),
-                "tray":crate::tray::status(&s),"settingsPage":page,
+                "tray":crate::tray::status(&s),"settingsPage":page,"switchTo":target,
                 "profiles":s.profiles,"connectionId":s.connection.id,"listeningModel":s.listener(),
                 "local":s.connection.local,"sessionOnly":s.connection.session_only,
                 "server":s.connection.server,"saved":s.connection.saved,"active":s.connection.active}),
@@ -1040,7 +1043,7 @@ async fn run(window: &Popup, op: &str, value: Value) -> Result<Value> {
     }
     if label == "tray" {
         window.destroy()?;
-        crate::tray::dispatch(app, op);
+        crate::tray::dispatch(app, op, value.as_str().unwrap_or_default());
         return Ok(Value::Null);
     }
     if label == "settings" && op == "cancelConnect" {

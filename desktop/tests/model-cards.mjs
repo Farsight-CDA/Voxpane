@@ -67,7 +67,7 @@ try {
     }, settings)
     await page.goto("https://tauri.localhost/index.html")
     const opening = settings ? page : page.waitForEvent("popup")
-    await page.click(settings ? "#modelTab" : "#sessionModel")
+    await page.click(settings ? "#currentTab" : "#sessionModel")
     const picker = await opening
     const panel = picker.locator(settings ? "#defaultPicker" : "#sessionPicker")
     if (!settings) {

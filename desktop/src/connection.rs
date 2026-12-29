@@ -182,14 +182,16 @@ pub fn select(app: &AppHandle, id: String) {
             "select"
         };
         if let Err(e) = connect(&app, op, &serde_json::json!({"id":id})).await {
-            // The status already describes a failed connection.
-            let failed = state(&app)
-                .progress
-                .failure
-                .as_ref()
-                .is_some_and(|f| f.id == id);
+            let (failed, active) = {
+                let s = state(&app);
+                let failure = s.progress.failure.as_ref();
+                (failure.is_some_and(|f| f.id == id), s.connection.active)
+            };
+            // The status describes a failed connection, unless another one is still active.
             if !failed {
                 crate::notice(&app, &e.to_string());
+            } else if active {
+                crate::windows::settings_page(&app, "connections");
             }
         }
     });

@@ -18,4 +18,10 @@ button {
 }
 button .symbol { width:16px; height:16px; color:#d8dce6 }
 button:is(:hover,:focus-visible) { background:#ffffff13 }
+button:disabled { opacity:.5; cursor:default }
+button span { min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+button[title] { text-align:left }
+/* show_menu in tray.rs reserves the same height. */
+#connections { max-height:264px; overflow-y:auto; scrollbar-width:thin }
+#connections button { height:33px }
 hr { border:none; border-top:1px solid #ffffff20; margin:4px 5px }

@@ -34,14 +34,10 @@
 <main id="settings" hidden>
   <aside>
     <div role="tablist" aria-label="Settings" aria-orientation="vertical">
-      <h3 id="currentHeading" hidden>Current connection</h3>
-      <button role="tab" id="modelTab" aria-selected="false" aria-controls="modelPanel" tabindex="-1" hidden>
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v7H3zM3 13h18v7H3zM7 7.5h.1M7 16.5h.1"/></svg><span id="currentName"></span>
-      </button>
+      <h3 id="currentHeading">Current connection</h3>
+      <button role="tab" id="currentTab" aria-selected="true" aria-controls="current"><span id="currentName"></span></button>
       <h3>App</h3>
-      <button role="tab" id="connectionTab" aria-selected="true" aria-controls="connection">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l2-2"/></svg>Connections
-      </button>
+      <button role="tab" id="connectionTab" aria-selected="false" aria-controls="connection" tabindex="-1">Connections</button>
       <button role="tab" id="recordingTab" aria-selected="false" aria-controls="recordingPanel" tabindex="-1">
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4M9 22h6"/></svg>Recording
       </button>
@@ -49,35 +45,57 @@
     </div>
     <small>Voxpane <code id="version"></code></small>
   </aside>
-  <section id="connection" role="tabpanel" aria-labelledby="connectionTab">
-    <div id="listHeader" hidden>
-      <h2>Connections</h2>
+  <section id="current" role="tabpanel" aria-labelledby="currentTab">
+    <div id="currentConnection">
+      <div class="profile">
+        <button id="switch" popovertarget="switchMenu">
+          <span class="tone"></span>
+          <span><b id="selectedState"></b><small id="selectedHost"></small></span>
+        </button>
+        <button id="selectedAction"></button>
+      </div>
+      <p id="connectionHint"></p>
+      <details id="technical" hidden><summary>Technical details</summary><dl></dl></details>
+      <div id="defaultPicker"></div>
+    </div>
+    <p id="switchFailure" role="status"></p>
+    <div id="account">
+      <div id="protection" hidden>
+        <h2>Remember this connection?</h2>
+        <p>Use a passkey to encrypt your sign-in on this device. Windows may ask twice: once to create the passkey and once to encrypt your connection.</p>
+        <label>Name<input id="newName" maxlength="80" placeholder="Server name" /></label>
+        <button id="remember" class="primary">Save with passkey</button>
+        <button id="sessionOnly" class="quiet">Use for this session only</button>
+      </div>
+      <button id="saveLater" hidden>Save with passkey</button>
+      <p>Switching or disconnecting ends this unsaved connection.</p>
+    </div>
+    <p class="connectionMessage" role="status"></p>
+    <div id="switchMenu" popover aria-label="Switch connection">
+      <div id="switchList"></div>
+      <button id="disconnect" class="profile">Disconnect</button>
+    </div>
+  </section>
+  <section id="connection" role="tabpanel" aria-labelledby="connectionTab" hidden>
+    <div id="pageHeader" hidden>
+      <button id="back" class="quiet" aria-label="Back"></button>
+      <h2 id="pageTitle"></h2>
+    </div>
+    <div id="manage">
+      <div id="profiles"></div>
       <button id="addProfile" class="quiet">+ Add connection</button>
     </div>
-    <div id="profileList">
-      <h3 id="selectedTitle">Selected connection</h3>
-      <div id="selectedProfile">
-        <div class="profile">
-          <div class="tone"></div>
-          <div><b id="selectedName"></b><small id="selectedState"></small></div>
-          <button id="selectedAction"></button>
-          <button id="selectedEdit" class="edit" aria-label="Edit connection"></button>
-        </div>
-        <p id="connectionHint"></p>
-        <details id="technical" hidden><summary>Technical details</summary><dl></dl></details>
-      </div>
-      <h3 id="othersTitle">Other connections</h3>
-      <div id="profiles"></div>
-    </div>
     <div id="editProfile" hidden>
-      <label>Name<input id="profileName" maxlength="80" /></label>
-      <button id="applyName">Rename</button>
-      <button id="removeProfile">Forget…</button>
-      <button id="cancelEdit">Cancel</button>
+      <label for="profileName">Name</label>
+      <div>
+        <input id="profileName" maxlength="80" />
+        <button id="applyName">Rename</button>
+      </div>
       <p id="removeHint"></p>
+      <button id="removeProfile">Remove connection…</button>
     </div>
     <div id="setup">
-      <h2>Connect to OpenCode</h2>
+      <h2 id="setupTitle">Connect to OpenCode</h2>
       <p>Where is OpenCode running?</p>
       <div class="modes" role="group" aria-label="Connection type">
         <button id="localMode" aria-pressed="true" aria-controls="localPanel">
@@ -102,25 +120,9 @@
       </div>
       <p>Requires the voxpane plugin and an audio model.</p>
     </div>
-    <div id="account">
-      <div class="connectionRow">
-        <div><b id="connectionState"></b><p id="endpoint"></p></div>
-        <button id="disconnect" class="quiet">Disconnect</button>
-      </div>
-      <div id="protection" hidden>
-        <h2>Remember this connection?</h2>
-        <p>Use a passkey to encrypt your sign-in on this device. Windows may ask twice: once to create the passkey and once to encrypt your connection.</p>
-        <label>Name<input id="newName" maxlength="80" placeholder="Server name" /></label>
-        <button id="remember" class="primary">Save with passkey</button>
-        <button id="sessionOnly" class="quiet">Use for this session only</button>
-      </div>
-      <button id="saveLater" hidden>Save with passkey</button>
-      <p>Switching or disconnecting ends this unsaved connection.</p>
-    </div>
-    <p id="connectionMessage" role="status"></p>
+    <p class="connectionMessage" role="status"></p>
   </section>
   <section id="generalPanel" role="tabpanel" aria-labelledby="generalTab" hidden>
-    <h2 title="These preferences apply to all connections on this computer.">General</h2>
     <h3 id="startupHeading" hidden>Startup</h3>
     <label class="launch" hidden><input id="launch" type="checkbox" disabled /> Start at login</label>
     <h3>Answer windows</h3>
@@ -132,21 +134,7 @@
       </select>
     </label>
   </section>
-  <section id="modelPanel" role="tabpanel" aria-labelledby="modelTab" hidden>
-  <div id="currentInfo">
-    <div class="heading"><h2 id="profileTitle"></h2><button id="editCurrent">Edit</button></div>
-    <p id="currentState"></p>
-    <div class="profile" id="currentServer">
-      <div><b id="host"></b><small id="protectionType"></small></div>
-      <button id="disconnectCurrent">Disconnect</button>
-    </div>
-    <h3 title="Choose the default for new conversations. The listening model transcribes voice for text-only models.">Models</h3>
-  </div>
-  <div id="defaultPicker"></div>
-  <p id="modelHint">Connect to OpenCode to see available voice models.</p>
-  </section>
   <section id="recordingPanel" role="tabpanel" aria-labelledby="recordingTab" hidden>
-  <h2>Recording</h2>
   <label>Microphone<select id="mic"></select></label>
   <label title="Data saver uploads faster on a slow connection. High quality is best for music and other sounds. Applies from the next recording.">Quality
     <select id="quality">

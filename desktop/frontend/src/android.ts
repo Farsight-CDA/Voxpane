@@ -21,6 +21,7 @@ type Session = { title: string; busy: boolean; owners: string[]; lastAnswerId?: 
 let sessions = new Map<string, Session>()
 let recent: string[] = []
 const menu = el("menu") as HTMLDialogElement
+const switcher = el("switchProfile") as HTMLDialogElement
 let current = ""
 let frame = document.querySelector("iframe")!
 let pdfPath: string | null = null
@@ -318,7 +319,7 @@ const inSettings = () => !el("connections").hidden || (!el("preferences").hidden
 
 // Without anything to close or leave, system back exits the app.
 function registerBack() {
-  const visible = inSettings() || menu.open || sheet.dialog.open || trail.length > 0
+  const visible = inSettings() || menu.open || switcher.open || sheet.dialog.open || trail.length > 0
   backRegistration = backRegistration
     .then(() => invoke("settingsVisible", { visible }))
     .catch(e => status(String(e)))
@@ -326,7 +327,10 @@ function registerBack() {
 
 function screen(id: "conversation" | "preferences" | "connections" | "pairing" | "startup") {
   const wasSettings = inSettings()
-  if (id === "preferences") button("done").hidden = !profile && !startupId
+  if (id === "preferences") {
+    button("done").hidden = !profile && !startupId
+    showCurrent()
+  }
   if (id === "pairing") {
     button("cancelPair").hidden = !profiles.length
     el("pairTitle").textContent = profiles.length ? "Add connection" : "Connect to OpenCode"
@@ -343,7 +347,7 @@ function screen(id: "conversation" | "preferences" | "connections" | "pairing" |
 let starting = false
 function lock(value: boolean) {
   busy = value
-  for (const id of ["pairing", "otherProfiles", "activeConnection", "currentConnection", "editStorage", "editName", "closeProfile", "start"]) el(id).inert = value
+  for (const id of ["pairing", "profileList", "currentProfile", "switchProfile", "editStorage", "editName", "closeProfile", "start"]) el(id).inert = value
   // Browsing settings never has to wait for the startup request.
   for (const id of ["manageProfiles", "backSettings", "done"]) button(id).disabled = value && !starting
   button("switcher").disabled = value
@@ -371,34 +375,77 @@ el("pairStorage").onchange = () => {
   button("connect").textContent = pairStorage.mode === "session" ? "Connect" : "Connect & save"
 }
 
-function profileRow(p: Profile) {
+function profileRow(p: Profile | undefined, icon: "swap" | "chevron" | "check" | "", action: () => void) {
   const template = el("profileRow") as HTMLTemplateElement
-  const row = template.content.firstElementChild!.cloneNode(true) as HTMLElement
-  const open = row.querySelector<HTMLButtonElement>(".open-profile")!
-  open.querySelector("strong")!.textContent = p.name
-  const host = p.name !== p.server && p.server?.replace(/^https:\/\//, "")
-  open.querySelector("small")!.textContent = [host, storageNames[p.mode]].filter(Boolean).join(" · ")
-  if (p.id === profile) {
-    row.className = "active"
-    open.setAttribute("aria-current", "true")
-    open.disabled = true
-  } else open.onclick = () => connect(undefined, p.id)
-  const edit = row.querySelector<HTMLButtonElement>(".edit-profile")!
-  edit.setAttribute("aria-label", `Connection settings: ${p.name}`)
-  edit.onclick = () => editProfile(p)
+  const row = template.content.firstElementChild!.cloneNode(true) as HTMLButtonElement
+  row.querySelector("strong")!.textContent = p?.name ?? "Not connected"
+  const host = p && p.name !== p.server && p.server?.replace(/^https:\/\//, "")
+  row.querySelector("small")!.textContent = p ? [host, storageNames[p.mode]].filter(Boolean).join(" · ") : "Choose a connection"
+  if (icon) row.querySelector("svg:last-child use")!.setAttribute("href", `#${icon}`)
+  else row.querySelector("svg:last-child")!.remove()
+  if (p && p.id === profile) {
+    row.classList.add("active")
+    row.setAttribute("aria-current", "true")
+  }
+  row.onclick = action
   return row
+}
+
+function showCurrent() {
+  const active = profiles.find(p => p.id === profile)
+  const only = !!active && profiles.length < 2
+  const row = profileRow(active, only ? "" : "swap", openSwitcher)
+  row.disabled = only
+  if (!only) row.setAttribute("aria-description", "Switch connection")
+  el("currentProfile").replaceChildren(row)
+  el("currentProfile").hidden = !active && (starting || !profiles.length)
 }
 
 function showProfiles(catalog: Catalog) {
   profiles = catalog.profiles
-  const active = profiles.find(p => p.id === profile)
-  const others = profiles.filter(p => p !== active)
-  el("currentConnection").hidden = el("activeConnection").hidden = el("defaultPicker").hidden = el("quality").hidden = !active
-  for (const id of ["currentProfile", "activeProfile"]) {
-    el(id).replaceChildren(...(active ? [profileRow(active)] : []))
-  }
-  el("profilesTitle").hidden = !active || !others.length
-  el("otherProfiles").replaceChildren(...others.map(profileRow))
+  el("defaultPicker").hidden = el("quality").hidden = !profiles.some(p => p.id === profile)
+  showCurrent()
+  el("profileList").replaceChildren(...profiles.map(p => {
+    const row = profileRow(p, "chevron", () => editProfile(p))
+    row.setAttribute("aria-label", `Connection settings: ${p.name}`)
+    return row
+  }))
+  el("switchList").replaceChildren(...profiles.map(p => {
+    const active = p.id === profile
+    return profileRow(p, active ? "check" : "", () => active ? switcher.close() : switchProfile(p))
+  }))
+}
+
+function switchStatus(text = "", error = false) {
+  el("switchStatus").textContent = text
+  el("switchStatus").classList.toggle("error", error)
+}
+function openSwitcher() {
+  switchStatus()
+  switcher.showModal()
+  registerBack()
+}
+function switchProfile(p: Profile) {
+  if (busy) return
+  // Without a connection, the startup screen shows the progress.
+  if (!profile) switcher.close()
+  else switchStatus(`Connecting to ${p.name}…`)
+  void connect(undefined, p.id)
+}
+// Leave the choice to the user. Nothing else works without a connection.
+function chooseConnection() {
+  startupId = ""
+  screen("preferences")
+  openSwitcher()
+}
+switcher.onclose = registerBack
+switcher.oncancel = e => { if (busy) e.preventDefault() }
+switcher.onclick = e => {
+  if (!busy && e.target === switcher && e.clientY < switcher.getBoundingClientRect().top) switcher.close()
+}
+button("switchManage").onclick = () => {
+  switcher.close()
+  screen("connections")
 }
 
 let sessionWrites = Promise.resolve()
@@ -467,7 +514,7 @@ async function connect(pair?: object, id = "") {
     button("startupSettings").disabled = !id
     screen("startup")
     connecting(profiles.find(p => p.id === id))
-  } else status("Connecting…")
+  } else if (pair) status("Connecting…")
   try {
     await sessionWrites
     if (starting && !id) {
@@ -475,7 +522,9 @@ async function connect(pair?: object, id = "") {
       showProfiles(catalog)
       const target = profiles.find(p => p.id === catalog.selected) ?? profiles.find(p => p.mode !== "session")
       if (!target) {
-        screen(profiles.length ? "connections" : "pairing")
+        starting = false
+        if (profiles.length) chooseConnection()
+        else screen("pairing")
         return
       }
       id = target.id
@@ -487,8 +536,12 @@ async function connect(pair?: object, id = "") {
     }
     const info = await invoke<Connection | FailedConnection | null>(pair ? "pair" : "connect", pair ?? { id })
     if (!info) {
+      // The user cancelled the unlock.
+      starting = false
       showProfiles(await invoke<Catalog>("profiles"))
-      screen(profiles.length ? "connections" : "pairing")
+      if (profile) switchStatus()
+      else if (profiles.length) chooseConnection()
+      else screen("pairing")
       return
     }
     if ("failure" in info) {
@@ -496,7 +549,7 @@ async function connect(pair?: object, id = "") {
       // without ever retaining or redeeming the one-time link again.
       startupId = info.id
       showProfiles(info)
-      connectionFailed(profiles.find(p => p.id === startupId), info.failure)
+      connectionFailed(profiles.find(p => p.id === startupId), info.failure, profiles.length > 1)
       if (!starting) screen("startup")
       return
     }
@@ -511,31 +564,35 @@ async function connect(pair?: object, id = "") {
     showQuality(info.settings.quality)
     if (validDock(info.settings.dock)) dock = info.settings.dock
     showProfiles(info)
+    switcher.close()
     const open = { reopen, warning: info.warning }
     // Never pull the user out of Settings if the request finishes there.
     if (starting && inSettings()) pendingOpen = open
     else await openConversation(open)
   } catch (e) {
     if (starting && !profile) {
-      connectionFailed(profiles.find(p => p.id === id), { detail: String(e) })
+      connectionFailed(profiles.find(p => p.id === id), { detail: String(e) }, profiles.length > 1)
       return
     }
     showProfiles(await invoke<Catalog>("profiles").catch(() => ({ profiles })))
-    screen(profiles.length ? "connections" : "pairing")
-    status(String(e))
-    if (!pair) {
-      retry.hidden = false
-      retry.onclick = () => connect(undefined, id)
-    }
+    if (pair) {
+      screen(profiles.length ? "connections" : "pairing")
+      status(String(e))
+    } else switchStatus(String(e), true)
   } finally {
     starting = false
+    showCurrent()
     lock(false)
   }
 }
 
 button("tryAgain").onclick = () => connect(undefined, startupId)
 button("startupSettings").onclick = () => screen("preferences")
-button("connectionSettings").onclick = () => screen("connections")
+button("connectionSettings").onclick = () => {
+  // Without access, a new pairing link helps. Otherwise another server may work.
+  if (profiles.length > 1 && !el("connectError").classList.contains("denied")) openSwitcher()
+  else screen("connections")
+}
 
 document.querySelector("form")!.onsubmit = event => {
   event.preventDefault()
@@ -618,7 +675,7 @@ async function forget(p: Profile) {
     showProfiles(catalog)
     if (p.id === startupId) startupId = ""
     if (!profiles.length) screen("pairing")
-    else if (!profile) screen("connections")
+    else if (!profile) chooseConnection()
   } catch (e) { feedback.textContent = String(e) }
   finally { lock(false) }
 }
@@ -873,6 +930,9 @@ window.addEventListener("settings-back", () => {
   if (sheet.dialog.open) return sheet.close()
   const remove = el("removeProfile") as HTMLDialogElement
   if (remove.open) remove.close()
+  else if (switcher.open) {
+    if (!busy) switcher.close()
+  }
   else if (editor.open) void updateProfile(true)
   else if (editing && !pendingChanges) backModels()
   else if (menu.open) {

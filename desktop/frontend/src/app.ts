@@ -23,6 +23,8 @@ function error(e: unknown) {
   $("status").textContent = String(e)
 }
 window.addEventListener("unhandledrejection", (e) => error(e.reason))
+// The connection chosen in the tray
+let wanted = ""
 let current = 0,
   count = 0,
   revision = 0,
@@ -52,12 +54,13 @@ const defaults = modelPicker($("defaultPicker"), (model) => {
   save()
 }, selectListener, { confirm: true, primaryLabel: "New conversations" })
 $("generalTab").prepend(icon("settings"))
-$("editCurrent").prepend(icon("edit"))
-$("selectedEdit").append(icon("edit"))
-settingsTabs(tab => {
+$("connectionTab").prepend(icon("connections"))
+$("back").append(icon("back"))
+$("disconnect").prepend(icon("disconnected"))
+settingsTabs(() => {
   if (picking) picked()
-  if (tab.id === "modelTab") defaults.reveal()
-  else defaults.back()
+  defaults.back()
+  closePage()
 })
 const modifier = /^(Alt|Control|Shift)(Left|Right)$/
 let pendingKey = ""
@@ -72,12 +75,15 @@ function gestures() {
 }
 let connecting = false
 let adding = false, editing = "", savingProfile = false, activeId: string | undefined, latest: Settings
+function message(text: string) {
+  for (const status of document.querySelectorAll(".connectionMessage")) status.textContent = text
+}
 function selectMode(remote: boolean) {
   $("localMode").setAttribute("aria-pressed", String(!remote))
   $("remoteMode").setAttribute("aria-pressed", String(remote))
   $("localPanel").hidden = remote
   $("remotePanel").hidden = !remote
-  $("connectionMessage").textContent = ""
+  message("")
   if (remote) $("link").focus()
   else $("link").value = ""
   preview()
@@ -87,16 +93,32 @@ $("remoteMode").onclick = () => selectMode(true)
 $("link").onkeydown = (e) => {
   if (e.key === "Enter") $("pair").click()
 }
-$("addProfile").onclick = () => {
-  if (!adding) return addConnection(false)
+function closePage() {
   adding = false
   editing = ""
-  showConnections(latest)
   selectMode(false)
-}
-$("cancelEdit").onclick = () => {
-  editing = ""
   showConnections(latest)
+}
+// Return to the list of connections from one of its pages.
+function back() {
+  if ($("connection").hidden || connecting || $("pageHeader").hidden) return false
+  closePage()
+  return true
+}
+$("back").onclick = back
+$("addProfile").onclick = () => addConnection(false)
+const menu = $("switchMenu")
+menu.addEventListener("beforetoggle", event => {
+  if ((event as ToggleEvent).newState !== "open") return
+  const row = $("switch").parentElement!.getBoundingClientRect()
+  menu.style.cssText = `left:${row.left}px; top:${row.bottom + 6}px; width:${row.width}px`
+})
+async function switchTo(id: string) {
+  await connectionAction(() => action("select", { id }), "")
+  // Leave the menu open to choose another connection after a failed switch.
+  const done = latest.active && latest.connectionId === id
+  if (done || !latest.active) menu.hidePopover()
+  return done
 }
 $("applyName").onclick = () => {
   const profile = { id: editing, name: $("profileName").value }
@@ -137,32 +159,30 @@ $("remember").onclick = () => {
     "Create your passkey, then confirm it to encrypt the connection.",
   )
 }
-$("disconnect").onclick = () => connectionAction(() => action("disconnect"), "Disconnecting…")
-$("disconnectCurrent").onclick = () => $("disconnect").click()
-$("editCurrent").onclick = () => {
-  $("connectionTab").click()
-  editProfile(latest.connectionId)
+$("disconnect").onclick = () => {
+  menu.hidePopover()
+  return connectionAction(() => action("disconnect"), "Disconnecting…")
 }
 for (const op of ["local", "sessionOnly"] as const) {
   $(op).onclick = () => connectionAction(() => action(op))
 }
-async function connectionAction(run: () => Promise<void>, message = "Working…") {
+async function connectionAction(run: () => Promise<void>, progress = "Working…") {
   if (connecting) return
   connecting = true
-  const controls = $("connection").querySelectorAll<HTMLButtonElement | HTMLInputElement>("button:enabled, #link")
+  const controls = document.querySelectorAll<HTMLButtonElement | HTMLInputElement>("#current button:enabled, #connection button:enabled, #link")
   for (const control of controls) control.disabled = true
-  $("connectionMessage").textContent = message
+  message(progress)
   $("link").value = ""
   try {
     await saving
     await run()
     adding = false
     editing = ""
-    $("connectionMessage").textContent = ""
+    message("")
     await refresh()
   } catch (e) {
-    if (!$("modelPanel").hidden) error(e)
-    else $("connectionMessage").textContent = latest.tray.failure && !adding && !editing ? "" : String(e)
+    await refresh()
+    message(latest.tray.failure && !adding && !editing ? "" : String(e))
   } finally {
     connecting = false
     for (const control of controls) control.disabled = false
@@ -178,37 +198,53 @@ function editProfile(id: string) {
   adding = false
   $("profileName").value = profile.name
   $("removeProfile").hidden = latest.active && latest.connectionId === id
-  $("removeProfile").textContent = "Forget…"
+  $("removeProfile").textContent = "Remove connection…"
   $("removeHint").textContent = ""
   showConnections(latest)
   $("profileName").focus()
 }
 
+const host = (s: Settings) => s.server ? new URL(s.server).host : ""
+
 function selectedProfile(s: Settings) {
   const t = s.tray
   const selected = s.profiles.entries.find(p => p.id === t.id)
-  $("selectedProfile").hidden = $("selectedTitle").hidden = !selected
-  if (!selected) return
-  const active = s.active && s.connectionId === selected.id
-  $("selectedTitle").textContent = active ? "Current connection" : "Selected connection"
-  const panel = $("selectedProfile")
-  panel.dataset.state = t.kind
-  panel.querySelector(".tone")!.replaceChildren(icon(t.kind))
-  $("selectedName").textContent = selected.name
+  const active = s.active && s.connectionId === t.id
+  const ready = active && t.kind === "ready"
+  const others = s.profiles.entries.some(p => p.id !== t.id)
+  $("currentConnection").dataset.state = t.kind
+  const toggle = $("switch") as HTMLButtonElement
+  toggle.querySelector(".tone")!.replaceChildren(icon(t.kind))
+  toggle.querySelector(":scope > svg")?.remove()
+  toggle.disabled = !others && !s.active
+  toggle.title = toggle.disabled ? "" : others ? "Switch connection" : "Connection options"
+  if (!toggle.disabled) toggle.append(icon(others ? "swap" : "down"))
+  // The sidebar has the name.
+  const tab = $("currentTab")
+  tab.querySelector("svg")?.remove()
+  tab.prepend(icon((selected ? selected.local : s.active && s.local) ? "local" : "server"))
+  $("currentName").textContent = tab.title = selected?.name || (active && host(s)) || "Not connected"
+  $("currentName").classList.toggle("online", ready)
   $("selectedState").textContent = t.text
+  $("selectedHost").textContent = !selected && !active ? "Choose a connection"
+    : (selected ? selected.local : s.local) ? "This computer"
+    : [active && selected && host(s), selected ? "Passkey" : "Session only"].filter(Boolean).join(" · ")
   const primary = $("selectedAction") as HTMLButtonElement
-  primary.hidden = !t.command
+  // Disconnect is in the menu.
+  primary.hidden = !t.command || t.command === "disconnect" || !selected
   primary.disabled = t.command !== "cancel" && (connecting || t.switching)
-  primary.classList.toggle("highlight", !active && !t.switching)
+  primary.classList.toggle("highlight", !t.switching)
   primary.textContent = t.command === "connections" ? "Try again" : t.action
   primary.onclick = () => {
     if (t.command === "cancel") return action("cancelConnect")
     if (t.command === "pair") return addConnection(true)
-    if (t.command === "disconnect") return connectionAction(() => action("disconnect"))
-    return connectionAction(() => action("select", { id: selected.id }))
+    return switchTo(t.id)
   }
-  $("selectedEdit").onclick = () => editProfile(selected.id)
-  $("selectedEdit").hidden = t.switching || t.recording
+  const elsewhere = t.failure && t.failure.id !== t.id && s.profiles.entries.find(p => p.id === t.failure!.id)
+  $("switchFailure").textContent = elsewhere ? `Can’t connect to ${elsewhere.name}: ${t.failure!.detail}` : ""
+  $("connectionHint").textContent = ""
+  $("technical").hidden = true
+  if (!selected) return
   const failure = t.failure?.id === selected.id ? t.failure : null
   const hints: Record<string, string> = {
     offline: "Check your network and make sure OpenCode is running.",
@@ -217,7 +253,6 @@ function selectedProfile(s: Settings) {
     local: "Start OpenCode on this computer, then try again.",
     models: "Check the Voxpane plugin and available audio models.",
     retry: "Voxpane will try to reconnect automatically.",
-    ready: selected.local ? "This computer" : `${s.server} · Passkey protected`,
   }
   $("connectionHint").textContent = hints[t.kind] || ""
   const details = $("technical") as HTMLDetailsElement
@@ -241,10 +276,35 @@ function selectedProfile(s: Settings) {
 }
 
 function addConnection(remote: boolean) {
+  if ($("connection").hidden) $("connectionTab").click()
   adding = true
   editing = ""
   showConnections(latest)
   selectMode(remote || latest.profiles.entries.some(p => p.local))
+}
+
+function profileRow(s: Settings, p: Settings["profiles"]["entries"][number], end: string, open: () => void) {
+  const row = document.createElement("button")
+  row.className = "profile"
+  const info = document.createElement("span")
+  const title = document.createElement("b")
+  title.textContent = p.name
+  const detail = document.createElement("small")
+  detail.textContent = p.local ? "This computer" : "Passkey"
+  if (p.id === s.tray.failure?.id) {
+    detail.textContent = s.tray.failure.detail
+    detail.className = "failed"
+  }
+  info.append(title, detail)
+  row.append(icon(p.local ? "local" : "server"), info)
+  if (end) row.append(icon(end))
+  if (s.active && s.connectionId === p.id) {
+    title.classList.toggle("online", s.connected)
+    row.setAttribute("aria-current", "true")
+  }
+  row.disabled = connecting || s.tray.switching || s.tray.recording
+  row.onclick = open
+  return row
 }
 
 function showConnections(s: Settings) {
@@ -252,92 +312,58 @@ function showConnections(s: Settings) {
   const t = s.tray
   const entries = s.profiles.entries
   const empty = !entries.length && !s.active
-  $("listHeader").hidden = empty
-  $("setup").hidden = !empty && !adding
-  $("addProfile").textContent = adding ? "Cancel" : "+ Add connection"
-  ;($("addProfile") as HTMLButtonElement).disabled = connecting || t.switching || t.recording
-  $("account").hidden = !s.active || s.saved || adding || !!editing
-  $("editProfile").hidden = !editing
+  const page = adding || empty ? "setup" : editing ? "editProfile" : "manage"
+  for (const id of ["setup", "editProfile", "manage"]) $(id).hidden = id !== page
+  $("pageHeader").hidden = page === "manage" || empty
+  $("setupTitle").hidden = !empty
+  $("pageTitle").textContent = editing ? "Edit connection" : "Add connection"
+  $("currentTab").hidden = $("currentHeading").hidden = empty
+  if ($("current").hidden) menu.hidePopover()
+  const busy = connecting || t.switching || t.recording
+  for (const id of ["addProfile", "disconnect"]) ($(id) as HTMLButtonElement).disabled = busy
   $("localMode").hidden = entries.some((p) => p.local)
-  $("profileList").hidden = adding || !!editing || empty
   selectedProfile(s)
-  const others = entries.filter(p => p.id !== t.id)
-  $("othersTitle").hidden = $("profiles").hidden = !others.length
-  $("othersTitle").textContent = others.length === entries.length && !s.active ? "Saved connections" : "Other connections"
-  $("profiles").replaceChildren(...others.map((profile) => {
-    const active = s.connectionId === profile.id && s.active
-    const row = document.createElement("div")
-    row.className = "profile"
-    const info = document.createElement("div")
-    const title = document.createElement("b")
-    title.textContent = profile.name
-    const detail = document.createElement("small")
-    detail.textContent = active ? "Current connection" : profile.local ? "This computer" : "Passkey protected"
-    if (profile.id === t.failure?.id) {
-      detail.textContent = t.failure.detail
-      detail.className = "failed"
-    }
-    info.append(title, detail)
-    const button = document.createElement("button")
-    button.textContent = active ? "Disconnect" : profile.local ? "Connect" : "Unlock & connect"
-    button.onclick = () => connectionAction(
-      () => action(active ? "disconnect" : "select", { id: profile.id }),
-      active ? "Disconnecting…" : "Working…",
-    )
-    const edit = document.createElement("button")
-    edit.className = "edit"
-    edit.append(icon("edit"))
-    edit.setAttribute("aria-label", `Manage ${profile.name}`)
-    edit.onclick = () => editProfile(profile.id)
-    button.disabled = edit.disabled = connecting || t.switching || t.recording
-    row.append(icon(profile.local ? "local" : "server"), info, button, edit)
-    return row
+  $("profiles").replaceChildren(...entries.map(p => profileRow(s, p, "chevron", () => editProfile(p.id))))
+  $("switchList").replaceChildren(...entries.map(p => {
+    const active = s.active && s.connectionId === p.id
+    return profileRow(s, p, active ? "check" : "", () => active ? menu.hidePopover() : void switchTo(p.id))
   }))
+  $("disconnect").hidden = !s.active
+  $("account").hidden = !s.active || s.saved
   const canSave = s.windows && s.active && !s.saved
-  $("connectionState").classList.toggle("online", s.connected)
-  $("connectionState").textContent = s.connected ? "Connected to OpenCode" : s.active ? "Connecting…" : "Disconnected"
-  $("endpoint").textContent = `${s.server} · Session only`
   $("protection").hidden = !canSave || (s.sessionOnly && !savingProfile)
   $("saveLater").hidden = !canSave || !s.sessionOnly || savingProfile
 }
 function configure(s: Settings, opened = false) {
   document.body.classList.add("settings")
   $("settings").hidden = false
+  // Continue with a new connection on its own page. It may still have to be saved.
+  const added = !$("setup").hidden && !!s.connectionId && activeId !== s.connectionId
   if (activeId !== s.connectionId) {
     activeId = s.connectionId
-    savingProfile = false
-    adding = false
+    savingProfile = adding = false
     editing = ""
-    $("newName").value = s.server ? new URL(s.server).host : ""
+    $("newName").value = host(s)
     prefs = s.settings
   }
-  const profile = s.profiles.entries.find(p => p.id === s.connectionId)
-  const name = profile?.name || (s.server ? new URL(s.server).host : "OpenCode")
-  $("modelTab").hidden = $("currentHeading").hidden = !s.active
-  $("currentName").textContent = $("profileTitle").textContent = name
-  $("currentState").textContent = s.connected ? "Connected to OpenCode" : s.tray.text
-  $("currentState").classList.toggle("online", s.connected)
-  $("editCurrent").hidden = !profile
-  $("host").textContent = s.local ? "This computer" : s.server ? new URL(s.server).host : ""
-  $("currentServer").querySelector("svg")?.remove()
-  $("currentServer").prepend(icon(s.local ? "local" : "server"))
-  $("protectionType").textContent = s.local ? "Local OpenCode service" : s.saved ? "Passkey protected" : "Session only"
-  ;($("disconnectCurrent") as HTMLButtonElement).disabled = s.tray.recording || s.tray.switching
   showConnections(s)
-  if (s.settingsPage || !initialized || opened || (!s.active && !$("modelPanel").hidden)) {
-    const home = !s.settingsPage || s.settingsPage === "default"
-    const current = s.active && (s.saved || s.sessionOnly || !s.windows)
-    $(home && current ? "modelTab" : "connectionTab").click()
+  const tab = $("currentTab").hidden ? "connectionTab" : "currentTab"
+  if (s.settingsPage || !initialized || opened || added || (tab === "connectionTab" && !$("current").hidden)) {
+    $(tab).click()
     if (s.settingsPage === "add" || s.settingsPage === "pair") addConnection(s.settingsPage === "pair")
+    // Without a selected connection, there is nothing to do except choose one.
+    if (s.settingsPage === "connections" && !s.active && !s.profiles.entries.some(p => p.id === s.tray.id)) menu.showPopover()
   }
   $("title").textContent = "Voxpane — Settings"
   $("status").textContent = ["Ready", "Connecting…", "Disconnected"].includes(s.status) ? "" : s.status
   if (!initialized) prefs = s.settings
   $("alwaysOnTop").value = prefs.always_on_top == null ? "ready" : prefs.always_on_top ? "always" : "never"
   $("quality").value = prefs.quality
-  $("modelHint").hidden = !!s.models.length
-  $("defaultPicker").hidden = !s.models.length
+  // While switching, the header already shows the next connection.
+  $("defaultPicker").hidden = !s.models.length || (s.active && s.tray.id !== s.connectionId)
   defaults.render(s.models, prefs.model || s.models[0]?.id || "", s.listeningModel, s.connectionId)
+  const requested = wanted, created = !initialized
+  wanted = ""
   if (!initialized) {
     isWindows = s.windows
     gestures()
@@ -351,8 +377,10 @@ function configure(s: Settings, opened = false) {
   }
   if (opened) {
     devices()
-    if (s.connected && !s.tray.switching) action("refresh").then(() => refresh())
+    if (s.connected && !s.tray.switching && !requested) action("refresh").then(() => refresh())
   }
+  // The tray asked for this connection. The passkey dialog needs this window.
+  if (requested && requested !== s.connectionId) void switchTo(requested).then(done => { if (done && created) return closeWindow() })
 }
 
 const scroll = new Map<string, number>()
@@ -745,7 +773,8 @@ function keys(e: KeyboardEvent) {
     e.preventDefault()
     if (!e.repeat) {
       if (pickerOpen()) return closePicker()
-      if (initialized && !$("modelPanel").hidden && defaults.back()) return
+      if (menu.matches(":popover-open")) return menu.hidePopover()
+      if (initialized && (defaults.back() || back())) return
       if (initialized) closeWindow()
       else action("escape").catch(error)
     }
@@ -769,6 +798,7 @@ async function openPage({ index, path, hash }: { index: number; path: string; ha
 async function refresh(index: number | null = null, opened = false): Promise<void> {
   const request = ++revision
   const s = await snapshot(index, displayed?.index ?? null)
+  if ("settings" in s && s.switchTo) wanted = s.switchTo
   if (request !== revision) return
   $("status").textContent = s.status
   if ("settings" in s) return configure(s, opened)

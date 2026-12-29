@@ -36,6 +36,7 @@ interface Snapshot {
 export interface Settings extends Snapshot {
   tray: TrayStatus
   settingsPage?: "default" | "connections" | "add" | "pair"
+  switchTo?: string | null
   connectionId: string
   profiles: {
     entries: { id: string; name: string; local: boolean; model: string }[]

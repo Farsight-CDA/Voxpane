@@ -220,10 +220,22 @@ pub fn refresh(app: &AppHandle) {
     });
 }
 
-// Connecting always goes through Settings. It owns the passkey dialog and
+// Remote connections go through Settings. It owns the passkey dialog and
 // shows why a connection failed.
-pub fn dispatch(app: &AppHandle, op: &str) {
+pub fn dispatch(app: &AppHandle, op: &str, id: &str) {
     match op {
+        "switch" => {
+            let local = match state(app).profiles.get(id) {
+                Ok(p) => p.local,
+                Err(_) => return,
+            };
+            if local {
+                connection::select(app, id.into());
+            } else {
+                state(app).settings_switch = Some(id.into());
+                windows::settings_page(app, "connections");
+            }
+        }
         "quit" => app.exit(0),
         "settings" => windows::settings(app),
         "connections" | "select" => windows::settings_page(app, "connections"),
@@ -289,9 +301,9 @@ mod native {
             let key = event.id.as_ref();
             if key == "quick" {
                 let op = status(&state(app)).command;
-                dispatch(app, op)
+                dispatch(app, op, "")
             } else {
-                dispatch(app, key)
+                dispatch(app, key, "")
             }
         }))
     }
@@ -326,7 +338,13 @@ fn show_menu(app: &AppHandle, pos: tauri::PhysicalPosition<f64>) -> anyhow::Resu
     };
     let area = monitor.work_area();
     let scale = monitor.scale_factor();
-    let (w, h) = (264., 231.);
+    // Every other connection has a row. The list scrolls after eight.
+    let others = {
+        let s = state(app);
+        let shown = status(&s).id;
+        s.profiles.entries.iter().filter(|p| p.id != shown).count()
+    };
+    let (w, h) = (264., 231. + 33. * others.min(8) as f64);
     let left = area.position.x as f64;
     let top = area.position.y as f64;
     let right = left + area.size.width as f64;
