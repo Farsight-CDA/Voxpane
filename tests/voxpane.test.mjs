@@ -96,7 +96,7 @@ test("voice_update mixes status, history and isolated errors in request order", 
     ] }, context)
     const state = expect.any(String)
     expect(sessions[0]).toEqual({ id: "ses_a", state, title: "ses_a", model: "test/audio#high",
-      busy: false, owners: [], question: null, lastAnswerId: "msg_answer" })
+      busy: false, question: null, lastAnswerId: "msg_answer" })
     expect(sessions[1]).toEqual({ id: "ses_b", state, error: "Conversation checkpoint missing." })
     expect(sessions[2]).toMatchObject({ id: "ses_c", after: "msg_done", answers: [{ text: "Hello" }] })
     expect(sessions[3]).toMatchObject({ id: "ses_d", answers: [], lastAnswerId: "msg_answer" })

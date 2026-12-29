@@ -44,8 +44,6 @@ const question = S.Struct({
   })),
 })
 const status = S.Struct({
-  // Only for Voxpane 0.12.0, which still decides itself when to read again.
-  owners: S.optionalKey(S.Array(text)),
   id: text, state: text, title: S.String, model: S.String, lastAnswerId: S.String,
   busy: S.Boolean, question: S.NullOr(question),
 })

@@ -470,7 +470,7 @@ mod tests {
             let hash = hash(b"abc");
             let history = json!({"output":{"sessions":[{"state":"known",
                 "id":"ses_a","title":"Test","model":"voice","lastAnswerId":"msg_b",
-                "after":"msg_b","owners":[],"busy":false,
+                "after":"msg_b","busy":false,
                 "answers":[
                     {"id":"msg_a","model":"voice","seconds":1,"text":"<view title=\"A\">A</view>",
                      "manifest":{"directory":"/objects","encoding":"zstd","files":[

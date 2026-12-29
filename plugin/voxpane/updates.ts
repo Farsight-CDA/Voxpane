@@ -39,9 +39,10 @@ async function readAll(client: OpenCodeClient, requests: readonly UpdateRequest[
   const results = []
   for (let i = 0; i < requests.length; i += 4) {
     results.push(...await Promise.all(requests.slice(i, i + 4).map(async request => {
-      const update = await read(client, request, signal)
-      // Answers follow from the checkpoint. The jobs behind "busy" are of no interest to clients.
-      const { answers, after, owners = [], ...status } = update as Partial<Update> & Failure
+      // Clients have no use for the jobs behind "busy".
+      const { owners = [], ...update } = await read(client, request, signal) as Partial<Update> & Partial<Failure>
+      // Answers follow from the checkpoint.
+      const { answers, after, ...status } = update
       const state = sha256(Buffer.from(JSON.stringify(status))).slice(0, 10)
       const fresh = state !== request.state || (after !== undefined && after !== request.after)
       return { request, update, state, owners, fresh }
@@ -93,13 +94,14 @@ async function observe(client: OpenCodeClient, signal: AbortSignal) {
   }
 }
 
+function output(results: Awaited<ReturnType<typeof readAll>>) {
+  return { sessions: results.map(({ request, update, state }) => ({ id: request.id, state, ...withElapsed(update) })) }
+}
+
 /** Reads conversations, or waits until one of them has something new. */
 export async function voiceUpdate({ sessions, wait }: UpdateRequests, signal: AbortSignal, limit = hold) {
   const client = await serviceClient()
-  if (!wait) {
-    const results = await readAll(client, sessions, signal)
-    return { sessions: results.map(({ request, update, state }) => ({ id: request.id, state, ...withElapsed(update) })) }
-  }
+  if (!wait) return output(await readAll(client, sessions, signal))
   const deadline = Date.now() + limit
   const stop = new AbortController()
   signal = AbortSignal.any([signal, stop.signal])
@@ -115,17 +117,12 @@ export async function voiceUpdate({ sessions, wait }: UpdateRequests, signal: Ab
       const results = await readAll(client, due, signal)
       for (const { request: { id }, update, owners } of results) {
         tracked.set(id, [id, ...owners])
-        if ("error" in update ? !update.deleted : update.busy) working.add(id)
+        if (update.error ? !update.deleted : update.busy) working.add(id)
         else working.delete(id)
       }
       const fresh = results.filter(r => r.fresh)
       const left = deadline - Date.now()
-      if (fresh.length || left <= 0) {
-        return { sessions: fresh.map(({ request, update, state }) => {
-          const { owners, ...rest } = update as Partial<Update>
-          return { id: request.id, state, ...withElapsed(rest) }
-        }) }
-      }
+      if (fresh.length || left <= 0) return output(fresh)
       await until(() => sessions.some(affected), Math.min(left, working.size ? recheck : left))
       if (sessions.some(affected)) await Bun.sleep(burst)
       due = sessions.filter(s => affected(s) || working.has(s.id))
