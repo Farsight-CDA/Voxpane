@@ -478,12 +478,12 @@ try:
     run("xdotool", "mouseup", "1")
     sent(2)
     no_color("follow-up", (23,184,144))
-    update = launch(2)
-    time.sleep(1.5)
-    assert update.poll() is None and version()=="1", "Update interrupted a busy session"
-    record()
-    assert update.wait(timeout=20)==0 and version()=="2"
+    # OpenCode keeps working during an update. The restored window follows the same turn.
     history_ready.set()
+    update = launch(2)
+    assert update.wait(timeout=20)==0 and version()=="2", "A busy session blocked the update"
+    activate(*color_region("restored-busy", (18,120,171)))
+    record()
     x,y=color_region("followup", (33,133,239))
     assert calls.count("create_session") == 1 and calls.count("voice_send") == 3, calls
     window=activate(x,y)
@@ -543,14 +543,31 @@ try:
     keys("Escape")
     time.sleep(.5)
     found = until("close-warning", warning)
+    # Nothing but this window has the recording, so an update has to wait for it.
+    blocked = launch(3)
+    request = install / "stop"
+    eventually(lambda: request.exists() and "recordings" in request.read_text())
+    assert blocked.poll() is None and version() == "2"
     fail_prompt.clear()
     # The label of the button is the last amber text in the footer.
     bottom = max(y for _, y in found)
     activate(*max((x, y) for x, y in found if y > bottom - 20))
     eventually(lambda: resent)
     assert resent == rejected, (rejected, resent)
-    until("resent", lambda image: not warning(image))
-    assert launch(1).wait(timeout=10) == 0 and version() == "2"
+    assert blocked.wait(timeout=20) == 0 and version() == "3"
+    # Closing a busy conversation forgets it. OpenCode continues on its own.
+    window = activate(*color_region("updated", (33,133,239)))
+    working.set()
+    changed = {"type": "form.created", "data": {"form": {"sessionID": session}}}
+    events.put(changed)
+    eventually(lambda: not pinned(window))
+    keys("Escape")
+    eventually(lambda: json.loads(lists[0].read_text()) == [])
+    updates = calls.count("voice_update")
+    events.put(changed)
+    time.sleep(1)
+    assert calls.count("voice_update") == updates, "A closed conversation is still being read"
+    assert launch(1).wait(timeout=10) == 0 and version() == "3"
     print("PASS: Ogg Opus, focus, questions, reconnect, attachment, busy update, artifact, history, persistence, resend, downgrade prevention")
 finally:
     for launcher in launchers:

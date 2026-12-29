@@ -1,9 +1,10 @@
 //! A manually launched release is its own installer. The running process
 //! accepts only a shutdown request, never a path to an executable.
-use crate::state;
+use crate::{state, State};
 use anyhow::{bail, Context, Result};
 use std::{
     fs::{self, File},
+    io::Write,
     path::{Path, PathBuf},
     process::Command,
     time::{Duration, Instant},
@@ -123,7 +124,12 @@ fn install(root: &Path, source: &Path, target: &Path, build: &Path) -> Result<()
                 break guard;
             }
             if start.elapsed() > Duration::from_secs(30) {
-                bail!("Voxpane is still running. Finish recording, send or remove attachments, quit Voxpane and retry the update.")
+                // The running version may be too old to give a reason.
+                let reason = fs::read_to_string(root.join("stop")).unwrap_or_default();
+                if reason.is_empty() {
+                    bail!("Voxpane is still running. Send recordings and attachments, quit Voxpane and start the update again. Open conversations will return.")
+                }
+                bail!("Voxpane cannot update yet. {reason}, then start the update again.")
             }
             std::thread::sleep(STEP);
         }
@@ -153,17 +159,22 @@ impl Startup {
                 {
                     continue;
                 }
-                {
+                let blocker = {
                     let mut s = state(&app);
-                    if s.activities != 0
-                        || s.recording
-                        || s.cards
-                            .values()
-                            .any(|c| c.busy || !c.files.is_empty() || !c.outbox.is_empty())
-                    {
-                        continue;
+                    let blocker = s.update_blocker();
+                    s.updating = blocker.is_none();
+                    blocker
+                };
+                if let Some(reason) = blocker {
+                    // Do not create the request again if the installer has just given up.
+                    let request = File::options()
+                        .write(true)
+                        .truncate(true)
+                        .open(root.join("stop"));
+                    if let Ok(mut request) = request {
+                        let _ = request.write_all(reason.as_bytes());
                     }
-                    s.updating = true;
+                    continue;
                 }
                 app.exit(0);
                 return;
@@ -171,6 +182,56 @@ impl Startup {
         });
         Ok(())
     }
+}
+
+impl State {
+    // Only what exists nowhere else. OpenCode keeps working on open conversations meanwhile,
+    // and they are restored after the update.
+    fn update_blocker(&self) -> Option<&'static str> {
+        let any = |check: fn(&crate::Card) -> bool| self.cards.values().any(check);
+        if self.recording {
+            Some("Finish the recording")
+        } else if any(|c| !c.outbox.is_empty()) {
+            Some("Send or discard your recordings")
+        } else if any(|c| !c.takes.is_empty()) {
+            Some("Finish answering the question")
+        } else if any(|c| !c.files.is_empty()) {
+            Some("Send or remove the attachments")
+        } else if self.activities != 0 || any(|c| c.stopping) {
+            Some("Wait for the current action to finish")
+        } else {
+            None
+        }
+    }
+}
+
+#[test]
+fn only_unsent_input_delays_an_update() {
+    use crate::{outbox::Recording, Card};
+    let recording = || Recording::new(b"OggS".to_vec(), String::new(), Default::default());
+    let mut s = State::default();
+    let mut blocker = |change: fn(&mut Card, Recording)| {
+        let mut card = Card {
+            session: Some("ses_a".into()),
+            busy: true,
+            ..Default::default()
+        };
+        change(&mut card, recording());
+        s.cards.insert("card".into(), card);
+        s.update_blocker()
+    };
+    assert_eq!(blocker(|_, _| {}), None);
+    assert!(blocker(|c, r| c.outbox.hold(r, "Interrupted")).is_some());
+    assert!(blocker(|c, r| c.takes.hold("frm_a", "q0", r)).is_some());
+    assert!(blocker(|c, _| {
+        let files = serde_json::json!([{"name":"a","data":"YQ=="}]);
+        c.files = crate::client::uploads(files).unwrap().into();
+    })
+    .is_some());
+    assert!(blocker(|c, _| c.stopping = true).is_some());
+    s.cards.clear();
+    s.recording = true;
+    assert!(s.update_blocker().is_some());
 }
 
 #[test]

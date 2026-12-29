@@ -112,6 +112,7 @@ struct Card {
     stop_notice: Option<&'static str>,
     refresh: Option<tokio::sync::mpsc::Sender<()>>,
     voice: client::VoiceUpdate,
+    // Closed, but still sending. OpenCode continues without us after that.
     hidden: bool,
     // Closing the window again discards a recording that was not sent.
     closing: bool,
@@ -122,10 +123,9 @@ struct Card {
     prior_height: Option<u32>,
     laid_out: bool,
     view: View,
-    // The question on screen, recordings for its parts, and its ID once dismissed.
+    // The question on screen and recordings for its parts.
     draft: serde_json::Value,
     takes: client::Takes,
-    dismissed: Option<String>,
 }
 
 #[derive(Default)]
@@ -435,7 +435,7 @@ async fn sync_voice(app: &AppHandle, label: &str) -> Result<()> {
     let (session, after, delivered) = {
         let s = state(app);
         let c = s.cards.get(label).context("Card closed")?;
-        let Some(session) = c.session.clone() else {
+        let Some(session) = c.session.clone().filter(|_| !c.hidden) else {
             return Ok(());
         };
         (session, c.voice.after.clone(), c.outbox.delivered())
@@ -447,25 +447,12 @@ async fn sync_voice(app: &AppHandle, label: &str) -> Result<()> {
         mut errors,
         resume,
     } = api.changes(&session, &after).await?;
-    if connected(app).is_err() || !state(app).cards.contains_key(label) {
+    if connected(app).is_err() || state(app).cards.get(label).is_none_or(|c| c.hidden) {
         return Ok(());
     }
     for id in resume {
         if let Err(e) = windows::restore(app, &id, label).await {
             errors.push(e.to_string());
-        }
-    }
-    if let Some(question) = update.question.as_ref() {
-        let closed = state(app)
-            .cards
-            .get(label)
-            .filter(|c| c.hidden)
-            .map(|c| c.dismissed.as_ref() == Some(&question.id));
-        if let Some(dismissed) = closed {
-            // Closing the window on a question ends the turn, like Escape in OpenCode.
-            // A turn left running in the background should still finish its work.
-            let message = (!dismissed).then_some("The user closed the window. Continue without an answer if that is safe. Otherwise state the open question in your answer.");
-            api.dismiss(&session, &question.id, message).await?;
         }
     }
     // Publish the fully loaded pages, checkpoint and clock in one snapshot.
@@ -575,10 +562,11 @@ fn observe(app: &AppHandle, label: &str) {
                     c.activity(false);
                     c.status = e.to_string();
                 }
-                !c.busy
-                    && c.outbox.is_empty()
+                c.outbox.is_empty()
+                    && !c.stopping
                     && (c.hidden
-                        || (!c.composing()
+                        || (!c.busy
+                            && !c.composing()
                             && c.pages.is_empty()
                             && c.failed_turn.is_none()
                             && c.status.is_empty()))

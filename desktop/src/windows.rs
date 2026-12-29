@@ -60,7 +60,8 @@ pub fn forget_card(app: &AppHandle, label: &str) {
     }
 }
 
-fn hide_running(app: &AppHandle, label: &str) -> bool {
+// Keep a closed window only until its recordings are sent or a Stop has arrived.
+fn hide_sending(app: &AppHandle, label: &str) -> bool {
     {
         let mut s = state(app);
         let Some(card) = s.cards.get_mut(label) else {
@@ -76,14 +77,12 @@ fn hide_running(app: &AppHandle, label: &str) -> bool {
             }
             card.outbox.clear();
         }
-        if card.started.is_none() {
+        if card.outbox.is_empty() && !card.stopping {
             drop(s);
             forget_card(app, label);
             return false;
         }
         card.hidden = true;
-        card.dismissed = card.voice.question.as_ref().map(|q| q.id.clone());
-        card.refresh();
         if s.recording_target.as_deref() == Some(label) {
             s.cancel_recording(&app.state());
         }
@@ -100,7 +99,10 @@ fn hide_running(app: &AppHandle, label: &str) -> bool {
 pub fn reveal(app: &AppHandle, label: &str) {
     {
         let mut s = state(app);
-        if let Some(id) = s.cards.get(label).and_then(|c| c.session.clone()) {
+        if let Some(id) = s.cards.get(label).and_then(|c| {
+            c.refresh();
+            c.session.clone()
+        }) {
             s.connection.sessions.set_open(&id, true);
         }
     }
@@ -635,7 +637,7 @@ fn open_behind(app: &AppHandle, mut card: Card, front: Option<String>) -> Result
         }
         if let tauri::WindowEvent::CloseRequested { api, .. } = event {
             let updating = state(&handle).updating;
-            if updating || hide_running(&handle, &key) {
+            if updating || hide_sending(&handle, &key) {
                 api.prevent_close();
             }
         }
@@ -732,7 +734,7 @@ async fn resume(window: &Popup, index: usize) -> Result<()> {
             && c.pages.iter().all(|p| p.blank)
             && !ids.iter().any(|id| c.session.as_ref() == Some(id))
     });
-    if spent && !hide_running(app, label) {
+    if spent && !hide_sending(app, label) {
         window.destroy()?;
     }
     Ok(())
@@ -746,7 +748,8 @@ async fn load_session(app: &AppHandle, id: &str, from: Option<&str>) -> Result<(
             return Ok(());
         }
         if let Some(c) = state(app).cards.get_mut(w.label()) {
-            c.hidden = false
+            c.hidden = false;
+            c.refresh();
         }
         state(app).connection.sessions.set_open(id, true);
         let front = front(app, from).filter(|front| front != w.label());
@@ -777,6 +780,7 @@ async fn load_session(app: &AppHandle, id: &str, from: Option<&str>) -> Result<(
             session: Some(id.into()),
             outbox: crate::Outbox::new(Some(id.into()), voice.model.clone()),
             model: voice.model.clone(),
+            busy: voice.busy,
             pages: loaded.pages,
             voice,
             ..Default::default()
@@ -1168,7 +1172,7 @@ async fn run(window: &Popup, op: &str, value: Value) -> Result<Value> {
         return Ok(Value::Null);
     }
     if matches!(op, "close" | "escape") {
-        if !hide_running(app, label) {
+        if !hide_sending(app, label) {
             window.destroy()?;
         }
         return Ok(Value::Null);

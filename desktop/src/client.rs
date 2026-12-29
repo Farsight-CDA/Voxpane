@@ -400,7 +400,6 @@ impl Takes {
         });
     }
 
-    #[cfg(target_os = "android")]
     pub fn is_empty(&self) -> bool {
         self.0.values().all(Option::is_none)
     }
@@ -980,21 +979,14 @@ impl Client {
         settle(request).await
     }
 
-    // OpenCode ends the turn, unless a message tells the agent how to continue.
-    pub async fn dismiss(
-        &self,
-        session: &str,
-        question: &str,
-        message: Option<&str>,
-    ) -> Result<()> {
+    // OpenCode ends the turn.
+    #[cfg(target_os = "android")]
+    pub async fn dismiss(&self, session: &str, question: &str) -> Result<()> {
         let path = form(session, question)?;
-        let mut request = self
+        let request = self
             .http
             .delete(format!("{}{path}", self.server))
             .timeout(Duration::from_secs(30));
-        if let Some(message) = message {
-            request = request.query(&[("message", message)]);
-        }
         settle(request).await
     }
 

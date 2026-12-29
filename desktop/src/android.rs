@@ -626,7 +626,7 @@ impl Connection {
                 let session = input["session"].as_str().context("No conversation")?;
                 ensure!(response::id(session, "ses_"), "Invalid session ID");
                 let id = input["id"].as_str().context("Missing question")?;
-                api.dismiss(session, id, None).await?;
+                api.dismiss(session, id).await?;
                 Ok(Value::Null)
             }
             "stop" => {
