@@ -174,7 +174,9 @@ impl VoiceUpdate {
 }
 
 pub fn reconnect_delay(attempt: u32) -> Duration {
-    Duration::from_secs(1 << attempt.min(5))
+    // Tests with real sockets can't pause the clock.
+    let unit = Duration::from_millis(if cfg!(test) { 10 } else { 1000 });
+    unit * (1 << attempt.min(5))
 }
 
 pub fn permanent(error: &anyhow::Error) -> bool {
@@ -269,7 +271,7 @@ mod tests {
         assert!(batch.failed_turn.is_none());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn checks_continue_between_events_until_the_stream_ends() {
         let events = futures_util::stream::unfold(0, |n| async move {
             tokio::time::sleep(Duration::from_secs(1)).await;
@@ -326,6 +328,6 @@ mod tests {
             Some("root")
         );
         assert!(changed_session(&json!({"type":"server.connected"})).is_none());
-        assert_eq!(reconnect_delay(90), Duration::from_secs(32));
+        assert_eq!(reconnect_delay(90), 32 * reconnect_delay(0));
     }
 }

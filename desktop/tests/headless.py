@@ -256,8 +256,13 @@ def no_color(name, color):
 
 def record():
     run("xdotool", "keydown", "ctrl+shift+k")
-    time.sleep(1.5)
+    eventually(recording)
+    time.sleep(.5)
     run("xdotool", "keyup", "ctrl+shift+k")
+
+def recording():
+    command = ["xdotool", "search", "--onlyvisible", "--name", "^Recording"]
+    return subprocess.run(command, capture_output=True).stdout
 
 def keys(*names):
     run("xdotool", "key", "--delay", "120", *names)
@@ -337,7 +342,8 @@ try:
     # Configuring a conversation is local until the first recording.
     run("xdotool", "key", "--delay", "30", "ctrl+shift+k", "ctrl+shift+k")
     eventually(lambda: run("xdotool", "getwindowname", run("xdotool", "getactivewindow")) == "Voxpane")
-    time.sleep(.5)
+    # The window ignores Escape until it has loaded its models.
+    color_region("compose", (39, 68, 76))
     keys("Escape")
     # Silence is not sent.
     run("pactl","set-source-mute","mic","1")
@@ -364,8 +370,6 @@ try:
     # The native title follows the displayed answer.
     eventually(lambda: run("xdotool", "getwindowname", window) == "Demo")
     # Escape discards a recording but keeps the card open.
-    indicator = ["xdotool", "search", "--onlyvisible", "--name", "^Recording follow-up"]
-    recording = lambda: subprocess.run(indicator, capture_output=True).stdout
     run("xdotool", "keydown", "ctrl+shift+k")
     eventually(recording)
     run("xdotool", "keydown", "Escape", "keyup", "ctrl+shift+k", "keyup", "Escape")

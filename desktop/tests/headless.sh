@@ -4,7 +4,8 @@ cd "$(dirname "$0")/.."
 cargo build --locked --features integration-test "$@"
 out=$(mktemp -d)
 echo "Screenshots: $out"
-cp target/debug/voxpane tests/headless.py "$out"
+cp tests/headless.py "$out"
+strip -o "$out/voxpane" target/debug/voxpane
 node --input-type=module -e 'import {samplePdf} from "./tests/pdf.mjs"; process.stdout.write(samplePdf())' > "$out/sample.pdf"
 cd "$out"
 user=()
@@ -16,3 +17,6 @@ fi
 # frames on screen after a child view is hidden, even after input is handled.
 "${user[@]}" env -i PATH="$PATH" HOME="$out" LANG=C.UTF-8 WEBKIT_DISABLE_COMPOSITING_MODE=1 \
     xvfb-run -a -s '-screen 0 1280x800x24' dbus-run-session -- python3 headless.py
+# Keep the files of failed runs only.
+cd /
+rm -rf "$out"

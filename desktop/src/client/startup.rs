@@ -123,7 +123,7 @@ mod tests {
         assert_eq!(failure.status, Some(503));
         assert!(failure.network);
         assert_eq!(failure.attempts, 4);
-        assert!(failure.elapsed_ms >= 7000);
+        assert!(failure.elapsed_ms >= 70);
         server.join().unwrap()
     }
 }
