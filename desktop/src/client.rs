@@ -644,8 +644,6 @@ impl Client {
                 "{}/api/event?types=session.renamed&types=session.model.selected&types=session.status&types=session.idle&types=session.step.streamed&types=experimental.job.updated&types=session.execution.succeeded&types=session.execution.failed&types=session.execution.interrupted&types=form.created&types=form.replied&types=form.cancelled",
                 self.server
             ))
-            // Avoid compression buffering live events and heartbeats.
-            .header(header::ACCEPT_ENCODING, "identity")
             .send()
             .await?
             .error_for_status()?)

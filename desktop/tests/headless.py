@@ -13,6 +13,7 @@ import struct
 import subprocess
 import threading
 import time
+import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
@@ -81,10 +82,13 @@ class API(BaseHTTPRequestHandler):
             calls.append("info")
             self.reply(pid=os.getpid(), version="2.6.4")
         elif path == "/api/event":
-            assert self.headers.get("Accept-Encoding") == "identity"
+            assert "gzip" in self.headers.get("Accept-Encoding", "")
             stream = events = queue.Queue()
+            # Like OpenCode, compress the whole stream but flush every event.
+            packer = zlib.compressobj(wbits=31)
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Encoding", "gzip")
             self.end_headers()
             stream.put({"type": "server.connected"})
             while True:
@@ -96,7 +100,7 @@ class API(BaseHTTPRequestHandler):
                 except queue.Empty:
                     frame = b": heartbeat\n\n"
                 try:
-                    self.wfile.write(frame)
+                    self.wfile.write(packer.compress(frame) + packer.flush(zlib.Z_SYNC_FLUSH))
                     self.wfile.flush()
                 except ConnectionError:
                     return
