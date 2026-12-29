@@ -36,6 +36,7 @@ fn main() {
     for path in [
         "src",
         "ui/audio-licenses.txt",
+        "ui/connect.css",
         "ui/index.html",
         "ui/android.html",
         "ui/android.css",
