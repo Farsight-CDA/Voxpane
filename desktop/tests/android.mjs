@@ -258,7 +258,7 @@ try {
   await version.scrollIntoViewIfNeeded()
   assert.ok((await version.boundingBox()).y < page.viewportSize().height)
   await page.locator("#appSettings").evaluate(panel => panel.style.removeProperty("min-height"))
-  // Without a saved choice, phones record at medium quality.
+  // Without a saved choice, phones record at standard quality.
   const quality = page.locator("#quality")
   assert.ok(await radio(quality, "medium").isChecked())
   await page.evaluate(() => { window.rejectSave = true })

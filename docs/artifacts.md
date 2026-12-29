@@ -42,10 +42,10 @@ Ogg Opus recording in `ogg`. Send `files: []` for audio alone and reuse the
 same ID and recording on retries. Previously stored WAV recordings remain
 available in conversation history.
 
-Clients prefer 48 kHz mono and encode Opus with VBR. Desktop uses 32 kbit/s
-(roughly 0.32 MB per minute after base64, plus container overhead). Android
-offers 16, 20 (default) and 32 kbit/s under **Settings → Recording quality**. If 48 kHz is
-unavailable, clients try 24, 16, 12 and 8 kHz, in that order. If none of
+Clients prefer 48 kHz mono and encode Opus with VBR. The standard quality uses
+32 kbit/s (roughly 0.32 MB per minute after base64, plus container overhead).
+The settings also offer 16 kbit/s to save data and 48 kbit/s for music and
+other sounds. If 48 kHz is unavailable, clients try 24, 16, 12 and 8 kHz, in that order. If none of
 these rates work, recording stops with a microphone error. Allow for both
 attachments and the recording in proxy request limits. Building the clients
 requires CMake for the bundled libopus.

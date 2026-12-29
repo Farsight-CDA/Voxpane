@@ -1314,6 +1314,8 @@ mod registration_tests {
             assert_eq!(prefs.always_on_top, Some(pinned));
         }
         settings.as_object_mut().unwrap().remove("always_on_top");
+        assert_eq!(settings["quality"], "medium");
+        settings.as_object_mut().unwrap().remove("quality");
         settings.as_object_mut().unwrap().remove("feedback_delay");
         settings.as_object_mut().unwrap().remove("escape_delay");
         settings["delay"] = json!(350);
@@ -1321,6 +1323,7 @@ mod registration_tests {
         settings["forward"] = json!(124);
         let prefs: Preferences = serde_json::from_value(settings).unwrap();
         assert_eq!(prefs.always_on_top, None);
+        assert!(matches!(prefs.quality, crate::recording::Quality::Medium));
         assert_eq!(prefs.feedback_delay, 75);
         assert_eq!(prefs.escape_delay, if cfg!(windows) { 50 } else { 100 });
     }

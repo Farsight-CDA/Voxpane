@@ -148,6 +148,13 @@
   <section id="recordingPanel" role="tabpanel" aria-labelledby="recordingTab" hidden>
   <h2>Recording</h2>
   <label>Microphone<select id="mic"></select></label>
+  <label title="Data saver uploads faster on a slow connection. High quality is best for music and other sounds. Applies from the next recording.">Quality
+    <select id="quality">
+      <option value="low">Data saver · 16 kbit/s</option>
+      <option value="medium">Standard · 32 kbit/s</option>
+      <option value="high">High quality · 48 kbit/s</option>
+    </select>
+  </label>
   <h3>Global shortcut</h3>
   <section id="modifierWarning" hidden>
     <label title="Press another key during the delay to use a shortcut. Set to 0 to record immediately.">Recording delay (ms)<input id="modifierDelay" type="number" min="0" max="1000" required /></label>

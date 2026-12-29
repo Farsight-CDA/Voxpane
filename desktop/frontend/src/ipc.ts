@@ -2,6 +2,7 @@ export interface Preferences {
   shortcut: string
   model: string
   mic: string
+  quality: string
   feedback_delay: number
   modifier_delay: number
   escape_delay: number

@@ -11,7 +11,7 @@ import { uploads, type Upload } from "./upload"
 import { showProgress } from "./progress"
 
 function $(id: "modifierDelay" | "feedbackDelay" | "feedbackRange" | "escapeDelay" | "escapeRange" | "link" | "launch" | "newName" | "profileName"): HTMLInputElement
-function $(id: "mic" | "alwaysOnTop"): HTMLSelectElement
+function $(id: "mic" | "quality" | "alwaysOnTop"): HTMLSelectElement
 function $(id: "stop" | "prev" | "next" | "pair" | "clear" | "pin" | "sessionModel" | "talk" | "attach"): HTMLButtonElement
 function $(id: string): HTMLElement
 function $(id: string) {
@@ -334,6 +334,7 @@ function configure(s: Settings, opened = false) {
   $("status").textContent = ["Ready", "Connecting…", "Disconnected"].includes(s.status) ? "" : s.status
   if (!initialized) prefs = s.settings
   $("alwaysOnTop").value = prefs.always_on_top == null ? "ready" : prefs.always_on_top ? "always" : "never"
+  $("quality").value = prefs.quality
   $("modelHint").hidden = !!s.models.length
   $("defaultPicker").hidden = !s.models.length
   defaults.render(s.models, prefs.model || s.models[0]?.id || "", s.listeningModel, s.connectionId)
@@ -927,7 +928,7 @@ for (const name of ["feedback", "escape"] as const) {
     save()
   }
 }
-for (const id of ["mic", "alwaysOnTop"]) $(id).onchange = () => save()
+for (const id of ["mic", "quality", "alwaysOnTop"]) $(id).onchange = () => save()
 function picked(value?: string) {
   pendingKey = ""
   picking = false
@@ -960,6 +961,7 @@ function save() {
   prefs = {
     ...prefs,
     mic: $("mic").options.length ? $("mic").value : prefs.mic,
+    quality: $("quality").value,
     always_on_top: $("alwaysOnTop").value === "ready" ? null : $("alwaysOnTop").value === "always",
   }
   gestures()

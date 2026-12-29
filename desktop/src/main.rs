@@ -49,6 +49,8 @@ struct Preferences {
     shortcut: String,
     model: String,
     mic: String,
+    #[serde(default)]
+    quality: recording::Quality,
     #[serde(default = "default_feedback_delay")]
     feedback_delay: u64,
     #[serde(default = "default_modifier_delay")]
@@ -81,6 +83,7 @@ impl Default for Preferences {
             shortcut: "Ctrl+Shift+K".into(),
             model: String::new(),
             mic: String::new(),
+            quality: Default::default(),
             feedback_delay: default_feedback_delay(),
             modifier_delay: default_modifier_delay(),
             escape_delay: default_escape_delay(),
@@ -933,7 +936,9 @@ fn record(
         windows::emit(app, id, "voice-recording", &false.into());
     }
     let take = if matches!(end, Ok(Input::Release)) {
-        capture.and_then(|(capture, listener)| Ok(capture.finish()?.map(|take| (take, listener))))
+        capture.and_then(|(capture, listener)| {
+            Ok(capture.finish(prefs.quality)?.map(|take| (take, listener)))
+        })
     } else {
         drop(capture);
         Ok(None)

@@ -4,8 +4,28 @@ use ogg::{
     PacketWriter,
 };
 use opus::{Application, Bitrate, Channels, Encoder};
+use serde::{Deserialize, Serialize};
 
-pub const HIGH_BITRATE: i32 = 32_000;
+#[derive(Clone, Copy, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Quality {
+    Low,
+    #[default]
+    Medium,
+    // For music and other sounds. Speech hardly gains anything above medium.
+    High,
+}
+
+impl Quality {
+    fn bitrate(self) -> i32 {
+        match self {
+            Self::Low => 16_000,
+            Self::Medium => 32_000,
+            Self::High => 48_000,
+        }
+    }
+}
+
 pub const OPUS_RATES: [u32; 5] = [48000, 24000, 16000, 12000, 8000];
 
 pub fn check_rate(rate: u32) -> Result<()> {
@@ -18,7 +38,7 @@ pub fn check_rate(rate: u32) -> Result<()> {
 
 // Require 200 ms and three complete 20 ms frames above -45 dBFS RMS.
 // Keep the entire take, including pauses.
-pub fn encode(samples: &[i16], rate: u32, bitrate: i32) -> Result<Option<Vec<u8>>> {
+pub fn encode(samples: &[i16], rate: u32, quality: Quality) -> Result<Option<Vec<u8>>> {
     check_rate(rate)?;
     let frame = rate as usize / 50;
     let threshold = 10f64.powf(-4.5) * 32768. * 32768. * frame as f64;
@@ -33,12 +53,12 @@ pub fn encode(samples: &[i16], rate: u32, bitrate: i32) -> Result<Option<Vec<u8>
     {
         return Ok(None);
     }
-    ogg_opus(samples, rate, bitrate).map(Some)
+    ogg_opus(samples, rate, quality).map(Some)
 }
 
-fn ogg_opus(samples: &[i16], rate: u32, bitrate: i32) -> Result<Vec<u8>> {
+fn ogg_opus(samples: &[i16], rate: u32, quality: Quality) -> Result<Vec<u8>> {
     let mut encoder = Encoder::new(rate, Channels::Mono, Application::Audio)?;
-    encoder.set_bitrate(Bitrate::Bits(bitrate))?;
+    encoder.set_bitrate(Bitrate::Bits(quality.bitrate()))?;
     encoder.set_vbr(true)?;
     encoder.set_vbr_constraint(false)?;
 
@@ -102,7 +122,7 @@ mod tests {
 
     #[test]
     fn unsupported_rate_is_reported_even_for_silence() {
-        let error = encode(&[0; 8820], 44100, HIGH_BITRATE)
+        let error = encode(&[0; 8820], 44100, Quality::Medium)
             .unwrap_err()
             .to_string();
         assert!(error.contains("44100 Hz") && error.contains("48, 24, 16, 12 or 8 kHz"));
@@ -113,12 +133,12 @@ mod tests {
         for rate in OPUS_RATES {
             let frame = rate as usize / 50;
             let mut take = vec![184; frame * 10];
-            assert!(encode(&take, rate, HIGH_BITRATE).unwrap().is_none());
+            assert!(encode(&take, rate, Quality::Medium).unwrap().is_none());
             for n in [0, 3, 8] {
                 take[n * frame..(n + 1) * frame].fill(-185);
             }
-            assert!(encode(&take[1..], rate, HIGH_BITRATE).unwrap().is_none());
-            assert!(encode(&take, rate, HIGH_BITRATE)
+            assert!(encode(&take[1..], rate, Quality::Medium).unwrap().is_none());
+            assert!(encode(&take, rate, Quality::Medium)
                 .unwrap()
                 .unwrap()
                 .starts_with(b"OggS"));
@@ -126,13 +146,13 @@ mod tests {
     }
 
     #[test]
-    fn lower_bitrates_make_smaller_recordings() {
+    fn lower_quality_makes_smaller_recordings() {
         let samples: Vec<_> = (0..48000 * 5)
             .map(|i: i32| (i.wrapping_mul(1_103_515_245) >> 18) as i16)
             .collect();
-        let size = |bitrate| encode(&samples, 48000, bitrate).unwrap().unwrap().len();
-        let (low, medium, high) = (size(16_000), size(20_000), size(HIGH_BITRATE));
-        assert!(low < medium && medium < high, "{low} {medium} {high}");
+        let sizes = [Quality::Low, Quality::Medium, Quality::High]
+            .map(|quality| encode(&samples, 48000, quality).unwrap().unwrap().len());
+        assert!(sizes.is_sorted_by(|a, b| a < b), "{sizes:?}");
     }
 
     #[test]
@@ -142,7 +162,7 @@ mod tests {
                 let samples: Vec<_> = (0..len)
                     .map(|i| if i % 80 < 40 { 3000 } else { -3000 })
                     .collect();
-                let bytes = encode(&samples, rate, HIGH_BITRATE)?.unwrap();
+                let bytes = encode(&samples, rate, Quality::Medium)?.unwrap();
                 let mut reader = ogg::PacketReader::new(Cursor::new(bytes));
                 let header = reader.read_packet_expected()?;
                 assert!(header.first_in_stream() && header.last_in_page());

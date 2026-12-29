@@ -569,12 +569,8 @@ impl Connection {
                 if samples.is_empty() {
                     return Ok(Value::Null);
                 }
-                let bitrate = match input["quality"].as_str() {
-                    Some("low") => 16_000,
-                    Some("high") => recording::HIGH_BITRATE,
-                    _ => 20_000,
-                };
-                let Some(audio) = recording::encode(&samples, rate, bitrate)? else {
+                let quality = serde_json::from_value(input["quality"].take()).unwrap_or_default();
+                let Some(audio) = recording::encode(&samples, rate, quality)? else {
                     return Ok(Value::Null);
                 };
                 let model = input["model"].as_str().context("Select a model")?;
