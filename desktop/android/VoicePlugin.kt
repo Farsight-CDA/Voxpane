@@ -357,6 +357,7 @@ class VoicePlugin(private val host: Activity) : Plugin(host) {
         val result = JSObject()
         result.put("model", settings.getString("model:$server", ""))
         result.put("listeningModel", settings.getString("listeningModel:$server", ""))
+        result.put("quality", settings.getString("quality", "medium"))
         if (settings.contains("micX") && settings.contains("micY")) {
             result.put("dock", JSObject().put("x", settings.getFloat("micX", 1f))
                 .put("y", settings.getFloat("micY", 1f)))
@@ -377,6 +378,12 @@ class VoicePlugin(private val host: Activity) : Plugin(host) {
         val args = invoke.getArgs()
         settings.edit().putFloat("micX", args.getDouble("x").toFloat().coerceIn(0f, 1f))
             .putFloat("micY", args.getDouble("y").toFloat().coerceIn(0f, 1f)).apply()
+        invoke.resolve()
+    }
+
+    @Command
+    fun saveQuality(invoke: Invoke) {
+        settings.edit().putString("quality", invoke.getArgs().getString("quality")).apply()
         invoke.resolve()
     }
 

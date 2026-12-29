@@ -6,7 +6,7 @@ use cpal::{
 };
 use std::sync::{Arc, Mutex};
 
-use crate::recording::{check_rate, encode, OPUS_RATES};
+use crate::recording::{check_rate, encode, HIGH_BITRATE, OPUS_RATES};
 
 pub fn devices() -> Result<Vec<String>> {
     Ok(cpal::default_host()
@@ -100,7 +100,7 @@ impl Capture {
     pub fn finish(self) -> Result<Option<Vec<u8>>> {
         drop(self.stream);
         let b = self.buffer.lock().unwrap();
-        let take = encode(&b.samples, self.rate)?;
+        let take = encode(&b.samples, self.rate, HIGH_BITRATE)?;
         // Keep what was recorded before the microphone failed.
         match &b.error {
             Some(error) if take.is_none() => bail!("{error}"),

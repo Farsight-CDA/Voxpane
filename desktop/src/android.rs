@@ -569,7 +569,12 @@ impl Connection {
                 if samples.is_empty() {
                     return Ok(Value::Null);
                 }
-                let Some(audio) = recording::encode(&samples, rate)? else {
+                let bitrate = match input["quality"].as_str() {
+                    Some("low") => 16_000,
+                    Some("high") => recording::HIGH_BITRATE,
+                    _ => 20_000,
+                };
+                let Some(audio) = recording::encode(&samples, rate, bitrate)? else {
                     return Ok(Value::Null);
                 };
                 let model = input["model"].as_str().context("Select a model")?;
@@ -808,6 +813,7 @@ async fn voice(
         op.as_str(),
         "settingsVisible"
             | "saveDock"
+            | "saveQuality"
             | "haptic"
             | "camera"
             | "gallery"

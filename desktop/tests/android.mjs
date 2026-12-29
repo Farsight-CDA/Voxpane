@@ -12,6 +12,7 @@ try {
   await page.exposeFunction("preferences", (op, input) => {
     if (op === "saveDock") saved.dock = input
     if (op === "saveModel") saved.model = input.model
+    if (op === "saveQuality") saved.quality = input.quality
     if (op === "saveListener") saved.listeningModel = input.model
     if (op === "saveSessions" && input.profile === "one") saved.open = input.ids
     return saved
@@ -122,7 +123,8 @@ try {
           window.saving = false
           window.lastChange = input
         }
-        if (op === "saveDock" || op === "saveModel" || op === "saveListener" || op === "saveSessions") return window.preferences(op, input)
+        if (op === "saveQuality" && window.rejectSave) throw Error("Could not save")
+        if (op === "saveDock" || op === "saveQuality" || op === "saveModel" || op === "saveListener" || op === "saveSessions") return window.preferences(op, input)
         if (op === "send") {
           window.sent = input
           if (window.silent) return null
@@ -256,6 +258,15 @@ try {
   await version.scrollIntoViewIfNeeded()
   assert.ok((await version.boundingBox()).y < page.viewportSize().height)
   await page.locator("#appSettings").evaluate(panel => panel.style.removeProperty("min-height"))
+  // Without a saved choice, phones record at medium quality.
+  const quality = page.locator("#quality")
+  assert.ok(await radio(quality, "medium").isChecked())
+  await page.evaluate(() => { window.rejectSave = true })
+  await radio(quality, "high").tap()
+  await page.getByText("Could not save").waitFor()
+  assert.ok(await radio(quality, "medium").isChecked())
+  await page.evaluate(() => { window.rejectSave = false })
+  await radio(quality, "low").tap()
   const defaults = page.locator("#defaultPicker")
   const picker = page.locator("#sessionPicker")
   async function checkLayout(panel) {
@@ -1305,11 +1316,14 @@ try {
     ["send", "send", "stop", "send", "send", "send", "send", "send", "send", "send", "send", "send", "send"])
   assert.equal(saved.model, "voice/a#high")
   assert.equal(saved.dock.x, 0)
+  assert.equal(saved.quality, "low")
+  assert.equal(await page.evaluate(() => window.sent.quality), "low")
   assert.deepEqual(saved.open, [])
   await page.evaluate(() => localStorage.clear())
   await page.reload()
   await idle()
   assert.ok(await radio(defaults,"high").isChecked())
+  assert.ok(await radio(quality, "low").isChecked())
   assert.equal(await subtitle.textContent(), "A · high")
   await page.waitForFunction(() => document.getElementById("talk").getBoundingClientRect().left < innerWidth / 4)
   await page.evaluate(() => { window.silent = true })

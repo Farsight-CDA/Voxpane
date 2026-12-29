@@ -365,7 +365,7 @@ pub fn describe(error: &anyhow::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::recording::encode;
+    use crate::recording::{encode, HIGH_BITRATE};
     use serde_json::{json, Value};
     use std::{
         io::{BufRead, BufReader, Read, Write},
@@ -648,7 +648,9 @@ mod tests {
             progress: Default::default(),
         });
         let recording = |seconds: usize| {
-            let take = encode(&vec![500; 16000 * seconds], 16000).unwrap().unwrap();
+            let take = encode(&vec![500; 16000 * seconds], 16000, HIGH_BITRATE)
+                .unwrap()
+                .unwrap();
             Recording::new(take, String::new(), Default::default())
         };
         let next = || seen.recv_timeout(Duration::from_secs(20)).unwrap();

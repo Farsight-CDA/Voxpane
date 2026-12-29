@@ -116,10 +116,11 @@ let started: Promise<void>
 type Dock = { x: number; y: number }
 type Profile = { id: string; name: string; mode: string; server?: string }
 type Catalog = { profiles: Profile[]; warning?: string; selected?: string }
-type Connection = Catalog & { id: string; server: string; models: Model[]; settings: { model?: string; listeningModel?: string; dock?: Dock; open?: string[] } }
+type Connection = Catalog & { id: string; server: string; models: Model[]; settings: { model?: string; listeningModel?: string; quality?: string; dock?: Dock; open?: string[] } }
 type FailedConnection = Catalog & { id: string; failure: ModelFailure }
 let defaultModel = ""
 let listener = ""
+let quality = "medium"
 let models: Model[] = []
 // The new conversation has no ID yet.
 let choices = new Map<string, string>()
@@ -206,6 +207,24 @@ function saveChoice(id: string, value: string, listening = false) {
     }
   })
 }
+
+// Shared by all connections. Applies from the next recording.
+function showQuality(value = quality) {
+  quality = value
+  for (const option of el("quality").querySelectorAll("input")) option.checked = option.value === value
+}
+el("quality").onchange = async e => {
+  const previous = quality
+  const { value } = e.target as HTMLInputElement
+  quality = value
+  try {
+    await invoke("saveQuality", { quality: value })
+  } catch (e) {
+    if (quality === value) showQuality(previous)
+    status(String(e))
+  }
+}
+
 type Update = Snapshot & { pages: Page[]; session: string; resume: string[]; failedTurn: string | null; errors: string[]; refresh: boolean; upload?: Upload | null }
 type Failure = { error: string; retry: boolean; delay: number }
 function elapsed(since: number) {
@@ -374,7 +393,7 @@ function showProfiles(catalog: Catalog) {
   profiles = catalog.profiles
   const active = profiles.find(p => p.id === profile)
   const others = profiles.filter(p => p !== active)
-  el("currentConnection").hidden = el("activeConnection").hidden = el("defaultPicker").hidden = !active
+  el("currentConnection").hidden = el("activeConnection").hidden = el("defaultPicker").hidden = el("quality").hidden = !active
   for (const id of ["currentProfile", "activeProfile"]) {
     el(id).replaceChildren(...(active ? [profileRow(active)] : []))
   }
@@ -489,6 +508,7 @@ async function connect(pair?: object, id = "") {
     listener = info.settings.listeningModel || ""
     renderModels()
     selectModel(defaultModel)
+    showQuality(info.settings.quality)
     if (validDock(info.settings.dock)) dock = info.settings.dock
     showProfiles(info)
     const open = { reopen, warning: info.warning }
@@ -1439,7 +1459,7 @@ async function finish(end: "send" | "keep" | "cancel") {
     const files = recordingDraft && asked.multipart ? [] : sheet.files
     sentAfter = pages.length
     const result = await invoke<{ upload: Upload | null } | Draft | null>("send", {
-      model: choices.get(current) || defaultModel, files, draft: recordingDraft, keep: end === "keep",
+      model: choices.get(current) || defaultModel, files, draft: recordingDraft, keep: end === "keep", quality,
     })
     if (!document.hidden) void invoke("warmup").catch(() => {})
     if (!result) status("Too short or quiet · Nothing sent")

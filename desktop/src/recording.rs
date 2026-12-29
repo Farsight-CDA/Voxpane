@@ -5,6 +5,7 @@ use ogg::{
 };
 use opus::{Application, Bitrate, Channels, Encoder};
 
+pub const HIGH_BITRATE: i32 = 32_000;
 pub const OPUS_RATES: [u32; 5] = [48000, 24000, 16000, 12000, 8000];
 
 pub fn check_rate(rate: u32) -> Result<()> {
@@ -17,7 +18,7 @@ pub fn check_rate(rate: u32) -> Result<()> {
 
 // Require 200 ms and three complete 20 ms frames above -45 dBFS RMS.
 // Keep the entire take, including pauses.
-pub fn encode(samples: &[i16], rate: u32) -> Result<Option<Vec<u8>>> {
+pub fn encode(samples: &[i16], rate: u32, bitrate: i32) -> Result<Option<Vec<u8>>> {
     check_rate(rate)?;
     let frame = rate as usize / 50;
     let threshold = 10f64.powf(-4.5) * 32768. * 32768. * frame as f64;
@@ -32,12 +33,12 @@ pub fn encode(samples: &[i16], rate: u32) -> Result<Option<Vec<u8>>> {
     {
         return Ok(None);
     }
-    ogg_opus(samples, rate).map(Some)
+    ogg_opus(samples, rate, bitrate).map(Some)
 }
 
-fn ogg_opus(samples: &[i16], rate: u32) -> Result<Vec<u8>> {
+fn ogg_opus(samples: &[i16], rate: u32, bitrate: i32) -> Result<Vec<u8>> {
     let mut encoder = Encoder::new(rate, Channels::Mono, Application::Audio)?;
-    encoder.set_bitrate(Bitrate::Bits(32_000))?;
+    encoder.set_bitrate(Bitrate::Bits(bitrate))?;
     encoder.set_vbr(true)?;
     encoder.set_vbr_constraint(false)?;
 
@@ -101,7 +102,9 @@ mod tests {
 
     #[test]
     fn unsupported_rate_is_reported_even_for_silence() {
-        let error = encode(&[0; 8820], 44100).unwrap_err().to_string();
+        let error = encode(&[0; 8820], 44100, HIGH_BITRATE)
+            .unwrap_err()
+            .to_string();
         assert!(error.contains("44100 Hz") && error.contains("48, 24, 16, 12 or 8 kHz"));
     }
 
@@ -110,13 +113,26 @@ mod tests {
         for rate in OPUS_RATES {
             let frame = rate as usize / 50;
             let mut take = vec![184; frame * 10];
-            assert!(encode(&take, rate).unwrap().is_none());
+            assert!(encode(&take, rate, HIGH_BITRATE).unwrap().is_none());
             for n in [0, 3, 8] {
                 take[n * frame..(n + 1) * frame].fill(-185);
             }
-            assert!(encode(&take[1..], rate).unwrap().is_none());
-            assert!(encode(&take, rate).unwrap().unwrap().starts_with(b"OggS"));
+            assert!(encode(&take[1..], rate, HIGH_BITRATE).unwrap().is_none());
+            assert!(encode(&take, rate, HIGH_BITRATE)
+                .unwrap()
+                .unwrap()
+                .starts_with(b"OggS"));
         }
+    }
+
+    #[test]
+    fn lower_bitrates_make_smaller_recordings() {
+        let samples: Vec<_> = (0..48000 * 5)
+            .map(|i: i32| (i.wrapping_mul(1_103_515_245) >> 18) as i16)
+            .collect();
+        let size = |bitrate| encode(&samples, 48000, bitrate).unwrap().unwrap().len();
+        let (low, medium, high) = (size(16_000), size(20_000), size(HIGH_BITRATE));
+        assert!(low < medium && medium < high, "{low} {medium} {high}");
     }
 
     #[test]
@@ -126,7 +142,7 @@ mod tests {
                 let samples: Vec<_> = (0..len)
                     .map(|i| if i % 80 < 40 { 3000 } else { -3000 })
                     .collect();
-                let bytes = encode(&samples, rate)?.unwrap();
+                let bytes = encode(&samples, rate, HIGH_BITRATE)?.unwrap();
                 let mut reader = ogg::PacketReader::new(Cursor::new(bytes));
                 let header = reader.read_packet_expected()?;
                 assert!(header.first_in_stream() && header.last_in_page());
