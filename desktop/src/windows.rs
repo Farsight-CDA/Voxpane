@@ -104,8 +104,97 @@ pub fn reveal(app: &AppHandle, label: &str) {
             s.connection.sessions.set_open(&id, true);
         }
     }
+    let front = front(app, Some(label));
     if let Some(w) = get(app, label) {
         let _ = show(&w);
+        if front.is_some() {
+            bring_forward(app, label, front);
+        }
+    }
+}
+
+// The card being recorded into, or else the focused one. Others coming forward
+// on their own stay behind it.
+fn front(app: &AppHandle, except: Option<&str>) -> Option<String> {
+    let (target, cards) = {
+        let s = state(app);
+        let cards: Vec<_> = s
+            .cards
+            .iter()
+            .filter(|(_, c)| !c.hidden)
+            .map(|(label, c)| (label.clone(), c.view.picker.is_some()))
+            .collect();
+        (s.recording_target.clone(), cards)
+    };
+    target
+        .or_else(|| {
+            cards.into_iter().find_map(|(label, picker)| {
+                let focused =
+                    picker || get(app, &label).is_some_and(|w| w.is_focused().unwrap_or(false));
+                focused.then_some(label)
+            })
+        })
+        .filter(|label| except != Some(label))
+}
+
+// Raise a popup without activating it, directly behind the front card if there is one.
+fn bring_forward(app: &AppHandle, label: &str, front: Option<String>) {
+    let front = {
+        let s = state(app);
+        let pinned = |label: &str| s.cards.get(label).is_some_and(|c| c.view.pinned);
+        // Another window group already determines the order. Inserting a normal
+        // window behind a topmost one could make it topmost, too.
+        front.filter(|front| pinned(front) == pinned(label))
+    };
+    let Some(popup) = get(app, label) else { return };
+    let front = front.and_then(|label| get(app, &label));
+    // Queue behind show and pin changes on the owning thread.
+    let _ = app.run_on_main_thread(move || {
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                SetWindowPos, HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+            };
+            let after = front
+                .and_then(|w| w.hwnd().ok())
+                .map_or(HWND_TOP, |hwnd| hwnd.0);
+            if let Ok(handle) = popup.hwnd() {
+                unsafe {
+                    SetWindowPos(
+                        handle.0,
+                        after,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+                    );
+                }
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use gtk::prelude::WidgetExt;
+            let native = |w: &Popup| w.gtk_window().ok()?.window();
+            if let (Some(popup), Some(front)) = (native(&popup), front.as_ref().and_then(native)) {
+                popup.restack(Some(&front), false);
+            }
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
+        let _ = (popup, front);
+    });
+}
+
+// The front card changed. Reconsider the pins that had to wait for it.
+pub fn release_pins(app: &AppHandle) {
+    let waiting: Vec<_> = state(app)
+        .cards
+        .iter()
+        .filter(|(_, c)| c.view.pin_waiting)
+        .map(|(label, _)| label.clone())
+        .collect();
+    for label in waiting {
+        notify(app, &label);
     }
 }
 
@@ -387,6 +476,26 @@ impl crate::State {
             .map(|(label, _)| label.clone())
     }
 
+    // A normal front card would disappear behind a newly pinned one, and the
+    // card being recorded into must not fall behind others. Both changes wait.
+    fn next_pin(&self, label: &str, front: Option<&str>) -> Option<bool> {
+        let card = self.cards.get(label)?;
+        let desired = card.desired_pin();
+        let waits = if desired {
+            !card.view.pinned && self.covers(label, front)
+        } else {
+            card.view.pinned && self.recording_target.as_deref() == Some(label)
+        };
+        Some(desired != waits)
+    }
+
+    fn covers(&self, label: &str, front: Option<&str>) -> bool {
+        front
+            .filter(|front| *front != label)
+            .and_then(|front| self.cards.get(front))
+            .is_some_and(|c| !c.view.pinned)
+    }
+
     fn register_card(&mut self, label: &str, card: Card) -> Option<String> {
         if let Some(existing) = card
             .session
@@ -400,13 +509,25 @@ impl crate::State {
     }
 }
 
-pub fn open(app: &AppHandle, mut card: Card) -> Result<String> {
+pub fn open(app: &AppHandle, card: Card) -> Result<String> {
+    let front = front(app, None);
+    open_behind(app, card, front)
+}
+
+fn open_behind(app: &AppHandle, mut card: Card, front: Option<String>) -> Result<String> {
     let composing = card.composing();
+    // The user explicitly opens this window to configure the first message.
+    let front = front.filter(|_| !composing);
     card.view.index = card.pages.len().saturating_sub(1);
-    card.view.fixed_pin = state(app).prefs.always_on_top;
-    card.view.pinned = card.desired_pin();
-    #[cfg(windows)]
+    {
+        let s = state(app);
+        card.view.fixed_pin = s.prefs.always_on_top;
+        let desired = card.desired_pin();
+        card.view.pin_waiting = desired && s.covers("", front.as_deref());
+        card.view.pinned = desired && !card.view.pin_waiting;
+    }
     let raise_once = card.busy && card.session.is_none() && !card.view.pinned;
+    let raise = raise_once || (front.is_some() && (card.view.pinned || card.view.pin_waiting));
     // Reserve the first-answer area before the webview sends its first layout.
     let initial_height = if card.busy && card.pages.is_empty() {
         46. + 190. + 48.
@@ -493,6 +614,7 @@ pub fn open(app: &AppHandle, mut card: Card) -> Result<String> {
                     set_card_focus(&view, *focused);
                 }
             }
+            release_pins(&handle);
         }
         if matches!(
             event,
@@ -522,38 +644,18 @@ pub fn open(app: &AppHandle, mut card: Card) -> Result<String> {
                 s.cancel_recording(&handle.state());
             }
             s.cards.remove(&key);
+            drop(s);
+            release_pins(&handle);
         }
     });
     crate::observe(app, &label);
     w.show()?;
     if composing {
-        // The user explicitly opened this window to configure the first message.
         w.set_focus()?;
         return Ok(label);
     }
-    #[cfg(windows)]
-    if raise_once {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{
-            SetWindowPos, HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-        };
-        // Queue behind show on the owning thread. HWND_TOP leaves the popup
-        // in the normal window group and SWP_NOACTIVATE preserves keyboard focus.
-        let popup = w.clone();
-        let _ = w.run_on_main_thread(move || {
-            if let Ok(handle) = popup.hwnd() {
-                unsafe {
-                    SetWindowPos(
-                        handle.0,
-                        HWND_TOP,
-                        0,
-                        0,
-                        0,
-                        0,
-                        SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
-                    );
-                }
-            }
-        });
+    if raise {
+        bring_forward(app, &label, front);
     }
     // Let the window manager map the non-activating popup before allowing clicks
     // to focus it for a follow-up. Enabling focus immediately steals it on X11.
@@ -590,7 +692,7 @@ pub fn restore_sessions(app: &AppHandle) {
             if !state(&app).connection.sessions.ids.contains(&id) {
                 continue;
             }
-            if let Err(e) = load_session(&app, &id, true).await {
+            if let Err(e) = load_session(&app, &id, None).await {
                 crate::notice(&app, &format!("Cannot restore conversation: {e}"));
             }
         }
@@ -598,8 +700,9 @@ pub fn restore_sessions(app: &AppHandle) {
     });
 }
 
-pub async fn restore(app: &AppHandle, id: &str) -> Result<()> {
-    load_session(app, id, false).await
+// The conversation that asked for it may be covered, but no other one in use.
+pub async fn restore(app: &AppHandle, id: &str, from: &str) -> Result<()> {
+    load_session(app, id, Some(from)).await
 }
 
 // The button does what the command would have done live.
@@ -613,7 +716,7 @@ async fn resume(window: &Popup, index: usize) -> Result<()> {
         .context("Unknown answer")?;
     let mut result = Ok(());
     for id in &ids {
-        if let Err(e) = restore(app, id).await {
+        if let Err(e) = restore(app, id, label).await {
             result = Err(e);
         }
     }
@@ -631,7 +734,8 @@ async fn resume(window: &Popup, index: usize) -> Result<()> {
     Ok(())
 }
 
-async fn load_session(app: &AppHandle, id: &str, startup: bool) -> Result<()> {
+async fn load_session(app: &AppHandle, id: &str, from: Option<&str>) -> Result<()> {
+    let startup = from.is_none();
     let existing = state(app).session_label(id);
     if let Some(w) = existing.and_then(|k| get(app, &k)) {
         if startup {
@@ -641,9 +745,14 @@ async fn load_session(app: &AppHandle, id: &str, startup: bool) -> Result<()> {
             c.hidden = false
         }
         state(app).connection.sessions.set_open(id, true);
+        let front = front(app, from).filter(|front| front != w.label());
         show(&w)?;
-        w.unminimize()?;
-        w.set_focus()?;
+        if front.is_some() {
+            bring_forward(app, w.label(), front);
+        } else {
+            w.unminimize()?;
+            w.set_focus()?;
+        }
         return Ok(());
     }
     let api = connected(app)?;
@@ -656,7 +765,8 @@ async fn load_session(app: &AppHandle, id: &str, startup: bool) -> Result<()> {
         return Ok(());
     }
     let voice = loaded.update;
-    let label = open(
+    let front = front(app, from);
+    let label = open_behind(
         app,
         Card {
             title: voice.title.clone(),
@@ -667,6 +777,7 @@ async fn load_session(app: &AppHandle, id: &str, startup: bool) -> Result<()> {
             voice,
             ..Default::default()
         },
+        front,
     )?;
     if loaded.missed.any() {
         if let Some(c) = state(app).cards.get(&label) {
@@ -677,6 +788,48 @@ async fn load_session(app: &AppHandle, id: &str, startup: bool) -> Result<()> {
         state(app).connection.sessions.set_open(id, true);
     }
     Ok(())
+}
+
+fn reconcile_pin(window: &Popup) {
+    let (app, label) = (window.app_handle(), window.label());
+    let front = front(app, None);
+    let (pinned, changed, newly_waiting) = {
+        let mut s = state(app);
+        let Some(pinned) = s.next_pin(label, front.as_deref()) else {
+            return;
+        };
+        let Some(card) = s.cards.get_mut(label) else {
+            return;
+        };
+        let waiting = card.desired_pin() != pinned;
+        let before = std::mem::replace(&mut card.view.pin_waiting, waiting);
+        (
+            pinned,
+            card.view.pinned != pinned,
+            waiting && !before && !pinned,
+        )
+    };
+    if changed {
+        if window.set_always_on_top(pinned).is_err() {
+            return;
+        }
+        // Tao queues this on GTK. Apply it before restacking.
+        #[cfg(target_os = "linux")]
+        if let Ok(w) = window.gtk_window() {
+            use gtk::prelude::GtkWindowExt;
+            w.set_keep_above(pinned);
+        }
+        if let Some(card) = state(app).cards.get_mut(label) {
+            card.view.pinned = pinned;
+        }
+    }
+    let front = front.filter(|front| front != label);
+    if front.is_some() && (newly_waiting || (changed && pinned)) {
+        bring_forward(app, label, front);
+    } else if changed {
+        // Others can now be pinned behind this one.
+        release_pins(app);
+    }
 }
 
 #[tauri::command]
@@ -715,15 +868,10 @@ pub fn snapshot(
     }
     // Reconcile on the shell thread, without showing or activating the window.
     let card = s.cards.get(window.label()).ok_or("Unknown window")?;
-    let pinned = card.desired_pin();
-    if pinned != card.view.pinned {
+    if card.desired_pin() != card.view.pinned || card.view.pin_waiting {
         drop(s);
-        let changed = window.set_always_on_top(pinned).is_ok();
+        reconcile_pin(&window);
         s = state(window.app_handle());
-        if changed {
-            let card = s.cards.get_mut(window.label()).ok_or("Unknown window")?;
-            card.view.pinned = pinned;
-        }
     }
     let card = s.cards.get(window.label()).ok_or("Unknown window")?;
     let index = index
@@ -1076,7 +1224,10 @@ async fn run(window: &Popup, op: &str, value: Value) -> Result<Value> {
         let mut s = state(app);
         let card = s.cards.get_mut(label).context("Card closed")?;
         card.view.pinned = pinned;
+        card.view.pin_waiting = false;
         card.view.fixed_pin = Some(pinned);
+        drop(s);
+        release_pins(app);
     } else if op == "view" {
         let index = value["index"].as_u64().context("Missing index")? as usize;
         let mut s = state(app);
@@ -1183,6 +1334,34 @@ mod registration_tests {
         card.busy = false;
         card.view.fixed_pin = Some(false);
         assert!(!card.desired_pin());
+    }
+
+    #[test]
+    fn finished_cards_stay_behind_the_one_in_use() {
+        let mut s = crate::State::default();
+        let card = |busy, pinned| {
+            let mut card = Card::new_conversation("model".into(), busy);
+            card.view.pinned = pinned;
+            card
+        };
+        s.cards.insert("used".into(), card(true, false));
+        s.cards.insert("done".into(), card(false, false));
+        // A busy card in use is not pinned. Others wait until it is released.
+        assert_eq!(s.next_pin("done", Some("used")), Some(false));
+        assert_eq!(s.next_pin("done", Some("done")), Some(true));
+        assert_eq!(s.next_pin("done", None), Some(true));
+        // Behind a pinned card they can be pinned immediately.
+        s.cards.insert("used".into(), card(true, true));
+        assert_eq!(s.next_pin("done", Some("used")), Some(true));
+        // The card in use only loses its pin once the recording ends.
+        s.recording_target = Some("used".into());
+        assert_eq!(s.next_pin("used", Some("used")), Some(true));
+        s.recording_target = None;
+        assert_eq!(s.next_pin("used", Some("used")), Some(false));
+        // Cards that are already pinned keep their place.
+        s.cards.insert("used".into(), card(true, false));
+        s.cards.insert("done".into(), card(false, true));
+        assert_eq!(s.next_pin("done", Some("used")), Some(true));
     }
 
     #[test]

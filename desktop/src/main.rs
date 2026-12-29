@@ -130,6 +130,8 @@ struct View {
     levels: [HashMap<String, String>; 2],
     fixed_pin: Option<bool>,
     pinned: bool,
+    // The pin has to change once the card in use is released.
+    pin_waiting: bool,
     index: usize,
     scroll: std::collections::BTreeMap<usize, u32>,
 }
@@ -444,7 +446,7 @@ async fn sync_voice(app: &AppHandle, label: &str) -> Result<()> {
         return Ok(());
     }
     for id in resume {
-        if let Err(e) = windows::restore(app, &id).await {
+        if let Err(e) = windows::restore(app, &id, label).await {
             errors.push(e.to_string());
         }
     }
@@ -946,6 +948,7 @@ fn record(
         let _ = app.global_shortcut().unregister_multiple(escapes);
     }
     let canceled = state(app).end_recording();
+    windows::release_pins(app);
     if indicator.is_some() {
         tray::refresh(app);
     }

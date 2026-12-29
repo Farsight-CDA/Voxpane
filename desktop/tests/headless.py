@@ -32,6 +32,7 @@ background_reply = threading.Event()
 first_read = threading.Event()
 history_ready = threading.Event()
 fail_prompt = threading.Event()
+working = threading.Event()
 rejected = []
 resent = []
 home = Path.home()
@@ -191,7 +192,7 @@ class API(BaseHTTPRequestHandler):
                 busy = False
             else:
                 items = turns[:1] + turns[2:]
-                busy = len(turns) == 2 or not background_done.is_set()
+                busy = len(turns) == 2 or not background_done.is_set() or working.is_set()
                 # The first snapshot is busy. Drop the completion event entirely.
                 if len(turns) == 1 and not first_read.is_set():
                     first_read.set()
@@ -288,6 +289,11 @@ def activate(x,y):
 
 def pinned(window):
     return "_NET_WM_STATE_ABOVE" in run("xprop", "-id", window, "_NET_WM_STATE")
+
+def stacked(*windows):
+    order = [int(w, 16) for w in run("xprop", "-root", "_NET_CLIENT_LIST_STACKING").split("#")[1].split(",")]
+    positions = [order.index(int(w)) for w in windows]
+    return positions == sorted(positions)
 
 def geometry(window):
     return dict(line.split("=") for line in run("xdotool", "getwindowgeometry", "--shell", window).splitlines())
@@ -469,7 +475,31 @@ try:
     color_region("pdf-back", (255,113,52))
     # Open an earlier conversation by voice, then close only that one.
     record()
-    activate(*color_region("history", (174,64,153)))
+    history = activate(*color_region("history", (174,64,153)))
+    # Conversations finishing in the background stay behind the one in use.
+    def finish():
+        changed = {"type": "form.created", "data": {"form": {"sessionID": session}}}
+        working.set()
+        events.put(changed)
+        eventually(lambda: not pinned(window))
+        working.clear()
+        updates = calls.count("voice_update")
+        events.put(changed)
+        eventually(lambda: calls.count("voice_update") > updates)
+        time.sleep(1)
+        assert stacked(window, history), "A finished conversation covers the focused one"
+        assert run("xdotool", "getactivewindow") == history
+    assert history != window and pinned(history)
+    finish()
+    assert pinned(window)
+    toggle_pin(history)
+    eventually(lambda: not pinned(history))
+    finish()
+    assert not pinned(window), "The focused conversation is not pinned"
+    # Leaving it lets the finished one come forward.
+    run("xdotool", "windowactivate", "--sync", window)
+    eventually(lambda: pinned(window))
+    run("xdotool", "windowactivate", "--sync", history)
     keys("Escape")
     lists = list((home / ".local/share/de.farsight-cda.voxpane/sessions").glob("*.json"))
     assert len(lists) == 1
