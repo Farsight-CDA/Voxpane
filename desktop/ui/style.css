@@ -121,6 +121,10 @@ nav button {
   transform: none;
   fill: currentColor;
 }
+#pin.manual,
+#pin.manual[aria-pressed="true"] {
+  color: #ffc870;
+}
 #close {
   margin-right: -4px;
 }

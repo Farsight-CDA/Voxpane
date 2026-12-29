@@ -132,7 +132,10 @@ struct Card {
 struct View {
     picker: Option<windows::picker::Anchor>,
     levels: [HashMap<String, String>; 2],
+    // The pin mode from the settings. None means "When ready".
     fixed_pin: Option<bool>,
+    // The user's choice, until the mode arrives at the same state.
+    manual_pin: Option<bool>,
     pinned: bool,
     // The pin has to change once the card in use is released.
     pin_waiting: bool,
@@ -291,6 +294,19 @@ impl Card {
     }
 
     fn desired_pin(&self) -> bool {
+        self.view.manual_pin.unwrap_or_else(|| self.automatic_pin())
+    }
+
+    // Return to the mode once it agrees with the user's choice. A lost
+    // connection only looks like the end of a turn, so it doesn't count.
+    fn settle_pin(&mut self) {
+        if self.status != "Disconnected" {
+            let automatic = self.automatic_pin();
+            self.view.manual_pin.take_if(|manual| *manual == automatic);
+        }
+    }
+
+    fn automatic_pin(&self) -> bool {
         self.view.fixed_pin.unwrap_or_else(|| {
             self.composing()
                 || self.voice.question.is_some()

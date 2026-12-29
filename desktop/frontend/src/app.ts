@@ -843,6 +843,8 @@ async function refresh(index: number | null = null, opened = false): Promise<voi
   attach.disabled = talk.disabled = answerMic.disabled = !s.connected || s.stopping
   $("pin").hidden = false
   $("pin").setAttribute("aria-pressed", String(s.pinned))
+  $("pin").classList.toggle("manual", s.manualPin)
+  $("pin").title = s.manualPin ? "Always on top (set manually)" : "Always on top"
   upload.render(s.upload)
   const running = s.elapsed !== null || s.busy
   track(s.upload, !!(s.question || asked.draft))
@@ -925,7 +927,7 @@ $("pin").onclick = async () => {
   pin.disabled = true
   try {
     await action("pin", pinned)
-    pin.setAttribute("aria-pressed", String(pinned))
+    await refresh()
   } catch (e) {
     error(e)
   } finally {

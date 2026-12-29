@@ -878,7 +878,8 @@ pub fn snapshot(
         );
     }
     // Reconcile on the shell thread, without showing or activating the window.
-    let card = s.cards.get(window.label()).ok_or("Unknown window")?;
+    let card = s.cards.get_mut(window.label()).ok_or("Unknown window")?;
+    card.settle_pin();
     if card.desired_pin() != card.view.pinned || card.view.pin_waiting {
         drop(s);
         reconcile_pin(&window);
@@ -900,7 +901,7 @@ pub fn snapshot(
     };
     Ok(
         json!({"title":card.title,"status":status,"busy":card.busy,"model":card.model,"windows":cfg!(windows),
-        "pinned":card.view.pinned,"listeningModel":s.listener(),
+        "pinned":card.view.pinned,"manualPin":card.view.manual_pin.is_some(),"listeningModel":s.listener(),
         "composing":card.composing(),
         "progressText":card.voice.progress_text,"failedTurn":card.failed_turn,
         "elapsed":card.started.map(|t|t.elapsed().as_millis()),"stopping":card.stopping,
@@ -1241,7 +1242,8 @@ async fn run(window: &Popup, op: &str, value: Value) -> Result<Value> {
         let card = s.cards.get_mut(label).context("Card closed")?;
         card.view.pinned = pinned;
         card.view.pin_waiting = false;
-        card.view.fixed_pin = Some(pinned);
+        card.view.manual_pin = Some(pinned);
+        card.settle_pin();
         drop(s);
         release_pins(app);
     } else if op == "view" {
@@ -1353,6 +1355,41 @@ mod registration_tests {
         card.busy = false;
         card.view.fixed_pin = Some(false);
         assert!(!card.desired_pin());
+    }
+
+    #[test]
+    fn a_manual_pin_lasts_until_the_mode_catches_up() {
+        let mut card = Card::new_conversation("model".into(), true);
+        card.session = Some("ses_test".into());
+        card.failed_turn = Some("turn".into());
+        let mut step = |busy, manual: Option<bool>, status: &str| {
+            card.busy = busy;
+            card.status = status.into();
+            card.view.manual_pin = manual.or(card.view.manual_pin);
+            card.settle_pin();
+            (card.desired_pin(), card.view.manual_pin.is_some())
+        };
+        // Pinned while working, it stays on top when ready and then follows the mode.
+        assert_eq!(step(true, Some(true), ""), (true, true));
+        assert_eq!(step(false, None, "Disconnected"), (true, true));
+        assert_eq!(step(true, None, ""), (true, true));
+        assert_eq!(step(false, None, ""), (true, false));
+        assert_eq!(step(true, None, ""), (false, false));
+        // Unpinned when ready, the next answer is on top again.
+        assert_eq!(step(false, Some(false), ""), (false, true));
+        assert_eq!(step(true, None, ""), (false, false));
+        assert_eq!(step(false, None, ""), (true, false));
+        // A second click returns to the mode immediately.
+        assert_eq!(step(false, Some(false), ""), (false, true));
+        assert_eq!(step(false, Some(true), ""), (true, false));
+        // Fixed modes never change on their own, so the choice remains.
+        card.view.fixed_pin = Some(true);
+        card.view.manual_pin = Some(false);
+        for busy in [true, false] {
+            card.busy = busy;
+            card.settle_pin();
+            assert!(!card.desired_pin());
+        }
     }
 
     #[test]

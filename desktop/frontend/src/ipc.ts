@@ -73,6 +73,8 @@ interface Card extends Snapshot {
   composing: boolean
   windows: boolean
   pinned: boolean
+  // Set by the user and not by the mode in the settings.
+  manualPin: boolean
   title: string
   busy: boolean
   model: string

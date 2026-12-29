@@ -29,6 +29,7 @@ try {
         if (op === "model") window.choice = value
         if (cmd === "snapshot") return {
           windows: true, session: "ses_demo", model: "test/fast", title: "Test", connected: true,
+          pinned: !!window.pinned, manualPin: !!window.manualPin,
           busy: false, progressText: window.progressText, failedTurn: window.failedTurn ?? null,
           models: [{ id: "test/fast", audio: true, variants: [], name: "Fast" }],
           question: window.pendingQuestion, upload: window.pendingUpload, elapsed: window.working || window.pendingQuestion || window.pendingUpload ? 42000 : null, count: window.noPage ? 0 : window.pages ?? 1, scroll: { 0: 260 }, index: window.noPage ? 0 : (window.pages ?? 1) - 1, listeningModel: "", status: "",
@@ -46,6 +47,7 @@ try {
           ctx.fillRect(240, 100, 320, 180)
           return image.toDataURL().split(",")[1]
         }
+        if (op === "pin") [window.pinned, window.manualPin] = [value, !window.manualPin]
         if (op === "retryUpload") window.pendingUpload = { ...window.pendingUpload, progress: 0, error: null }
         if (op === "layout") window.layout = value
         else window.calls.push({ op, value })
@@ -97,6 +99,17 @@ try {
     await page.mouse.up()
     assert.deepEqual(await page.evaluate(() => calls.splice(0).map(({ op, value }) => value ? { op, value } : { op })), [call])
   }
+  // The pin changes color while the user's choice overrides the mode.
+  const pin = page.locator("#pin")
+  const pinColor = () => pin.evaluate(e => getComputedStyle(e).color)
+  const automatic = await pinColor()
+  await pin.click()
+  await page.locator('#pin.manual[aria-pressed="true"]').waitFor()
+  assert.equal(await pinColor(), "rgb(255, 200, 112)")
+  await pin.click()
+  await page.locator('#pin:not(.manual)[aria-pressed="false"]').waitFor()
+  assert.equal(await pinColor(), automatic)
+  assert.deepEqual(await page.evaluate(() => calls.splice(0)), [{ op: "pin", value: true }, { op: "pin", value: false }])
   await page.locator("#waiting svg").waitFor()
   assert.equal(await page.textContent("#elapsed"), "0:42")
   assert.ok(await page.isHidden("#time"))
