@@ -4,11 +4,13 @@ import { action, type ContentEvent } from "./ipc"
 // Host code only. The response CSP disallows scripts from the document.
 const send = (event: ContentEvent) => action("content", { path: location.pathname, ...event })
 const measure = () => Math.ceil(document.body.getBoundingClientRect().height)
-let timer: number
-new ResizeObserver(() => {
-  clearTimeout(timer)
-  timer = setTimeout(() => send({ type: "size", height: measure() }), 120)
-}).observe(document.body)
+// The height depends on the width, and a new one takes a moment to arrive here.
+const atWidth = new Promise<void>(resolve => {
+  const check = () => { if (!(Math.abs(innerWidth - (window.answerWidth ?? innerWidth)) > 1.5)) resolve() }
+  window.addEventListener("resize", check)
+  setTimeout(resolve, 200)
+  check()
+})
 document.addEventListener(
   "keydown",
   (e) => {
@@ -60,7 +62,14 @@ window.addEventListener("scroll", () => {
   clearTimeout(settled)
   settled = setTimeout(() => send({ type: "scroll", y: Math.max(0, Math.round(scrollY)) }), 100)
 })
-send({ type: "ready", height: measure() }).then(position => {
+atWidth.then(() => {
+  let timer: number
+  new ResizeObserver(() => {
+    clearTimeout(timer)
+    timer = setTimeout(() => send({ type: "size", height: measure() }), 120)
+  }).observe(document.body)
+  return send({ type: "ready", height: measure() })
+}).then(position => {
   if (!position) return
   if (document.body.hasAttribute("data-pdf-viewer")) {
     window.dispatchEvent(new CustomEvent("pdf-open", { detail: position }))

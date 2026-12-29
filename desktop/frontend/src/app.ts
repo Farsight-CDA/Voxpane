@@ -690,7 +690,9 @@ async function display(page: Page, index: number, request: number, hash: string 
   const y = restore ?? (hash === null ? scroll.get(String(index)) || 0 : 0)
   // Only a link followed inside HTML has a page to return to within this answer.
   beforePdf = pdf && !direct && displayed ? { page: displayed.page, y: displayed.y, title: document.title } : null
-  displayed = { index, request, page, height: 64, y, ready: false }
+  // Keep the height of the window until the page reports its own.
+  const { top, bottom } = insets()
+  displayed = { index, request, page, height: Math.max(64, innerHeight - top - bottom), y, ready: false }
   if (pdf) {
     documentTitle($("title"), page.source!, "")
     document.title = $("title").textContent!
@@ -745,8 +747,24 @@ window.contentEvent = async (request, event) => {
     }
   }
 }
+// A snapshot that is only partly on screen has no height yet.
+let drawn = false
+let newPage = false
+let laidOut: Promise<unknown> = Promise.resolve()
+let nextLayout: Promise<unknown> | undefined
+// One at a time, so that each one finds the window at its latest size. Those that wait become one.
 function layout(resized = false) {
   if (initialized) return
+  newPage ||= resized
+  if (!drawn) return
+  return nextLayout ??= laidOut.then(() => {
+    nextLayout = undefined
+    const done = resizeWindow()
+    laidOut = done.catch(() => {})
+    return done
+  })
+}
+function resizeWindow() {
   const { top, bottom, modal } = insets()
   question.style.inset = asked.covers ? `${top}px 0 ${footerHeight()}px` : ""
   // Leave room for the progress page, so that opening it does not move the buttons.
@@ -754,7 +772,9 @@ function layout(resized = false) {
     : $("waiting").hidden ? displayed?.height || compose.scrollHeight : 190
   const content = asked.covers ? Math.max(page, asked.height + 32) : page + asked.height
   const height = Math.max(sheet.dialog.open ? 320 : 0, top + Math.max(bottom, content + footerHeight()))
-  return action("layout", { index: current, height, top, bottom, modal, page: resized })
+  const value = { index: current, height, top, bottom, modal, page: newPage }
+  newPage = false
+  return action("layout", value)
 }
 function scheduleLayout() {
   clearTimeout(resize)
@@ -875,6 +895,7 @@ async function refresh(index: number | null = null, opened = false): Promise<voi
   $("pin").setAttribute("aria-pressed", String(s.pinned))
   $("pin").classList.toggle("manual", s.manualPin)
   $("pin").title = s.manualPin ? "Always on top (set manually)" : "Always on top"
+  drawn = false
   upload.render(s.upload)
   const running = s.elapsed !== null || s.busy
   track(s.upload, !!(s.question || asked.draft))
@@ -906,6 +927,7 @@ async function refresh(index: number | null = null, opened = false): Promise<voi
   $("time").hidden = waiting || s.composing
   document.body.classList.toggle("running", running)
   document.querySelector("footer")!.hidden = !conversation && !running && !upload.failed
+  drawn = true
   $("stop").hidden = !running
   $("stop").disabled = s.stopping
   clearInterval(clock)

@@ -49,7 +49,7 @@ try {
         }
         if (op === "pin") [window.pinned, window.manualPin] = [value, !window.manualPin]
         if (op === "retryUpload") window.pendingUpload = { ...window.pendingUpload, progress: 0, error: null }
-        if (op === "layout") window.layout = value
+        if (op === "layout") (window.heights ??= []).push((window.layout = value).height)
         else window.calls.push({ op, value })
         if (op === "answer" && window.rejectAnswer) throw Error("Offline")
         if (op === "discardTake" && window.rejectDiscard) throw Error("Could not discard")
@@ -593,6 +593,28 @@ try {
   await touch("pointerup")
   await page.waitForFunction(() => window.calls.filter(c => c.op === "release").length === 3)
   assert.deepEqual(await calls("release"), ["keep", "cancel", "send"])
+  // A new conversation shows its progress while the recording is on its way. It never collapses.
+  await page.addInitScript(() => {
+    window.composing = false
+    window.working = window.noPage = true
+    window.pendingUpload = { progress: .5, waiting: 0, error: null }
+  })
+  await page.setViewportSize({ width: 520, height: 284 })
+  await page.reload()
+  await page.waitForFunction(() => window.heights?.length)
+  await page.evaluate(() => {
+    window.dispatchEvent(new CustomEvent("upload", { detail: null }))
+    window.noPage = window.working = false
+    window.pendingUpload = null
+    return refresh()
+  })
+  // The window keeps its size until the answer has loaded.
+  await page.waitForFunction(() => window.displayed)
+  await page.evaluate(() => refresh())
+  const heights = await page.evaluate(() => heights)
+  assert.ok(Math.min(...heights) >= 284, heights.join())
+  await page.evaluate(() => contentEvent(displayed.revision, { type: "ready", height: 90 }))
+  await page.waitForFunction(() => layout.page && layout.height < 284)
   // The child webview restores the initial fragment and handles local links itself.
   const child = await browser.newPage()
   child.setDefaultTimeout(5000)

@@ -220,15 +220,84 @@ fn view_widths_follow_monitor_scale_and_work_area() {
     assert_eq!(suggested_width(1., 400, ViewSize::Large), 320);
 }
 
+// The size a window was last given.
+pub struct LaidOut {
+    size: tauri::PhysicalSize<u32>,
+    scale: f64,
+    at: std::time::Instant,
+    placed: bool,
+}
+
 impl Card {
-    // Native borders consume pointer events before they reach the webview.
-    pub(crate) fn height_is_manual(&self, height: u32) -> bool {
-        self.manual_height
-            || (height >= 96
-                && self.last_height.is_some_and(|h| h.abs_diff(height) > 2)
-                // The window manager may not have applied our latest resize yet.
-                && self.prior_height.is_none_or(|h| h.abs_diff(height) > 2))
+    // Dragging an edge reports itself. Snapping a window or resizing it through
+    // the window manager only shows in its size.
+    fn find_manual_size(&mut self, now: tauri::PhysicalSize<u32>, scale: f64) {
+        let Some(last) = self.laid_out.as_ref().filter(|last| {
+            // The window manager may not have applied the latest size yet, and
+            // a display with another scale changes the size on its own.
+            last.at.elapsed() > std::time::Duration::from_secs(1) && last.scale == scale
+        }) else {
+            return;
+        };
+        if now.width >= 320 && now.height >= 96 {
+            self.manual_width |= last.size.width.abs_diff(now.width) > 2;
+            self.manual_height |= last.size.height.abs_diff(now.height) > 2;
+        }
     }
+
+    fn resized_by_user(&mut self, edge: &str) {
+        self.manual_width |= edge.contains("East") || edge.contains("West");
+        self.manual_height |= edge.contains("North") || edge.contains("South");
+    }
+}
+
+#[test]
+fn only_the_user_makes_a_size_manual() {
+    let size = |width, height| tauri::PhysicalSize { width, height };
+    let manual = |scale, age, now| {
+        let mut card = Card {
+            laid_out: Some(LaidOut {
+                size: size(520, 284),
+                scale: 1.,
+                at: std::time::Instant::now() - std::time::Duration::from_millis(age),
+                placed: true,
+            }),
+            ..Default::default()
+        };
+        card.find_manual_size(now, scale);
+        (card.manual_width, card.manual_height)
+    };
+    assert_eq!(manual(1., 5000, size(521, 283)), (false, false));
+    assert_eq!(manual(1., 5000, size(520, 600)), (false, true));
+    assert_eq!(manual(1., 5000, size(960, 1032)), (true, true));
+    // Not applied yet, moved to another display, minimized.
+    assert_eq!(manual(1., 0, size(520, 96)), (false, false));
+    assert_eq!(manual(1.5, 5000, size(780, 426)), (false, false));
+    assert_eq!(manual(1., 5000, size(0, 0)), (false, false));
+    let mut card = Card::default();
+    card.resized_by_user("South");
+    assert_eq!((card.manual_width, card.manual_height), (false, true));
+    card.resized_by_user("NorthWest");
+    assert!(card.manual_width);
+}
+
+// The width a window will have for the answer that is loading, unless it keeps its own.
+// The answer can then report the right height before the window changes.
+pub fn next_width(w: &Popup, index: usize) -> Result<Option<f64>> {
+    if w.is_maximized()? {
+        return Ok(None);
+    }
+    let Some(m) = w.current_monitor()? else {
+        return Ok(None);
+    };
+    let (scale, now) = (m.scale_factor(), w.inner_size()?);
+    let frame = w.outer_size()?.width.saturating_sub(now.width);
+    let available = m.work_area().size.width.saturating_sub(frame).max(1);
+    let mut s = state(w.app_handle());
+    let card = s.cards.get_mut(w.label()).context("Card closed")?;
+    card.find_manual_size(now, scale);
+    let size = card.pages.get(index).map(|p| p.size).unwrap_or_default();
+    Ok((!card.manual_width).then(|| suggested_width(scale, available, size) as f64 / scale))
 }
 
 // Use physical coordinates throughout so dragging to a different DPI doesn't
@@ -256,12 +325,9 @@ fn layout(w: &Popup, v: &Value) -> Result<()> {
     let (width, height, first) = {
         let mut s = state(app);
         let card = s.cards.get_mut(w.label()).context("Card closed")?;
-        if old.width >= 320 && card.last_width.is_some_and(|w| w.abs_diff(old.width) > 2) {
-            card.manual_width = true;
-        }
-        card.manual_height = card.height_is_manual(old.height);
+        card.find_manual_size(old, scale);
         let size = card.pages.get(index).map(|p| p.size).unwrap_or_default();
-        let width = if !card.manual_width && (v["page"] == true || card.last_width.is_none()) {
+        let width = if !card.manual_width && (v["page"] == true || card.laid_out.is_none()) {
             suggested_width(scale, available, size)
         } else if old.width < 320 {
             return Ok(());
@@ -276,13 +342,19 @@ fn layout(w: &Popup, v: &Value) -> Result<()> {
             ((v["height"].as_f64().context("Missing height")?.max(96.) * scale).ceil() as u32)
                 .min(area.size.height * 2 / 3)
         };
-        let first = !card.laid_out;
-        // A pre-map GTK allocation has no useful desktop position yet.
-        card.laid_out = old.width >= 320 && old.height >= 96;
-        card.last_width = Some(width);
-        if card.last_height != Some(height) {
-            card.prior_height = card.last_height.replace(height);
-        }
+        let first = card.laid_out.as_ref().is_none_or(|last| !last.placed);
+        let size = tauri::PhysicalSize::new(width, height);
+        let unchanged = |last: &LaidOut| last.size == size && last.scale == scale;
+        card.laid_out = Some(LaidOut {
+            size,
+            scale,
+            at: card
+                .laid_out
+                .take_if(|last| unchanged(last))
+                .map_or_else(std::time::Instant::now, |last| last.at),
+            // A pre-map GTK allocation has no useful desktop position yet.
+            placed: old.width >= 320 && old.height >= 96,
+        });
         (width, height, first)
     };
     let (left, top) = (area.position.x, area.position.y);
@@ -1150,6 +1222,9 @@ async fn run(window: &Popup, op: &str, value: Value) -> Result<Value> {
     }
     if op == "resize" && label != "settings" {
         if !window.is_maximized()? {
+            if let (Some(edge), Some(card)) = (value.as_str(), state(app).cards.get_mut(label)) {
+                card.resized_by_user(edge);
+            }
             window.start_resize_dragging(serde_json::from_value(value)?)?;
         } else if value.as_str().is_some_and(|edge| edge.starts_with("North")) {
             // Maximized windows cannot be resized. The top edge belongs to the title bar.
@@ -1269,6 +1344,9 @@ async fn run(window: &Popup, op: &str, value: Value) -> Result<Value> {
     } else if op == "layout" {
         crate::content::insets(window, &value)?;
         layout(window, &value)?;
+        if value["page"] == true {
+            crate::content::settle_width(window)?;
+        }
     } else if op == "download" {
         download(window, &value).await?;
     } else if op == "resume" {

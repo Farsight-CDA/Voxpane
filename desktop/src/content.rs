@@ -15,12 +15,17 @@ const POLICY: &str = concat!(
     "img-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-src 'none'"
 );
 
+// The shell stays exposed on either side of the answer to resize the window.
+const EDGE: f64 = 4.;
+
 #[derive(Default)]
 pub struct Content {
     document: Option<Document>,
     top: f64,
     bottom: f64,
     modal: bool,
+    // The width of the window once the loading answer has its height.
+    width: Option<f64>,
 }
 
 impl Content {
@@ -85,21 +90,55 @@ pub fn resize(window: &Window) -> Result<()> {
         shell.set_size(size)?;
     }
     if let Some(view) = window.get_webview(&format!("answer-{}", window.label())) {
-        let (top, bottom) = {
+        let (top, bottom, width) = {
             let s = state(window.app_handle());
             let content = &s.cards.get(window.label()).context("Closed")?.content;
-            (content.top, content.bottom)
+            (
+                content.top,
+                content.bottom,
+                content.width.unwrap_or(size.width),
+            )
         };
         view.set_bounds(Rect {
-            position: LogicalPosition::new(4., top).into(),
+            position: LogicalPosition::new(EDGE, top).into(),
             size: LogicalSize::new(
-                (size.width - 8.).max(1.),
+                (width - 2. * EDGE).max(1.),
                 (size.height - top - bottom).max(1.),
             )
             .into(),
         })?;
     }
     Ok(())
+}
+
+// The new document replaces the previous one now. Give it the width it will be shown at.
+fn prepare_width(window: &Window) -> Result<()> {
+    let index = {
+        let s = state(window.app_handle());
+        let content = &s.cards.get(window.label()).context("Closed")?.content;
+        content.document.as_ref().context("No document")?.index
+    };
+    let width = crate::windows::next_width(window, index)?;
+    set_width(window, width)
+}
+
+fn loading_width(window: &Window) -> Option<f64> {
+    let s = state(window.app_handle());
+    let width = s.cards.get(window.label())?.content.width?;
+    Some(width - 2. * EDGE)
+}
+
+pub fn settle_width(window: &Window) -> Result<()> {
+    set_width(window, None)
+}
+
+fn set_width(window: &Window, width: Option<f64>) -> Result<()> {
+    {
+        let mut s = state(window.app_handle());
+        let card = s.cards.get_mut(window.label()).context("Closed")?;
+        card.content.width = width;
+    }
+    resize(window)
 }
 
 pub fn insets(window: &Window, value: &Value) -> Result<()> {
@@ -253,11 +292,16 @@ pub fn display(window: &Window, value: &Value) -> Result<()> {
                     .is_some_and(|doc| url == doc.url)
             })
             .on_page_load(|view, load| {
-                if load.event() == PageLoadEvent::Finished {
+                if load.event() == PageLoadEvent::Started {
+                    let _ = prepare_width(&view.window());
+                } else {
                     crate::windows::set_card_focus(
                         &view,
                         view.window().is_focused().unwrap_or(false),
                     );
+                    if let Some(width) = loading_width(&view.window()) {
+                        let _ = view.eval(format!("window.answerWidth={width}"));
+                    }
                     let _ = view.eval(include_str!("../ui/dist/content.js"));
                 }
             });
@@ -265,7 +309,7 @@ pub fn display(window: &Window, value: &Value) -> Result<()> {
         // POLICY blocks document scripts, including inline event attributes.
         window.add_child(
             builder,
-            LogicalPosition::new(4., 46.),
+            LogicalPosition::new(EDGE, 46.),
             LogicalSize::new(1., 1.),
         )?;
     }

@@ -115,10 +115,7 @@ struct Card {
     closing: bool,
     manual_width: bool,
     manual_height: bool,
-    last_width: Option<u32>,
-    last_height: Option<u32>,
-    prior_height: Option<u32>,
-    laid_out: bool,
+    laid_out: Option<windows::LaidOut>,
     view: View,
     // The question on screen and recordings for its parts.
     draft: serde_json::Value,

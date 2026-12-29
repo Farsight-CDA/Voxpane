@@ -161,6 +161,8 @@ declare global {
     }
     refresh(index?: number | null, opened?: boolean): Promise<void>
     contentEvent(request: number, event: ContentEvent): Promise<void>
+    // In an answer whose window is about to change its width.
+    answerWidth?: number
     started(caption: string | null): void
   }
 }
