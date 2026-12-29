@@ -330,7 +330,7 @@ try:
     time.sleep(1)
     # Configuring a conversation is local until the first recording.
     run("xdotool", "key", "--delay", "30", "ctrl+shift+k", "ctrl+shift+k")
-    eventually(lambda: run("xdotool", "getwindowname", run("xdotool", "getactivewindow")) == "OpenCode")
+    eventually(lambda: run("xdotool", "getwindowname", run("xdotool", "getactivewindow")) == "Voxpane")
     time.sleep(.5)
     keys("Escape")
     # Silence is not sent.
@@ -355,6 +355,8 @@ try:
     assert run("xdotool", "getwindowfocus") == before
     window=activate(x,y)
     assert run("xdotool", "getwindowfocus") != before, "Click did not activate the card"
+    # The native title follows the displayed answer.
+    eventually(lambda: run("xdotool", "getwindowname", window) == "Demo")
     # Escape discards a recording but keeps the card open.
     indicator = ["xdotool", "search", "--onlyvisible", "--name", "^Recording follow-up"]
     recording = lambda: subprocess.run(indicator, capture_output=True).stdout

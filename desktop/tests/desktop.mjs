@@ -17,7 +17,7 @@ try {
     window.__TAURI_INTERNALS__ = {
       async invoke(cmd, { op, value, shown }) {
         if (cmd === "snapshot" && window.composing) return {
-          windows: true, session: null, composing: true, model: window.choice || "test/fast", title: "OpenCode", connected: true,
+          windows: true, session: null, composing: true, model: window.choice || "test/fast", title: "Voxpane", connected: true,
           models: [
             { id: "test/fast", audio: true, variants: ["high"], name: "Fast" },
             { id: "openai/text", audio: false, variants: ["max"], name: "Text model" },

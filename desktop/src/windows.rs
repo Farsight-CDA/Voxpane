@@ -426,6 +426,9 @@ pub fn open(app: &AppHandle, mut card: Card) -> Result<String> {
             }
         })
         .title(&card.title)
+        .on_document_title_changed(|window, title| {
+            let _ = window.set_title(&title);
+        })
         .min_inner_size(320., 96.)
         .shadow(false)
         .inner_size(520., initial_height)

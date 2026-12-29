@@ -271,7 +271,7 @@ async fn network(app: AppHandle, connection: Client, mut catalog: Option<Catalog
 impl Card {
     fn new_conversation(model: String, busy: bool) -> Self {
         Self {
-            title: "OpenCode".into(),
+            title: "Voxpane".into(),
             outbox: Outbox::new(None, model.clone()),
             model,
             busy,
