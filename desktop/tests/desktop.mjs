@@ -30,7 +30,7 @@ try {
         if (cmd === "snapshot") return {
           windows: true, session: "ses_demo", model: "test/fast", title: "Test", connected: true,
           pinned: !!window.pinned, manualPin: !!window.manualPin,
-          busy: false, progressText: window.progressText, failedTurn: window.failedTurn ?? null,
+          busy: false, progress: window.progress ?? [], failedTurn: window.failedTurn ?? null,
           models: [{ id: "test/fast", audio: true, variants: [], name: "Fast" }],
           question: window.pendingQuestion, upload: window.pendingUpload, elapsed: window.working || window.pendingQuestion || window.pendingUpload ? 42000 : null, count: window.noPage ? 0 : window.pages ?? 1, scroll: { 0: 260 }, index: window.noPage ? 0 : (window.pages ?? 1) - 1, listeningModel: "", status: "",
           page: window.noPage ? null : { html: window.answer ?? (shown === (window.pages ?? 1) - 1 ? null : "<p>Example</p>"), title: "Current answer", model: "test/fast", seconds: 3782.6 },
@@ -120,12 +120,46 @@ try {
   const sweep = () => page.locator(".progress").evaluate(e => getComputedStyle(e, "::after").animationName)
   assert.equal(await sweep(), "progress")
   assert.ok(await page.evaluate(() => layout.height >= layout.top + layout.bottom + 190))
-  const progress = text => page.evaluate(text => { window.progressText = text; return refresh() }, text)
+  const progress = (...texts) => page.evaluate(texts => {
+    window.progress = texts.map((text, i) => ({ text, at: 6000 + i * 15_000 }))
+    return refresh()
+  }, texts)
   await progress("Checking <b>files</b>")
   assert.equal(await page.textContent("#waitingProgress"), "Checking <b>files</b>")
   assert.equal(await page.locator("#waitingProgress b").count(), 0)
-  await progress("Running tests")
-  assert.equal(await page.textContent("#waitingProgress"), "Running tests")
+  // Earlier messages stay above the latest, which has the logo and the clock next to it.
+  const lines = page.locator("#waitingProgress p")
+  const top = locator => locator.evaluate(e => e.getBoundingClientRect().top)
+  await progress("Checking <b>files</b>", "Running tests")
+  assert.deepEqual(await lines.allTextContents(), ["Checking <b>files</b>", "Running tests"])
+  assert.deepEqual(await lines.evaluateAll(all => all.map(e => e.dataset.at)), ["0:06", "0:21"])
+  assert.equal(await top(page.locator("#now")), await top(lines.last()))
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/desktop-progress.png` })
+  // A long history shows the latest message, unless the user scrolled up to read.
+  const many = Array.from({ length: 12 }, (_, i) => `Step ${i + 1}`)
+  const scrolled = () => page.locator("#trail").evaluate(e => e.scrollTop)
+  const end = () => page.locator("#trail").evaluate(async e => {
+    await Promise.all(e.firstElementChild.getAnimations().map(a => a.finished))
+    return e.scrollHeight - e.clientHeight
+  })
+  await progress(...many)
+  assert.ok(await end() > 100)
+  assert.equal(await scrolled(), await end())
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/desktop-progress-long.png` })
+  await progress(...many, "Step 13")
+  assert.equal(await scrolled(), await end())
+  await page.locator("#trail").evaluate(e => new Promise(resolve => {
+    e.addEventListener("scroll", () => requestAnimationFrame(resolve), { once: true })
+    e.scrollTop = 40
+  }))
+  await progress(...many, "Step 13", "Step 14")
+  assert.equal(await scrolled(), 40)
+  // A message that doesn't fit starts at its beginning.
+  await progress("Long ".repeat(400))
+  assert.equal(await scrolled(), 0)
+  await progress("Checking", "Long ".repeat(400))
+  assert.ok(await scrolled() < 60)
+  await progress("Checking files")
   const failure = id => page.evaluate(id => {
     window.failedTurn = id
     window.working = !id
@@ -143,7 +177,7 @@ try {
   await failure(null)
   assert.ok(await failed.isHidden())
   assert.ok(await page.isVisible("#elapsed"))
-  await page.evaluate(() => { window.noPage = false; window.progressText = null; return refresh() })
+  await page.evaluate(() => { window.noPage = false; window.progress = []; return refresh() })
   await page.locator("#waiting").waitFor({ state: "hidden" })
   assert.equal(await page.textContent("#waitingProgress"), "")
   assert.ok(await page.isVisible("#time"))

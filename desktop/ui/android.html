@@ -132,9 +132,13 @@
       <div id="stage">
       <iframe hidden title="Answer" sandbox="allow-same-origin" referrerpolicy="no-referrer"></iframe>
       <div id="waiting" class="splash" hidden>
-        <svg width="62" height="62" aria-hidden="true"><use href="#mark"/></svg>
-        <span id="elapsed" role="timer" aria-label="Waiting for the answer"></span>
-        <div id="waitingProgress" role="status" dir="auto"></div>
+        <div id="trail"><div>
+          <div id="now">
+            <svg width="62" height="62" aria-hidden="true"><use href="#mark"/></svg>
+            <span id="elapsed" role="timer" aria-label="Waiting for the answer"></span>
+          </div>
+          <div id="waitingProgress" role="log"></div>
+        </div></div>
         <div id="turnError" role="alert" hidden>OpenCode didn’t finish this request.</div>
       </div>
       <span id="position" aria-live="polite" hidden></span>

@@ -218,7 +218,7 @@ try {
                   return next
                 }
                 return { others, current: next ?? {
-                  busy: window.busy, pages: [], resume: [], errors: [], progressText: window.progressText, elapsed: window.workedFor,
+                  busy: window.busy, pages: [], resume: [], errors: [], progress: window.progress, elapsed: window.workedFor,
                   title: "Voxpane voice question", lastAnswerId: "msg_old", question: window.asked, upload: window.outbox,
                 } }
               }
@@ -441,11 +441,11 @@ try {
   await page.locator("#switcher[aria-busy=true]").waitFor()
   const waiting = page.locator("#waiting")
   await waiting.getByRole("timer").filter({ hasText: /^0:0[1-9]$/ }).waitFor()
-  const progress = text => page.evaluate(text => {
-    window.busy = !!text
-    window.progressText = text
+  const progress = (...texts) => page.evaluate(texts => {
+    window.busy = texts.length > 0
+    window.progress = texts.map((text, i) => ({ text, at: 6000 + i * 15_000 }))
     window.dispatchEvent(new Event("voice-refresh"))
-  }, text)
+  }, texts)
   await progress("Checking files")
   await waiting.getByText("Checking files").waitFor()
   assert.equal(await page.locator("footer").textContent(), "")
@@ -541,7 +541,7 @@ try {
   assert.equal(await waiting.isVisible(), false)
   assert.equal(await frame.evaluate(f => f.contentWindow.scrollY), 330)
   assert.equal(await page.textContent("#title"), "Second view")
-  await progress(null)
+  await progress()
   await page.locator("#position").getByText("2/2").waitFor()
   assert.equal(await page.locator("#position.working").count(), 0)
   await page.tap("#attach")
@@ -624,8 +624,11 @@ try {
   await at("3/3", true)
   await waiting.getByText("Checking results").waitFor()
   if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/android-followup-progress.png` })
-  await progress("Running tests")
+  const steps = ["Checking results", "One of them needs a closer look, so I am reading the log", "Running tests"]
+  await progress(...steps)
   await waiting.getByText("Running tests").waitFor()
+  assert.deepEqual(await page.locator("#waitingProgress p").allTextContents(), steps)
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/android-progress.png` })
   await swipe(305, 110)
   await at("3/3", true)
   await swipe(110, 305)
@@ -634,7 +637,7 @@ try {
   await swipe(305, 110)
   await at("3/3", true)
   // Without a new answer the last one returns.
-  await progress(null)
+  await progress()
   await at("2/2", false)
   assert.equal(await page.locator("iframe").evaluate(f => f.inert), false)
   // A failure opens once, survives idle refreshes and supports both swipe directions.
@@ -647,7 +650,7 @@ try {
   await swipe(110, 305)
   await at("2/3", false)
   const beforeIdle = await page.evaluate(() => window.calls.filter(op => op === "updates").length)
-  await progress(null)
+  await progress()
   await page.waitForFunction(n => window.calls.filter(op => op === "updates").length > n, beforeIdle)
   await at("2/3", false)
   assert.equal(await page.locator("#position.working").count(), 0)
@@ -657,7 +660,7 @@ try {
   await progress("New request")
   await waiting.getByText("New request").waitFor()
   assert.ok(await failed.isHidden())
-  await progress(null)
+  await progress()
   await at("2/2", false)
   await swipe(110, 305)
   await answer.getByText("First answer").waitFor()

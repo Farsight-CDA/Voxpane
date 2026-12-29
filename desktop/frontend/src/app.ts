@@ -923,7 +923,7 @@ async function refresh(index: number | null = null, opened = false): Promise<voi
   pending = temporary && s.count > 0
   const waiting = temporary && (!s.count || watching)
   $("waiting").hidden = !waiting
-  showProgress(waiting && s.connected ? s.progressText : null, waiting && !!failedTurn)
+  showProgress(waiting && s.connected ? s.progress : [], waiting && !!failedTurn)
   $("time").hidden = waiting || s.composing
   document.body.classList.toggle("running", running)
   document.querySelector("footer")!.hidden = !conversation && !running && !upload.failed

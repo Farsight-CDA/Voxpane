@@ -440,12 +440,19 @@ impl Takes {
     }
 }
 
+/// What the agent said about its work, in milliseconds since the request began.
+#[derive(Deserialize, Serialize)]
+pub struct Progress {
+    text: String,
+    at: u64,
+}
+
 #[derive(Deserialize, Default)]
 pub struct VoiceUpdate {
     #[serde(default)]
     pub question: Option<Question>,
-    #[serde(rename = "progressText")]
-    pub progress_text: Option<String>,
+    #[serde(default)]
+    pub progress: Vec<Progress>,
     // Milliseconds since the request began, as of this update.
     pub elapsed: Option<u64>,
     pub title: String,

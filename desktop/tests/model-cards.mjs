@@ -41,7 +41,7 @@ try {
           tray: { id:"one", kind:"ready", text:"Connected", command:"disconnect", action:"Disconnect" },
           settings: { model: "test/text", mic: "", shortcut: "", forward: 0 },
         } : {
-          session: "one", title: "Test conversation", count: 0, index: 0, scroll: {}, busy: true, elapsed: 42000,
+          session: "one", title: "Test conversation", count: 0, index: 0, scroll: {}, busy: true, progress: [], elapsed: 42000,
         }),
       }
       window.__TAURI_INTERNALS__ = {

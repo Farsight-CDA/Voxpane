@@ -104,9 +104,9 @@ test("voice_update mixes status, history and isolated errors in request order", 
     // A malformed full update must not silently become a status-only response.
     const output = rpc.methods.voice_update.output
     const manifest = { directory: "/objects", encoding: "zstd", files: [{ path: "a", hash: "abc", size: 0 }] }
-    const full = { ...sessions[2], progressText: "Reading", answers: [{ ...sessions[2].answers[0], manifest }] }
+    const full = { ...sessions[2], progress: [{ text: "Reading", at: 0 }], progressText: "Reading", answers: [{ ...sessions[2].answers[0], manifest }] }
     expect(await validate(output, { sessions: [full] })).toEqual({ sessions: [full] })
-    await expect(validate(output, { sessions: [{ ...full, progressText: 42 }] })).rejects.toThrow()
+    await expect(validate(output, { sessions: [{ ...full, progress: ["Reading"] }] })).rejects.toThrow()
     manifest.files[0].size = -1
     await expect(validate(output, { sessions: [full] })).rejects.toThrow()
   } finally {
@@ -296,7 +296,7 @@ test("stopping leaves queued input intact without keeping an idle conversation b
     experimental: { job: { list: async () => [] } },
   }
   const update = after => readUpdate(client, id, after, context.signal)
-  expect(await update("")).toMatchObject({ busy: false, after: "msg_stop", answers: [], progressText: null })
+  expect(await update("")).toMatchObject({ busy: false, after: "msg_stop", answers: [], progress: [], progressText: null })
   expect((await update()).busy).toBe(false)
   // A new recording can be accepted before its execution appears in the active set.
   inbox.push({ type: "user", delivery: "steer", time: { created: now } })
@@ -407,13 +407,13 @@ test("voice updates pair completed pages with job activity across idle boundarie
   answer("tool commentary")
   messages.at(-1).finish = "tool-calls"
   messages.at(-1).time.completed = messages.length * 1000
-  expect(await update(checkpoint)).toMatchObject({ progressText: "tool commentary", after: checkpoint, answers: [] })
+  expect(await update(checkpoint)).toMatchObject({ progress: [{ text: "tool commentary", at: 1000 }], after: checkpoint, answers: [] })
   answer("before background")
   messages.at(-1).finish = "stop"
-  expect(await update(checkpoint)).toMatchObject({ progressText: "tool commentary", answers: [] })
+  expect(await update(checkpoint)).toMatchObject({ progress: [{ text: "tool commentary", at: 1000 }], answers: [] })
   stop()
   const live = await update(checkpoint)
-  expect(live).toMatchObject({ busy: true, progressText: null, after: messages.at(-1).id, lastAnswerId: messages.at(-1).id,
+  expect(live).toMatchObject({ busy: true, progress: [], progressText: null, after: messages.at(-1).id, lastAnswerId: messages.at(-1).id,
     answers: [{ text: "before background", seconds: 3 }] })
   add("synthetic")
   answer("before queued prompt")
@@ -511,36 +511,43 @@ test("only public commentary from the active voice turn appears as progress", as
     message: { list: async () => ({ data: messages.toReversed(), cursor: {} }) },
     experimental: { job: { list: async () => [{ kind: "subagent", sessionID: id }] } },
   }
-  const add = (type, fields) => messages.push({ type, id: `msg_${messages.length}`, time: { created: 1 }, ...fields })
+  const add = (type, fields) => messages.push({ type, id: `msg_${messages.length}`, time: { created: messages.length * 1000 }, ...fields })
   const text = (text, phase) => ({ type: "text", text, native: { phase } })
   const tool = { type: "tool", state: { output: "tool result" } }
-  const progress = async () => (await readUpdate(client, id, "", context.signal)).progressText
+  const progress = async () => {
+    const { progress, progressText } = await readUpdate(client, id, "", context.signal)
+    // Voxpane 0.14.0 only knows the latest message.
+    expect(progressText).toBe(progress.at(-1)?.text ?? null)
+    return progress.map(p => [p.text, p.at])
+  }
   add("user", { metadata: { voxpane: true } })
   add("assistant", { content: [text("still writing")] })
-  expect(await progress()).toBeNull()
+  expect(await progress()).toEqual([])
   add("assistant", { content: [text("Checking files", "commentary")] })
-  expect(await progress()).toBe("Checking files")
+  expect(await progress()).toEqual([["Checking files", 2000]])
   add("assistant", { content: [text("Earlier"), text(" Testing… "), tool] })
   add("assistant", { content: [{ type: "reasoning", text: "private" }, tool] })
   add("assistant", { content: [text("final", "final_answer"), tool] })
   add("assistant", { content: [text("<view title=\"Example\">"), tool] })
-  expect(await progress()).toBe("Testing…")
+  expect(await progress()).toEqual([["Checking files", 2000], ["Earlier", 3000], ["Testing…", 3000]])
   forms.push({ metadata: { kind: "question" }, id: "frm_q", fields: [] })
-  expect(await progress()).toBeNull()
+  expect(await progress()).toEqual([])
   forms.pop()
   time.idle = 11
-  expect(await progress()).toBeNull()
+  expect(await progress()).toEqual([])
   time.busy = 12
   add("idle", { outcome: "interrupted" })
   add("synthetic")
-  expect(await progress()).toBeNull()
+  expect(await progress()).toEqual([])
   add("assistant", { content: [text("Following up"), tool] })
-  expect(await progress()).toBe("Following up")
+  const followup = [["Following up", expect.any(Number)]]
+  expect(await progress()).toEqual(followup)
+  // Another recording belongs to the same request.
   add("user", { metadata: { voxpane: true } })
-  expect(await progress()).toBeNull()
+  expect(await progress()).toEqual(followup)
   add("user")
   add("assistant", { content: [text("Other conversation"), tool] })
-  expect(await progress()).toBeNull()
+  expect(await progress()).toEqual([])
 })
 
 test("only complete inline views supply a title", async () => {

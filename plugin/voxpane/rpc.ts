@@ -48,7 +48,11 @@ const status = S.Struct({
   busy: S.Boolean, question: S.NullOr(question),
 })
 const update = S.Struct({
-  ...status.fields, after: S.String, progressText: S.NullOr(text),
+  ...status.fields, after: S.String,
+  // What the agent said about its work, oldest first, in milliseconds since the request began.
+  progress: S.Array(S.Struct({ text, at: size })),
+  // Only for Voxpane 0.14.0, which shows just the latest message.
+  progressText: S.NullOr(text),
   // Milliseconds since the request began, while the conversation is busy.
   elapsed: S.NullOr(size),
   answers: S.Array(S.Struct({

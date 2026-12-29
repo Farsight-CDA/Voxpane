@@ -201,7 +201,7 @@ impl Connection {
             .extend(pages.iter().map(|p| p.snapshot.clone()));
         json!({"resume":resume,"pages":pages,
             "title":self.voice.title,"busy":self.voice.busy,"question":self.voice.question,
-            "progressText":self.voice.progress_text,"elapsed":self.voice.elapsed,"failedTurn":failed_turn,
+            "progress":self.voice.progress,"elapsed":self.voice.elapsed,"failedTurn":failed_turn,
             "lastAnswerId":self.voice.last_answer_id,"model":self.voice.model,
             "errors":errors,"upload":self.outbox.status()})
     }
@@ -517,7 +517,7 @@ impl Connection {
                     "title":self.voice.title, "model":self.voice.model,
                     "lastAnswerId":self.voice.last_answer_id,
                     "pages":pages, "question":self.voice.question,
-                    "progressText":self.voice.progress_text, "elapsed":self.voice.elapsed,
+                    "progress":self.voice.progress, "elapsed":self.voice.elapsed,
                     "busy":self.voice.busy, "upload":self.outbox.status(),
                     "elsewhere":self.elsewhere()
                 }))

@@ -5,7 +5,7 @@ import { swipe } from "./swipe"
 import { attachments, type Upload as Attachment } from "./attachments"
 import { questions, type Draft, type Question } from "./question"
 import { uploads, type Upload } from "./upload"
-import { duration, showProgress } from "./progress"
+import { duration, showProgress, type Progress } from "./progress"
 import { modelPicker, modelSummary } from "./modelPicker"
 import { startModels } from "./start"
 import { PAIR, bridge, pairingLink, problem, showProblem, showWaiting as showTarget, terminal, buttons, type ModelFailure, type Step } from "./connect"
@@ -17,7 +17,7 @@ const el = (id: string) => document.getElementById(id)!
 const button = (id: string) => el(id) as HTMLButtonElement
 declare const VOXPANE_VERSION: string
 el("version").textContent = VOXPANE_VERSION
-type Snapshot = { title: string; model: string; busy: boolean; state?: string; lastAnswerId: string; question?: Question | null; progressText?: string | null; elapsed?: number | null }
+type Snapshot = { title: string; model: string; busy: boolean; state?: string; lastAnswerId: string; question?: Question | null; progress?: Progress[]; elapsed?: number | null }
 type Session = { title: string; busy: boolean; state?: string; lastAnswerId?: string; unread: boolean; question?: string }
 let sessions = new Map<string, Session>()
 let recent: string[] = []
@@ -261,12 +261,12 @@ let pending = false
 let watching = false
 let followed = 0
 let sentAfter = 0
-let progress: string | null | undefined
-function workingState(active: boolean, progressText?: string | null, failure = false, since?: number) {
+let progress: Progress[] = []
+function workingState(active: boolean, messages: Progress[] = [], failure = false, since?: number) {
   if (active) workingSince = since ?? (working ? workingSince : Date.now())
   working = active
   failed = failure
-  progress = progressText
+  progress = messages
   if (!active) {
     if (!failed) watching = false
     followed = 0
@@ -283,7 +283,7 @@ function showWaiting() {
   waiting.classList.toggle("followup", followup)
   frame.inert = followup
   waitForAnswer(visible && (!pages.length || watching))
-  showProgress(waiting.hidden ? null : progress, !waiting.hidden && failed)
+  showProgress(waiting.hidden ? [] : progress, !waiting.hidden && failed)
   showPosition()
 }
 function showPosition() {
@@ -1236,7 +1236,7 @@ async function resume(id: string) {
     showUploads(history)
     if (pages.length) await show(pages.length - 1)
     status(ready ? "" : "Tap to enable the microphone")
-    workingState(history.busy, history.progressText, false, since(history))
+    workingState(history.busy, history.progress, false, since(history))
     asked.render(history.question, pages.length > 0)
     return true
   } catch (e) {
@@ -1387,7 +1387,7 @@ async function apply(update: Update, delayed: boolean, staleModel = delayed) {
   // Updates contain only new answers. Polling an idle session keeps its failure page.
   const active = update.busy || pendingSend
   const idle = !active && !update.pages.length && !update.errors.length
-  workingState(active, update.progressText, !!update.failedTurn || (failed && idle), update.since)
+  workingState(active, update.progress, !!update.failedTurn || (failed && idle), update.since)
   asked.render(update.question, pages.length > 0)
   status(update.errors.join(" · ") || blocked?.reason || (working || ready ? "" : "Tap to enable the microphone"))
   if (staleModel) stale = true

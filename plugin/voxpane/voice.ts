@@ -451,7 +451,7 @@ export async function readUpdate(client: OpenCodeClient, sessionID: string, afte
     if (info.time.idle === current.time.idle && info.time.busy === current.time.busy) {
       const model = current.model ? modelChoice(current.model) : ""
       const question = busy ? await pendingQuestion(client, sessionID, signal) : null
-      if ("progressText" in result && (!running || question)) result.progressText = null
+      if ("progress" in result && (!running || question)) Object.assign(result, { progress: [], progressText: null })
       return { ...result, ...(request && { since: busy ? since ?? null : null }),
         title: current.title ?? "", model, busy, owners, question }
     }
@@ -476,18 +476,17 @@ async function pendingQuestion(client: OpenCodeClient, sessionID: string, signal
 }
 
 // A step can spend most of its time waiting for a tool, before finish is set.
-// Never treat an unfinished final response as a progress message.
+// Never treat an unfinished final response as progress messages.
 function commentary(message: Extract<SessionMessageInfo, { type: "assistant" }>) {
-  if (message.error || (message.finish && message.finish !== "tool-calls")) return
+  if (message.error || (message.finish && message.finish !== "tool-calls")) return []
   const toolStep = message.finish === "tool-calls" || message.content.some(p => p.type === "tool")
-  for (let i = message.content.length - 1; i >= 0; i--) {
-    const part = message.content[i]
-    if (part.type !== "text" || !part.text.trim()) continue
+  return message.content.flatMap(part => {
+    if (part.type !== "text") return []
     const phase = part.native?.phase
-    if (phase === "final_answer" || (!toolStep && phase !== "commentary")) continue
+    if (phase === "final_answer" || (!toolStep && phase !== "commentary")) return []
     const text = part.text.trim()
-    if (!/^<(view|resume)\b/i.test(text)) return text
-  }
+    return text && !/^<(view|resume)\b/i.test(text) ? [text] : []
+  })
 }
 
 // A request begins with the first message after the previous turn. Messages sent before
@@ -546,7 +545,8 @@ async function completed(client: OpenCodeClient, sessionID: string, after: strin
   let voice = false
   let start: number | undefined
   let answered = true
-  let progressText: string | null = null
+  // The messages of the current request, until its answer. Clients rely on this list only growing.
+  let progress: { text: string, at: number }[] = []
   for (const [i, m] of messages.reverse().entries()) {
     if (answered && begins(m)) {
       start = m.time.created
@@ -554,10 +554,10 @@ async function completed(client: OpenCodeClient, sessionID: string, after: strin
     }
     start ??= m.time.created
     if (m.type === "user") {
-      progressText = null
       voice = m.metadata?.voxpane === true
+      if (!voice) progress = []
     } else if (stopped(m)) {
-      progressText = null
+      progress = []
       after = m.id
       answered = true
       if (!voice || i < known) continue
@@ -565,9 +565,10 @@ async function completed(client: OpenCodeClient, sessionID: string, after: strin
       const text = m.content.filter(p => p.type === "text").map(p => p.text).join("\n").trim()
       if (text) answers.push({ id: m.id, text, seconds, model: modelChoice(m.model) })
     } else if (m.type === "assistant" && voice) {
-      progressText = commentary(m) ?? progressText
+      const at = Math.max(0, m.time.created - start)
+      progress.push(...commentary(m).map(text => ({ text, at })))
     } else if (m.type === "idle") {
-      progressText = null
+      progress = []
       after = m.id
       answered = true
       if (voice && i >= known && m.outcome === "failed") answers.push({ id: m.id, text: "", model: "", seconds: 0 })
@@ -590,7 +591,8 @@ async function completed(client: OpenCodeClient, sessionID: string, after: strin
       return { ...answer, manifest }
     })))
   }
-  return { publishing, request: { start, answered }, after, answers: published, lastAnswerId, progressText }
+  return { publishing, request: { start, answered }, after, answers: published, lastAnswerId,
+    progress, progressText: progress.at(-1)?.text ?? null }
 }
 
 const modelPattern = /^([^/#\s]+)\/([^#\s]+)(?:#([^#\s]+))?$/
