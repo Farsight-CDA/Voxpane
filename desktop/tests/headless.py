@@ -357,7 +357,9 @@ try:
     time.sleep(1)
     # Configuring a conversation is local until the first recording.
     run("xdotool", "key", "--delay", "30", "ctrl+shift+k", "ctrl+shift+k")
-    eventually(lambda: run("xdotool", "getwindowname", run("xdotool", "getactivewindow")) == "Voxpane")
+    # No window is active for a moment while this one opens, which xdotool reports as an error.
+    eventually(lambda: subprocess.run(["xdotool", "getactivewindow", "getwindowname"],
+                                      capture_output=True, text=True).stdout.strip() == "Voxpane")
     # The window ignores Escape until it has loaded its models.
     color_region("compose", (39, 68, 76))
     keys("Escape")
