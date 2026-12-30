@@ -728,8 +728,13 @@ async function checkPdf(page, child) {
   assert.equal(await page.evaluate(() => displayed.hash), "#page=3")
   await page.evaluate(() => refresh())
   assert.equal(await page.locator("#title").textContent(), file.slice(4))
+  const origin = page.locator("#origin")
+  assert.equal(await origin.textContent(), "from Current answer")
+  assert.ok(await page.isVisible("#document") && await page.isHidden("header img"))
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/desktop-linked.png` })
   await page.click("#prev")
   await page.waitForFunction(() => !displayed.source)
+  assert.ok(await origin.isHidden() && await page.isHidden("#document"))
   assert.equal(await page.locator("#title").textContent(), "Current answer")
   // Escape leaves one page after the other, from the title bar or from the content.
   const open = (href, title) => page.evaluate(async ({ href, title }) => {
@@ -740,6 +745,7 @@ async function checkPdf(page, child) {
   const source = () => page.evaluate(() => displayed.source)
   await open("sub/costs.html", "Costs")
   assert.equal(await page.textContent("#title"), "Costs")
+  assert.equal(await origin.textContent(), "from Current answer")
   await open("long.pdf", "")
   assert.equal(await source(), "sub/long.pdf")
   await page.keyboard.press("Escape")

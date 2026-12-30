@@ -19,6 +19,11 @@ export function directPdf(html: string) {
   return { path, hash: url.hash }
 }
 
+// The title that an HTML page gives itself, or else its file name
+export function pageTitle(html: string, path: string) {
+  return new DOMParser().parseFromString(html, "text/html").title || path.slice(path.lastIndexOf("/") + 1, -5)
+}
+
 export function documentTitle(title: HTMLElement, path: string | null, fallback: string) {
   title.classList.toggle("pdf-title", isPdf(path))
   if (!isPdf(path)) {

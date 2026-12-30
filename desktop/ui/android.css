@@ -11,8 +11,8 @@ header button { background: transparent }
 #switcher, #attach, #settings { display: flex; align-items: center; gap: 8px; padding-inline: 4px }
 #switcher { min-width: 0; font-size: 17px; font-weight: 600; padding-block: 4px }
 .session-label { min-width: 0; text-align: left; line-height: 21px }
-#title, #currentModel { display: block; white-space: nowrap; text-overflow: ellipsis; overflow: hidden }
-#currentModel { color: #b9d8da; font-size: 12px; line-height: 16px; font-weight: 400 }
+#title, #currentModel, #origin { display: block; white-space: nowrap; text-overflow: ellipsis; overflow: hidden }
+#currentModel, #origin { color: #b9d8da; font-size: 12px; line-height: 16px; font-weight: 400 }
 #switcher svg, #attach svg, #settings svg { width: 20px; flex: none; stroke: #a4eff0; stroke-width: 1.8; fill: none; stroke-linecap: round }
 button, input, select { font: inherit; color: inherit; background: #222634; border: 0;
   border-radius: 14px; padding: 12px; min-height: 46px; max-width: 100% }
@@ -149,6 +149,9 @@ body.in-chat { background: #193438 }
   #switcher[aria-busy=true]::before, #sessions [aria-busy=true]::before { animation: none }
 }
 #conversation header #switcher { margin-right: auto }
+/* A page or PDF opened from the answer shows where it comes from. */
+#conversation.linked #currentModel, #conversation:not(.linked) :is(.document, #origin) { display: none }
+#switcher .document { stroke: #eef1f7; stroke-linejoin: round }
 #stage { position: relative; flex: 1; min-height: 0 }
 .splash { position: absolute; inset: 0; pointer-events: none; display: grid; place-content: center; justify-items: center;
   background: radial-gradient(circle at center, #241c36, #101218 220px) }

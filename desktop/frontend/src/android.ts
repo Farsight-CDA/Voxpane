@@ -1,6 +1,6 @@
 import { scrollToHash } from "./anchor"
 import { answerDocument } from "./answer"
-import { directPdf, documentTitle, isPdf } from "./document"
+import { directPdf, documentTitle, isPdf, pageTitle } from "./document"
 import { swipe } from "./swipe"
 import { attachments, type Upload as Attachment } from "./attachments"
 import { questions, type Draft, type Question } from "./question"
@@ -109,6 +109,8 @@ const unsent = () => [...elsewhere.values()].some(u => u.error)
 // Keep only snapshot paths and scroll positions, not another copy of each document.
 type Visit = { path: string | null; y: number }
 let trail: Visit[] = []
+// The title of the page that a link in the answer opened
+let linkedTitle = ""
 let index = 0
 let generation = 0
 let ready = false
@@ -292,6 +294,16 @@ function showPosition() {
   position.hidden = total < 2
   position.textContent = `${pending && watching ? total : index + 1}/${total}`
   position.classList.toggle("working", pending && !watching && !failed)
+  showTitle()
+}
+function showTitle() {
+  const page = pages[index]
+  const following = pending && watching
+  const linked = !!page && trail.length > 0 && !following
+  el("conversation").classList.toggle("linked", linked)
+  const heading = page?.title ?? sessions.get(current)?.title ?? ""
+  el("origin").textContent = linked ? `from ${heading}` : ""
+  if (page) documentTitle(el("title"), following ? null : pdfPath, linked && linkedTitle || heading)
 }
 function turn(delta: number) {
   if (pending && (watching ? delta < 0 : delta > 0 && index + 1 === pages.length)) {
@@ -1035,6 +1047,7 @@ function clearPages() {
   if (pdfPath) replaceFrame(null)
   frame.srcdoc = ""
   frame.hidden = el("position").hidden = true
+  el("conversation").classList.remove("linked")
   documentTitle(el("title"), null, "New conversation")
 }
 
@@ -1120,9 +1133,11 @@ async function withNavigationLock(action: () => Promise<void>) {
 
 async function navigate(i: number, history: Visit[], visit: Visit, hash = "") {
   const version = generation
-  const page = visit.path
-    ? { source: visit.path, html: isPdf(visit.path) ? "" : await invoke<string>("page", { index: i, path: visit.path }) }
-    : pages[i]
+  let page: Page = pages[i]
+  if (visit.path) {
+    const html = isPdf(visit.path) ? "" : await invoke<string>("page", { index: i, path: visit.path })
+    page = { source: visit.path, html, title: html && pageTitle(html, visit.path) }
+  }
   if (version === generation) await show(i, page, history, visit.y, hash)
 }
 
@@ -1163,7 +1178,7 @@ async function show(i: number, page = pages[i], history: Visit[] = [], y = 0, ha
   trail = history
   if (wasLinked !== (trail.length > 0)) registerBack()
   if (pdf || pdfPath) replaceFrame(pdf)
-  documentTitle(el("title"), pdf, pages[i].title ?? sessions.get(current)?.title ?? "")
+  linkedTitle = page.title ?? ""
   frame.hidden = false
   showPosition()
   if (pdf) {
@@ -1207,7 +1222,8 @@ function remember(id: string, info?: Snapshot) {
   }
   if (info && applySnapshot(id, info)) changed = true
   if (id === current) {
-    if (!pdfPath) el("title").textContent = pages[index]?.title ?? sessions.get(id)!.title
+    if (pages[index]) showTitle()
+    else el("title").textContent = sessions.get(id)!.title
     if (recent[0] !== id) recent = [id, ...recent.filter(s => s !== id)]
   }
   if (persist) saveSessions()

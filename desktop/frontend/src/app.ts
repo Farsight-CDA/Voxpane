@@ -3,7 +3,7 @@ import { PAIR, bridge, pairingLink, problem, showProblem, showWaiting, terminal,
 import { modelPicker, modelSummary } from "./modelPicker"
 import { startModels } from "./start"
 import { answerDocument } from "./answer"
-import { directPdf, documentTitle, isPdf } from "./document"
+import { directPdf, documentTitle, isPdf, pageTitle } from "./document"
 import { settingsTabs } from "./tabs"
 import { icon } from "./statusIcon"
 import { attachments } from "./attachments"
@@ -781,7 +781,10 @@ function scheduleLayout() {
 }
 function showTitle() {
   const page = following() ? undefined : displayed?.page
-  documentTitle($("title"), isPdf(page?.source) ? page!.source! : null, trail.length && page?.title || heading)
+  const linked = !!page && trail.length > 0
+  document.body.classList.toggle("linked", linked)
+  $("origin").textContent = linked ? `from ${heading}` : ""
+  documentTitle($("title"), isPdf(page?.source) ? page!.source! : null, linked && page.title || heading)
   if (displayed) document.title = $("title").textContent!
 }
 function updateNavigation() {
@@ -877,8 +880,7 @@ async function openPage({ index, path, hash }: { index: number; path: string; ha
   const bytes = await asset(index, path)
   if (request !== revision) return
   const html = new TextDecoder().decode(Uint8Array.from(atob(bytes), (c) => c.charCodeAt(0)))
-  const title = new DOMParser().parseFromString(html, "text/html").title || path.slice(path.lastIndexOf("/") + 1, -5)
-  return display({ html, source: path, title }, index, request, hash, history)
+  return display({ html, source: path, title: pageTitle(html, path) }, index, request, hash, history)
 }
 async function refresh(index: number | null = null, opened = false): Promise<void> {
   const request = ++revision
