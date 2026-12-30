@@ -115,6 +115,20 @@ pub fn reveal(app: &AppHandle, label: &str) {
     }
 }
 
+// The runtime can miss that a window with two webviews lost the focus, and then
+// reports it as focused until the user returns to it.
+#[cfg(windows)]
+fn in_use(w: &Popup) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    w.hwnd()
+        .is_ok_and(|hwnd| hwnd.0 == unsafe { GetForegroundWindow() })
+}
+
+#[cfg(not(windows))]
+fn in_use(w: &Popup) -> bool {
+    w.is_focused().unwrap_or(false)
+}
+
 // The card being recorded into, or else the focused one. Others coming forward
 // on their own stay behind it.
 fn front(app: &AppHandle, except: Option<&str>) -> Option<String> {
@@ -131,8 +145,7 @@ fn front(app: &AppHandle, except: Option<&str>) -> Option<String> {
     target
         .or_else(|| {
             cards.into_iter().find_map(|(label, picker)| {
-                let focused =
-                    picker || get(app, &label).is_some_and(|w| w.is_focused().unwrap_or(false));
+                let focused = picker || get(app, &label).is_some_and(|w| in_use(&w));
                 focused.then_some(label)
             })
         })
@@ -141,13 +154,16 @@ fn front(app: &AppHandle, except: Option<&str>) -> Option<String> {
 
 // Raise a popup without activating it, directly behind the front card if there is one.
 fn bring_forward(app: &AppHandle, label: &str, front: Option<String>) {
-    let front = {
+    let (front, pinned) = {
         let s = state(app);
         let pinned = |label: &str| s.cards.get(label).is_some_and(|c| c.view.pinned);
         // Another window group already determines the order. Inserting a normal
         // window behind a topmost one could make it topmost, too.
-        front.filter(|front| pinned(front) == pinned(label))
+        let front = front.filter(|front| pinned(front) == pinned(label));
+        (front, pinned(label))
     };
+    #[cfg(not(windows))]
+    let _ = pinned;
     let Some(popup) = get(app, label) else { return };
     let front = front.and_then(|label| get(app, &label));
     // Queue behind show and pin changes on the owning thread.
@@ -155,11 +171,19 @@ fn bring_forward(app: &AppHandle, label: &str, front: Option<String>) {
         #[cfg(windows)]
         {
             use windows_sys::Win32::UI::WindowsAndMessaging::{
-                SetWindowPos, HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+                GetWindowLongW, IsIconic, SetWindowPos, GWL_EXSTYLE, HWND_TOP, HWND_TOPMOST,
+                SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WS_EX_TOPMOST,
             };
+            // Behind a normal window, a pinned one would silently lose its pin.
+            // Behind a minimized one, it could end up below all others.
             let after = front
                 .and_then(|w| w.hwnd().ok())
-                .map_or(HWND_TOP, |hwnd| hwnd.0);
+                .map(|hwnd| hwnd.0)
+                .filter(|&hwnd| unsafe {
+                    let topmost = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0;
+                    topmost == pinned && IsIconic(hwnd) == 0
+                })
+                .unwrap_or(if pinned { HWND_TOPMOST } else { HWND_TOP });
             if let Ok(handle) = popup.hwnd() {
                 unsafe {
                     SetWindowPos(
@@ -185,6 +209,46 @@ fn bring_forward(app: &AppHandle, label: &str, front: Option<String>) {
         #[cfg(not(any(windows, target_os = "linux")))]
         let _ = (popup, front);
     });
+}
+
+// Windows of other apps coming to the front release waiting pins, too.
+#[cfg(windows)]
+pub fn watch_foreground(app: &AppHandle) {
+    use windows_sys::Win32::{
+        Foundation::HWND,
+        UI::{
+            Accessibility::{SetWinEventHook, HWINEVENTHOOK},
+            WindowsAndMessaging::{EVENT_SYSTEM_FOREGROUND, WINEVENT_OUTOFCONTEXT},
+        },
+    };
+    static APP: std::sync::OnceLock<AppHandle> = std::sync::OnceLock::new();
+    unsafe extern "system" fn changed(
+        _: HWINEVENTHOOK,
+        _: u32,
+        _: HWND,
+        _: i32,
+        _: i32,
+        _: u32,
+        _: u32,
+    ) {
+        if let Some(app) = APP.get() {
+            // This can run while the event loop is inside another call.
+            tauri::async_runtime::spawn(async move { release_pins(app) });
+        }
+    }
+    let _ = APP.set(app.clone());
+    // Windows removes the hook when this thread exits.
+    unsafe {
+        SetWinEventHook(
+            EVENT_SYSTEM_FOREGROUND,
+            EVENT_SYSTEM_FOREGROUND,
+            std::ptr::null_mut(),
+            Some(changed),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT,
+        );
+    }
 }
 
 // The front card changed. Reconsider the pins that had to wait for it.

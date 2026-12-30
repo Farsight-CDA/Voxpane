@@ -57,6 +57,9 @@ it, and check the attached PNG against the preview.
    Click inside the answer and navigate between answers; both the title bar and
    answer should stay tinted. Switch to another app and verify the tint clears
    even when pinned. Click the card, hold Mouse4 once and send a follow-up.
+   With the pin set to **When ready**, ask in two cards, activate one through the
+   taskbar without clicking into it and switch to a browser. Both must appear
+   above the browser when they finish, also with the other card minimized.
 5. Hide the busy card, reopen it from **Running sessions**, then press Stop.
    Verify that earlier answers remain available.
 6. Move the card between displays with different scaling. Resize horizontally,

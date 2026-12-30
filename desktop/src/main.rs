@@ -1084,6 +1084,8 @@ fn main() {
                     .map(|e| format!("Shortcut unavailable: {e}")),
                 ..Default::default()
             }));
+            #[cfg(windows)]
+            windows::watch_foreground(&handle);
             tray::install(&handle)?;
             let show = connection::setup(&handle)?;
             if show {
