@@ -78,6 +78,8 @@ interface Card extends Snapshot {
   model: string
   elapsed: number | null
   stopping: boolean
+  // The connection was lost during a request.
+  interrupted: boolean
   progress: import("./progress").Progress[]
   failedTurn: string | null
   question?: import("./question").Question | null

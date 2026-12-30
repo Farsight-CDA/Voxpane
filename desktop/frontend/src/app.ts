@@ -929,7 +929,8 @@ async function refresh(index: number | null = null, opened = false): Promise<voi
   const newFailure = !!s.failedTurn && s.failedTurn !== failedTurn
   failedTurn = s.failedTurn
   if (newFailure) watching = true
-  if (!running) {
+  // A lost connection only looks like the end of a request. Keep its progress open.
+  if (!running && !s.interrupted) {
     if (!failedTurn) watching = false
     followed = 0
   }
@@ -940,7 +941,7 @@ async function refresh(index: number | null = null, opened = false): Promise<voi
   }
   // Upload completion can arrive without another snapshot. Keep the first
   // answer area visible throughout the upload and the subsequent work.
-  const temporary = (running || !!failedTurn) && !s.question && !s.stopping && !upload.failed
+  const temporary = (running || !!failedTurn || (s.interrupted && watching)) && !s.question && !s.stopping && !upload.failed
   pending = temporary && s.count > 0
   const waiting = temporary && (!s.count || watching)
   $("waiting").hidden = !waiting

@@ -29,9 +29,9 @@ try {
         if (op === "recentModels") return new Promise(resolve => { window.showRecent = resolve })
         if (op === "model") window.choice = value
         if (cmd === "snapshot") return {
-          windows: true, session: "ses_demo", model: "test/fast", title: "Test", connected: true,
+          windows: true, session: "ses_demo", model: "test/fast", title: "Test", connected: !window.interrupted,
           pinned: !!window.pinned, manualPin: !!window.manualPin,
-          busy: false, progress: window.progress ?? [], failedTurn: window.failedTurn ?? null,
+          busy: false, interrupted: !!window.interrupted, progress: window.progress ?? [], failedTurn: window.failedTurn ?? null,
           models: [{ id: "test/fast", audio: true, variants: [], name: "Fast" }],
           question: window.pendingQuestion, upload: window.pendingUpload, elapsed: window.working || window.pendingQuestion || window.pendingUpload ? 42000 : null, count: window.noPage ? 0 : window.pages ?? 1, scroll: { 0: 260 }, index: window.noPage ? 0 : (window.pages ?? 1) - 1, listeningModel: "", status: "",
           page: window.noPage ? null : { html: window.answer ?? (shown === (window.pages ?? 1) - 1 ? null : "<p>Example</p>"), title: "Current answer", model: "test/fast", seconds: 3782.6 },
@@ -243,6 +243,23 @@ try {
     await turned("1 / 2", false)
     if (open) assert.equal(await page.locator("#next.working").count(), 1)
   }
+  // A lost connection keeps the progress open, also until the first update afterwards.
+  const connection = (interrupted, working) => page.evaluate(state => {
+    Object.assign(window, state)
+    return refresh()
+  }, { interrupted, working })
+  await page.click("#next")
+  await turned("2 / 2", true)
+  await connection(true, false)
+  await turned("2 / 2", true)
+  await connection(false, true)
+  await turned("2 / 2", true)
+  // Whoever reads the answer meanwhile stays there.
+  await connection(true, false)
+  await page.keyboard.press("ArrowLeft")
+  await page.waitForFunction(() => !layout.modal && document.querySelector("#waiting").hidden)
+  await connection(false, true)
+  await turned("1 / 2", false)
   // Without a new answer the last one returns.
   await page.click("#next")
   await turned("2 / 2", true)

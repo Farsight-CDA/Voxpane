@@ -215,6 +215,9 @@ fn followed(app: &AppHandle) -> (Vec<Value>, Vec<Followed>) {
     .unzip()
 }
 
+// How long the plugin may take to load again.
+const RELOAD: Duration = Duration::from_secs(3);
+
 // One request at a time follows all conversations. The server holds it until something is new.
 async fn listen(
     app: &AppHandle,
@@ -244,7 +247,7 @@ async fn listen(
     for label in labels {
         notify(app, &label);
     }
-    let mut failed = false;
+    let mut failed: Option<Instant> = None;
     loop {
         let hidden: Vec<_> = {
             let s = state(app);
@@ -257,22 +260,27 @@ async fn listen(
         let (requests, cards) = followed(app);
         let news = tokio::select! {
             // After a failure, a direct answer shows whether the server is back.
-            news = api.voice_updates(&requests, !failed) => news,
+            news = api.voice_updates(&requests, failed.is_none()) => news,
             () = WAKE.notified() => continue,
         };
         match news {
             Ok(items) => {
-                failed = false;
+                failed = None;
                 let updates = items.into_iter().filter_map(|item| {
                     let card = cards.iter().find(|c| item["id"] == *c.session)?;
                     Some(apply(app, card, item))
                 });
                 futures_util::future::join_all(updates).await;
             }
-            // A single lost request is no reason to disconnect.
-            Err(e) if failed || conversation::permanent(&e) => return Err(e),
+            // OpenCode can reload the plugin at any time. That is no reason to disconnect.
+            Err(e)
+                if conversation::permanent(&e)
+                    || failed.is_some_and(|since| since.elapsed() >= RELOAD) =>
+            {
+                return Err(e)
+            }
             Err(_) => {
-                failed = true;
+                failed.get_or_insert_with(Instant::now);
                 tokio::time::sleep(Duration::from_millis(250)).await;
             }
         }
@@ -318,6 +326,11 @@ impl Card {
         !self.model.is_empty() && self.session.is_none() && !self.busy && self.outbox.is_empty()
     }
 
+    // The connection was lost during a request, and its state is unknown until the next update.
+    fn interrupted(&self) -> bool {
+        self.status == "Disconnected"
+    }
+
     fn desired_pin(&self) -> bool {
         self.view.manual_pin.unwrap_or_else(|| self.automatic_pin())
     }
@@ -325,7 +338,7 @@ impl Card {
     // Return to the mode once it agrees with the user's choice. A lost
     // connection only looks like the end of a turn, so it doesn't count.
     fn settle_pin(&mut self) {
-        if self.status != "Disconnected" {
+        if !self.interrupted() {
             let automatic = self.automatic_pin();
             self.view.manual_pin.take_if(|manual| *manual == automatic);
         }
@@ -361,7 +374,7 @@ impl Card {
         if update.busy || advanced {
             self.failed_turn = failed_turn;
         }
-        if advanced || self.status == "Disconnected" {
+        if advanced || self.interrupted() {
             self.status = errors.join("\n");
         }
         if let Some(title) = update.title() {
