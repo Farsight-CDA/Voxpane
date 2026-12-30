@@ -1242,6 +1242,10 @@ async fn run(window: &Popup, op: &str, value: Value) -> Result<Value> {
         crate::content::display(window, &value)?;
         return Ok(Value::Null);
     }
+    if op == "zoom" {
+        crate::content::zoom(window, &value)?;
+        return Ok(Value::Null);
+    }
     if op == "drag" {
         window.start_dragging()?;
         return Ok(Value::Null);

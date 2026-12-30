@@ -93,6 +93,7 @@ interface Card extends Snapshot {
 export type ContentEvent =
   | { type: "ready" | "size"; height: number }
   | { type: "scroll"; y: number }
+  | { type: "zoom"; zoom: number }
   | { type: "key"; key: string }
   | { type: "follow"; href: string; download: boolean }
 
@@ -142,6 +143,7 @@ type Actions = {
   link: [url: string]
   resume: [index: number]
   resize: [direction: string]
+  zoom: [step: number]
   model: [selection: string]
   listeningModel: [selection: string]
   drag: []
@@ -163,6 +165,17 @@ declare global {
     contentEvent(request: number, event: ContentEvent): Promise<void>
     // In an answer whose window is about to change its width.
     answerWidth?: number
+    // The zoom that this window already uses for its answers.
+    answerZoom?: number
+    zoomAnswer(step: number, x?: number, y?: number): void
+    // Set by the PDF viewer on the desktop once the document is open.
+    pdfView?: {
+      // The height at which the window shows the pages at their actual size.
+      height(): number
+      // The page and the place on it, regardless of its size on the screen.
+      position(): number
+      zoom(step: number, x?: number, y?: number): void
+    }
     started(caption: string | null): void
   }
 }

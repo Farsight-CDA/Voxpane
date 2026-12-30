@@ -10,6 +10,7 @@ import { attachments } from "./attachments"
 import { questions, type Draft } from "./question"
 import { uploads, type Upload } from "./upload"
 import { duration, showProgress } from "./progress"
+import { keyStep } from "./zoom"
 
 function $(id: "modifierDelay" | "feedbackDelay" | "feedbackRange" | "escapeDelay" | "escapeRange" | "link" | "launch" | "newName" | "profileName"): HTMLInputElement
 function $(id: "mic" | "quality" | "alwaysOnTop"): HTMLSelectElement
@@ -841,6 +842,12 @@ function keys(e: KeyboardEvent) {
       if (initialized) closeWindow()
       else action("escape").catch(error)
     }
+    return
+  }
+  const step = keyStep(e)
+  if (step !== undefined && !initialized) {
+    e.preventDefault()
+    if (displayed && !modal() && !following()) action("zoom", step).catch(error)
     return
   }
   if (initialized || e.target instanceof HTMLSelectElement || compose.contains(document.activeElement)) return

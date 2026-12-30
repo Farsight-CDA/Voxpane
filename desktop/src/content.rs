@@ -26,6 +26,8 @@ pub struct Content {
     modal: bool,
     // The width of the window once the loading answer has its height.
     width: Option<f64>,
+    // Chosen by the user for all HTML answers of this card. The PDF viewer has its own.
+    zoom: Option<f64>,
 }
 
 impl Content {
@@ -126,6 +128,23 @@ fn loading_width(window: &Window) -> Option<f64> {
     let s = state(window.app_handle());
     let width = s.cards.get(window.label())?.content.width?;
     Some(width - 2. * EDGE)
+}
+
+// The zoom of the current document, unless the user never changed it.
+fn answer_zoom(window: &Window) -> Option<f64> {
+    let s = state(window.app_handle());
+    let content = &s.cards.get(window.label())?.content;
+    let pdf = content.document.as_ref()?.pdf.is_some();
+    content.zoom.map(|zoom| if pdf { 1. } else { zoom })
+}
+
+// The shell has the keyboard until the user clicks the answer.
+pub fn zoom(window: &Window, step: &Value) -> Result<()> {
+    let step = step.as_f64().context("Missing step")?;
+    if let Some(view) = window.get_webview(&format!("answer-{}", window.label())) {
+        view.eval(format!("window.zoomAnswer?.({step})"))?;
+    }
+    Ok(())
 }
 
 pub fn settle_width(window: &Window) -> Result<()> {
@@ -293,6 +312,10 @@ pub fn display(window: &Window, value: &Value) -> Result<()> {
             })
             .on_page_load(|view, load| {
                 if load.event() == PageLoadEvent::Started {
+                    // The view keeps its zoom when it loads another document.
+                    if let Some(zoom) = answer_zoom(&view.window()) {
+                        let _ = view.set_zoom(zoom);
+                    }
                     let _ = prepare_width(&view.window());
                 } else {
                     crate::windows::set_card_focus(
@@ -301,6 +324,9 @@ pub fn display(window: &Window, value: &Value) -> Result<()> {
                     );
                     if let Some(width) = loading_width(&view.window()) {
                         let _ = view.eval(format!("window.answerWidth={width}"));
+                    }
+                    if let Some(zoom) = answer_zoom(&view.window()) {
+                        let _ = view.eval(format!("window.answerZoom={zoom}"));
                     }
                     let _ = view.eval(include_str!("../ui/dist/content.js"));
                 }
@@ -332,6 +358,18 @@ pub fn event(view: &Webview, op: &str, value: Value) -> Result<Value> {
         let revision = doc.revision;
         let position =
             (value["type"] == "ready").then(|| serde_json::json!({"y": doc.y, "hash": doc.hash}));
+        if value["type"] == "zoom" {
+            ensure!(doc.pdf.is_none(), "HTML only");
+            let zoom = value["zoom"]
+                .as_f64()
+                .context("Missing zoom")?
+                .clamp(0.5, 5.);
+            let card = s.cards.get_mut(window.label()).context("Closed")?;
+            card.content.zoom = Some(zoom);
+            drop(s);
+            view.set_zoom(zoom)?;
+            return Ok(Value::Null);
+        }
         // Don't round-trip through the shell while the hotkey may be released.
         if value["type"] == "key"
             && value["key"] == "Escape"

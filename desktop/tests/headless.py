@@ -495,8 +495,26 @@ try:
     window=activate(x,y)
     assert pinned(window), "Restoration should pin a finished answer by default"
     color_region("detail", (255,113,52))
+    # Zoom the native view with the keyboard in the title bar and then in the answer.
+    def stripe():
+        image = until("zoom", lambda image: image)
+        rows = [i // image.width for i, rgb in enumerate(image.get_flattened_data()) if rgb == (255,113,52)]
+        return rows[-1] - rows[0] + 1 if rows else 0
+    normal = stripe()
+    geo = geometry(window)
+    activate(int(geo["X"]) + 200, int(geo["Y"]) + 23)
+    keys("ctrl+plus", "ctrl+plus")
+    eventually(lambda: stripe() > 1.25 * normal)
+    # The color is a link, so click next to it.
+    activate(int(geo["X"]) + 12, color_region("zoomed", (255,113,52))[1])
+    keys("ctrl+minus")
+    eventually(lambda: normal < stripe() < 1.25 * normal)
+    keys("ctrl+0")
+    eventually(lambda: stripe() == normal)
     activate(*color_region("pdf-link", (34,204,102)))
     color_region("pdf", (255,0,0))
+    keys("ctrl+plus", "ctrl+plus", "ctrl+0")
+    color_region("pdf-reset", (255,0,0))
     navigate(window,False)
     color_region("pdf-back", (255,113,52))
     # Open an earlier conversation by voice, then close only that one.

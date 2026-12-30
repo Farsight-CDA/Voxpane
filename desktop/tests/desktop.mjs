@@ -674,6 +674,24 @@ try {
   assert.equal(await child.locator("#panel").isVisible(), false)
   await child.getByText("Show").click()
   await child.locator("#panel:target").waitFor()
+  // Ctrl zooms the native view, and the window learns the height at the new size.
+  await child.evaluate(() => {
+    window.sent = []
+    window.__TAURI_INTERNALS__.invoke = async (_, { value }) => { sent.push(value) }
+  })
+  const zooms = () => child.evaluate(() => sent.splice(0).filter(e => e.type === "zoom").map(e => e.zoom))
+  await child.keyboard.press("Control++")
+  const [larger] = await zooms()
+  assert.ok(larger > 1.1 && larger < 1.2)
+  await child.waitForFunction(zoom => sent.some(e => e.type === "size" &&
+    Math.abs(e.height - document.body.getBoundingClientRect().height * zoom) <= 1), larger)
+  await child.keyboard.down("Control")
+  await child.mouse.wheel(0, 100)
+  await child.keyboard.up("Control")
+  await child.waitForFunction(() => sent.some(e => e.type === "zoom"))
+  assert.ok((await zooms()).at(-1) < larger)
+  await child.keyboard.press("Control+0")
+  assert.deepEqual(await zooms(), [1])
   assert.equal(await child.evaluate(() => history.length), historyLength)
   await checkPdf(page, child)
   console.log("Passed: Windows mouse hold, focus changes, file selection, outside dismissal, questions, uploads, anchors and PDFs")
@@ -732,7 +750,60 @@ async function checkPdf(page, child) {
   await child.mouse.move(box.x + box.width - 1, box.y + box.height / 2, { steps: 10 })
   await child.mouse.up()
   assert.equal(await child.evaluate(() => getSelection().toString()), "Sample text on page 3")
+  // The whole page is visible, in the middle of the window.
+  const sheet = number => child.locator(`section[data-index="${number - 1}"]`).boundingBox()
+  const { width, height } = child.viewportSize()
+  const whole = await sheet(3)
+  assert.ok(Math.abs(whole.y - 8) < 1 && Math.abs(whole.height - (height - 16)) < 1, JSON.stringify(whole))
+  assert.ok(Math.abs(whole.x + whole.width / 2 - width / 2) < 10)
+  if (process.env.SHOTS) await child.screenshot({ path: `${process.env.SHOTS}/desktop-pdf.png` })
+  // Zooming keeps the spot under the pointer and sharpens the page.
+  const spot = async () => {
+    const page = await sheet(3)
+    return [(500 - page.x) / page.width, (300 - page.y) / page.height]
+  }
+  const before = await spot()
+  await child.mouse.move(500, 300)
+  await child.keyboard.down("Control")
+  for (let i = 0; i < 8; i++) await child.mouse.wheel(0, -100)
+  await child.keyboard.up("Control")
+  await child.waitForFunction(width => document.querySelector('[data-index="2"] canvas')?.width > 2 * width, whole.width)
+  const large = await sheet(3)
+  assert.ok(large.width > width)
+  // A page that fits is centered, so only the height stays the same until it is wider than the window.
+  const during = await spot()
+  assert.ok(Math.abs(during[1] - before[1]) < .01, `${before} ${during}`)
+  const words = await line.boundingBox()
+  assert.ok(Math.abs(words.width / box.width - large.width / whole.width) < .1)
+  if (process.env.SHOTS) await child.screenshot({ path: `${process.env.SHOTS}/desktop-pdf-zoomed.png` })
+  await child.keyboard.down("Control")
+  await child.mouse.wheel(0, -100)
+  await child.keyboard.up("Control")
+  await child.waitForFunction(width => document.querySelector('[data-index="2"]').clientWidth > 1.1 * width, large.width)
+  for (const [i, value] of (await spot()).entries()) assert.ok(Math.abs(value - during[i]) < .01, `${during} ${value}`)
+  await child.keyboard.press("Control+0")
+  assert.ok(Math.abs((await sheet(3)).height - whole.height) < 1)
+  // A low window keeps the text readable, and a narrow one never cuts off the page.
+  await child.setViewportSize({ width: 1280, height: 400 })
+  await child.waitForFunction(() => Math.abs(document.querySelector("section").getBoundingClientRect().height - 640) < 1)
+  await child.setViewportSize({ width: 320, height: 400 })
+  await child.waitForFunction(() => Math.abs(document.querySelector("section").getBoundingClientRect().width - 304) < 16)
+  assert.ok(await child.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth))
+  await child.setViewportSize({ width, height })
   await child.evaluate(() => window.scrollTo(0, document.body.scrollHeight))
   await child.getByText("Sample text on page 20", { exact: true }).waitFor()
   assert.equal(await child.evaluate(() => getSelection().toString()), "Sample text on page 3")
+  // Another window size does not change the place where the user continues to read.
+  const place = await child.evaluate(() => {
+    window.scrollTo(0, document.querySelector('[data-index="6"]').offsetTop + 200)
+    return pdfView.position()
+  })
+  assert.equal(Math.floor(place / 10_000), 6)
+  await child.setViewportSize({ width: 700, height: 900 })
+  await child.goto("https://answer.localhost/pdf/viewer.html")
+  await child.evaluate(y => {
+    window.__TAURI_INTERNALS__ = { invoke: async (_, { value }) => value.type === "ready" ? { y, hash: "" } : null }
+  }, place)
+  await child.evaluate(await readFile(new URL("../ui/dist/content.js", import.meta.url), "utf8"))
+  await child.waitForFunction(place => window.pdfView && Math.abs(pdfView.position() - place) < 30, place)
 }
