@@ -1246,10 +1246,12 @@ async fn run(window: &Popup, op: &str, value: Value) -> Result<Value> {
         window.start_dragging()?;
         return Ok(Value::Null);
     }
-    if op == "escape" && state(app).cancel_recording(&app.state()) {
+    // Escape is easily pressed by accident, so it never closes a conversation.
+    if op == "escape" {
+        state(app).cancel_recording(&app.state());
         return Ok(Value::Null);
     }
-    if matches!(op, "close" | "escape") {
+    if op == "close" {
         if !hide_sending(app, label) {
             window.destroy()?;
         }

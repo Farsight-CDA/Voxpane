@@ -44,7 +44,7 @@ it, and check the attached PNG against the preview.
    Verify that the indicator disappears and no answer arrives after release.
    Repeat in an open card with focus on the title bar and then on the answer.
    Hold Escape through key repeat. The card must stay open. Press Escape
-   again after releasing the shortcut to close it.
+   again after releasing the shortcut. The card must still stay open.
 3. Bind Mouse4 with **Click, then hold**. Try a single press, a long hold,
    and a tap followed by a hold. Check pass-through in the foreground app.
    Repeat with F13 forwarding and verify that releasing Mouse4 releases F13.

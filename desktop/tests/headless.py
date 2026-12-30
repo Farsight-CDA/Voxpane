@@ -322,6 +322,11 @@ def geometry(window):
 def toggle_pin(window):
     geo = geometry(window)
     x = int(geo["X"]) + int(geo["WIDTH"]) - 62
+def close(window):
+    geo = geometry(window)
+    run("xdotool", "mousemove", str(int(geo["X"]) + int(geo["WIDTH"]) - 24), str(int(geo["Y"]) + 23), "click", "1")
+    time.sleep(.35)
+
     activate(x, int(geo["Y"]) + 23)
 
 def navigate(window,forward):
@@ -360,7 +365,10 @@ try:
     # No window is active for a moment while this one opens, which xdotool reports as an error.
     eventually(lambda: subprocess.run(["xdotool", "getactivewindow", "getwindowname"],
                                       capture_output=True, text=True).stdout.strip() == "Voxpane")
-    # The window ignores Escape until it has loaded its models.
+    window = run("xdotool", "getactivewindow")
+    # Escape leaves the window open.
+    assert run("xdotool", "getactivewindow") == window
+    close(window)
     color_region("compose", (39, 68, 76))
     keys("Escape")
     # Silence is not sent.
@@ -390,6 +398,9 @@ try:
     run("xdotool", "keydown", "Escape", "keyup", "ctrl+shift+k", "keyup", "Escape")
     eventually(lambda: not recording())
     time.sleep(.5)
+    # Without a recording it does nothing.
+    keys("Escape")
+    assert run("xdotool", "getactivewindow") == window
     assert run("xdotool", "getactivewindow") == window
     assert calls.count("voice_send") == 1, calls
     # Change the reasoning level while the first turn is still busy.
@@ -514,7 +525,7 @@ try:
     run("xdotool", "windowactivate", "--sync", window)
     eventually(lambda: pinned(window))
     run("xdotool", "windowactivate", "--sync", history)
-    keys("Escape")
+    close(history)
     lists = list((home / ".local/share/de.farsight-cda.voxpane/sessions").glob("*.json"))
     assert len(lists) == 1
     eventually(lambda: json.loads(lists[0].read_text()) == [session])
@@ -534,7 +545,7 @@ try:
     record()
     until("not-sent", warning)
     assert len(rejected) == 1 and not resent
-    keys("Escape")
+    close(window)
     time.sleep(.5)
     found = until("close-warning", warning)
     # Nothing but this window has the recording, so an update has to wait for it.
@@ -553,7 +564,7 @@ try:
     window = activate(*color_region("updated", (33,133,239)))
     working.set()
     eventually(lambda: not pinned(window))
-    keys("Escape")
+    close(window)
     eventually(lambda: json.loads(lists[0].read_text()) == [])
     eventually(lambda: followed == [])
     assert launch(1).wait(timeout=10) == 0 and version() == "3"
