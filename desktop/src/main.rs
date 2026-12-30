@@ -101,13 +101,14 @@ struct Card {
     session: Option<String>,
     model: String,
     pages: Vec<Page>,
-    failed_turn: Option<String>,
+    failed_turn: Option<conversation::Failure>,
     status: String,
+    // The connection was lost during a request, and its state is unknown until the next update.
+    interrupted: bool,
     busy: bool,
     started: Option<std::time::Instant>,
     outbox: Outbox,
     stopping: bool,
-    stop_notice: Option<&'static str>,
     voice: client::VoiceUpdate,
     // Closed, but still sending. OpenCode continues without us after that.
     hidden: bool,
@@ -287,6 +288,9 @@ async fn listen(
     }
 }
 
+// The user does not want to wait for the next attempt. Only reaches one that is already waiting.
+static RECONNECT: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
 // Connecting has already loaded the models. Load them again only after a reconnect.
 async fn network(app: AppHandle, connection: Client, mut catalog: Option<Catalog>) {
     let mut attempt = 0;
@@ -299,14 +303,18 @@ async fn network(app: AppHandle, connection: Client, mut catalog: Option<Catalog
         if state(&app).client.is_some() {
             attempt = 0;
         }
-        connection::offline(&app);
         let delay = conversation::reconnect_delay(attempt);
         let until = std::time::Instant::now() + delay;
         state(&app).progress.retry = Some(until);
+        connection::offline(&app);
         tray::countdown(&app, until);
-        tokio::time::sleep(delay).await;
+        tokio::select! {
+            () = tokio::time::sleep(delay) => {},
+            () = RECONNECT.notified() => {},
+        }
         state(&app).progress.retry = None;
         tray::refresh(&app);
+        windows::notify_cards(&app);
         attempt = attempt.saturating_add(1);
     }
 }
@@ -326,11 +334,6 @@ impl Card {
         !self.model.is_empty() && self.session.is_none() && !self.busy && self.outbox.is_empty()
     }
 
-    // The connection was lost during a request, and its state is unknown until the next update.
-    fn interrupted(&self) -> bool {
-        self.status == "Disconnected"
-    }
-
     fn desired_pin(&self) -> bool {
         self.view.manual_pin.unwrap_or_else(|| self.automatic_pin())
     }
@@ -338,7 +341,7 @@ impl Card {
     // Return to the mode once it agrees with the user's choice. A lost
     // connection only looks like the end of a turn, so it doesn't count.
     fn settle_pin(&mut self) {
-        if !self.interrupted() {
+        if !self.interrupted {
             let automatic = self.automatic_pin();
             self.view.manual_pin.take_if(|manual| *manual == automatic);
         }
@@ -358,23 +361,23 @@ impl Card {
         WAKE.notify_one();
     }
 
-    fn update(&mut self, changes: conversation::Changes) {
+    fn update(&mut self, changes: conversation::Changes, errors: Vec<String>) {
         let conversation::Changes {
             update,
             pages,
             failed_turn,
-            errors,
             ..
         } = changes;
         let advanced = self.voice.after != update.after;
         if !pages.is_empty() || failed_turn.is_some() {
             self.pages.extend(pages);
             self.view.index = self.pages.len().saturating_sub(1);
-        }
-        if update.busy || advanced {
             self.failed_turn = failed_turn;
+        } else if update.busy || advanced {
+            // The turn of an unreadable answer can still be ending.
+            self.failed_turn.take_if(|f| !f.unreadable);
         }
-        if advanced || self.interrupted() {
+        if std::mem::take(&mut self.interrupted) || advanced {
             self.status = errors.join("\n");
         }
         if let Some(title) = update.title() {
@@ -409,7 +412,6 @@ impl Card {
             self.started = None;
             self.voice.elapsed = None;
             self.stopping = false;
-            self.stop_notice = None;
         }
     }
 }
@@ -535,10 +537,11 @@ async fn apply(app: &AppHandle, card: &Followed, item: Value) {
     } = card;
     let known = item["state"].as_str().unwrap_or_default().to_owned();
     let mut changes = conversation::Changes::read(item);
+    let mut errors = vec![];
     if let Ok(changes) = &mut changes {
         for id in std::mem::take(&mut changes.resume) {
             if let Err(e) = windows::restore(app, &id, label).await {
-                changes.errors.push(e.to_string());
+                errors.push(e.to_string());
             }
         }
     }
@@ -556,10 +559,11 @@ async fn apply(app: &AppHandle, card: &Followed, item: Value) {
             return c.refresh();
         }
         match changes {
-            Ok(changes) => c.update(changes),
+            Ok(changes) => c.update(changes, errors),
             Err(e) => {
                 c.voice.state = known;
                 c.activity(false);
+                c.interrupted = false;
                 c.status = e.to_string();
             }
         }
@@ -577,6 +581,7 @@ fn settle(app: &AppHandle, label: &str) {
                     && !c.composing()
                     && c.pages.is_empty()
                     && c.failed_turn.is_none()
+                    && !c.interrupted
                     && c.status.is_empty()))
     });
     if !close {
@@ -605,8 +610,7 @@ async fn stop(app: AppHandle, label: String) {
     };
     if let Some(c) = state(&app).cards.get_mut(&label) {
         c.stopping = false;
-        // Refresh even on timeout. A completed stop clears the notice.
-        c.stop_notice = notice;
+        // Refresh even on timeout.
         if c.session.is_some() {
             c.refresh();
         } else {
@@ -614,6 +618,36 @@ async fn stop(app: AppHandle, label: String) {
         }
     }
     settle(&app, &label);
+    if let Some(notice) = notice {
+        windows::emit(&app, &label, "notice", &json!(notice));
+    }
+}
+
+// Continue after a failed request without another recording.
+async fn try_again(app: &AppHandle, label: &str) -> Result<()> {
+    let api = connected(app)?;
+    let (session, id) = {
+        let s = state(app);
+        let card = s.cards.get(label).context("Card closed")?;
+        let failure = card.failed_turn.as_ref().filter(|_| !card.busy);
+        (
+            card.session.clone().context("Missing conversation")?,
+            failure.context("Nothing to try again")?.id.clone(),
+        )
+    };
+    if let Err(e) = api.retry(&session, &id).await {
+        anyhow::bail!("Could not try again · {}", outbox::describe(&e));
+    }
+    if let Some(card) = state(app).cards.get_mut(label) {
+        // An update may have arrived meanwhile.
+        if card.failed_turn.take_if(|f| f.id == id).is_some() {
+            card.status.clear();
+            card.activity(true);
+        }
+        card.refresh();
+    }
+    notify(app, label);
+    Ok(())
 }
 
 fn submit(
@@ -651,7 +685,7 @@ fn submit(
         let card = s.cards.get_mut(&label).context("Card closed")?;
         recording.files = std::mem::take(&mut card.files);
         card.status.clear();
-        card.stop_notice = None;
+        card.interrupted = false;
         card.failed_turn = None;
         card.closing = false;
         card.outbox.clone()

@@ -43,6 +43,8 @@ const question = S.Struct({
     options: S.Array(S.Struct({ value: S.String, text: S.String })),
   })),
 })
+// Asks again after a failed request, or for an answer that could not be displayed.
+const voiceRetry = S.Struct({ sessionId: text, id: text })
 const status = S.Struct({
   id: text, state: text, title: S.String, model: S.String, lastAnswerId: S.String,
   busy: S.Boolean, question: S.NullOr(question),
@@ -57,6 +59,8 @@ const update = S.Struct({
   elapsed: S.NullOr(size),
   answers: S.Array(S.Struct({
     id: text, text: S.String, model: S.String, seconds: S.Finite, manifest: S.NullOr(manifest),
+    // Why the request failed. Its text is empty.
+    error: S.optionalKey(text),
   })),
 })
 const failure = S.Struct({ id: text, state: text, error: text, deleted: S.optionalKey(S.Boolean) })
@@ -72,6 +76,7 @@ export type ModelInfo = typeof modelInfo.Type
 export type Catalog = typeof catalog.Type
 export type Content = typeof content.Type
 export type VoiceSend = typeof voiceSend.Type
+export type VoiceRetry = typeof voiceRetry.Type
 export type UpdateRequest = typeof updateRequest.Type
 export type UpdateRequests = typeof updateRequests.Type
 export type CreateSession = typeof createSession.Type
@@ -87,6 +92,7 @@ export const rpc = Rpc.define({
         S.Struct({ missing: S.Array(text) }),
       ])),
     },
+    voice_retry: { input: strict(voiceRetry), output: empty },
     voice_update: {
       input: strict(updateRequests),
       output: strict(S.Struct({ sessions: S.Array(S.Union([update, status, failure])) })),

@@ -86,29 +86,41 @@
 @keyframes message { from { opacity: 0 } }
 #waiting.failed { background: var(--paper, #101218) }
 #waiting.failed > :not(#turnError) { display: none }
-#turnError {
+.trouble {
   display: grid;
   justify-items: center;
-  gap: 14px;
+  gap: 6px;
+  max-width: 460px;
   padding: 0 20px;
-  color: var(--ink, #eef1f7);
-  font: 550 18px/1.42 system-ui, sans-serif;
-  letter-spacing: -.3px;
+  color: var(--secondary, #b5bed1);
+  font: 13.5px/1.4 system-ui, sans-serif;
   text-align: center;
   text-wrap: balance;
+  overflow-wrap: anywhere;
 }
+.trouble b { color: var(--ink, #eef1f7); font-size: 17px; font-weight: 550; letter-spacing: -.3px }
+/* A provider can send a whole page as its reason. The title attribute has all of it. */
+.trouble span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden }
+.trouble :is(span, button):empty { display: none }
+.trouble button { color: var(--ink, #eef1f7); margin-top: 6px; padding: 5px 14px; font-weight: 600; pointer-events: auto }
 #turnError::before {
   content: "!";
   display: grid;
   place-items: center;
   width: 29px;
   height: 29px;
+  margin-bottom: 4px;
   border: 2px solid;
   border-radius: 50%;
   color: #ffb591;
   font: 500 20px/1 system-ui, sans-serif;
 }
-#stage #turnError { max-width: 280px; padding-bottom: 50px; font-size: 19px }
+#stage #turnError { max-width: 320px; padding-bottom: 50px; font-size: 14.5px }
+#stage #turnError b { font-size: 19px }
+#stage #turnError button { min-height: 44px; padding: 0 22px; font-size: 15px }
+/* Nothing is known about the progress until the connection is back. */
+.offline :is(.mark, .mark img, #now svg) { animation-play-state: paused }
+.offline .mark { opacity: .5 }
 /* The page after the last answer shows what OpenCode is doing. */
 #next.working { position: relative }
 #next.working::after {

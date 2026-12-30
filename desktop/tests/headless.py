@@ -247,6 +247,11 @@ def until(name, check):
             return result
         time.sleep(.2)
 
+amber = (255, 200, 112)
+def warning(image):
+    found = [(i % image.width, i // image.width) for i, rgb in enumerate(image.get_flattened_data()) if rgb == amber]
+    return found if len(found) > 40 else None
+
 def eventually(check):
     end = time.monotonic() + 10
     while not (result := check()):
@@ -454,7 +459,8 @@ try:
     # background answer from the checkpoint, without replaying the prompt.
     offline.set()
     background_done.set()
-    time.sleep(2)
+    # Only a longer outage disconnects. The footer then says so.
+    until("outage", warning)
     offline.clear()
     color_region("reconnected", (18,120,171))
     navigate(window,False)
@@ -565,10 +571,6 @@ try:
     window = activate(*color_region("cold-start", (33,133,239)))
     assert calls.count("restore_session") == 2 and calls.count("voice_send") == 4, calls
     # A recording that could not be sent stays in the window until it was sent.
-    amber = (255, 200, 112)
-    def warning(image):
-        found = [(i % image.width, i // image.width) for i, rgb in enumerate(image.get_flattened_data()) if rgb == amber]
-        return found if len(found) > 40 else None
     fail_prompt.set()
     record()
     until("not-sent", warning)

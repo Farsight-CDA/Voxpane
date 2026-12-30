@@ -327,11 +327,17 @@ body:not([data-hold]) .hold-target, [data-hold=locked] #lock { display: none }
 /* A slim row of its own. The title bar has no room to spare next to a long title. */
 #uploadBar { display: flex; align-items: center; flex: none; height: 44px; padding: 0 4px 0 14px; background: #191c23; border-bottom: 1px solid #ffffff14 }
 body:not(.unsent) #uploadBar { display: none }
+/* The same row while the connection is down. An unsent recording matters more. */
+#linkBar { display: flex; align-items: center; flex: none; height: 44px; padding: 0 4px 0 14px; background: #191c23; border-bottom: 1px solid #ffffff14 }
+body:not(.offline) #linkBar, .unsent #linkBar { display: none }
+#linkNote { flex: 1; min-width: 0; font-size: 13px; color: #ffc870; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+#linkFix { min-height: 44px; padding: 0 12px; background: transparent; font-size: 14px; font-weight: 600 }
+#linkFix:empty { display: none }
 #uploadNote { flex: 1; font-size: 13px }
 #upload { gap: 0 }
 #upload button { min-height: 44px; min-width: 44px; padding: 0 10px; background: transparent; font-size: 14px }
 #conversation #upload svg { width: 18px }
-.unsent #conversation #question:not(.collapsed) { top: 94px }
+:is(.unsent, .offline) #conversation #question:not(.collapsed) { top: 94px }
 footer { z-index: 2; text-align: center; font-size: 14px; padding: 8px 14px; pointer-events: none }
 body.in-chat footer { position: fixed; top: calc(max(32px, env(safe-area-inset-top)) + 56px); left: 50%;
   transform: translateX(-50%); background: #101218ed; border-radius: 18px; width: max-content; max-width: 82% }
@@ -341,5 +347,5 @@ body[data-hold=discard] footer { background: #452531; color: #ffb1b1 }
 body[data-hold=lock] footer { background: #17363b; color: #a4eff0 }
 body[data-hold=locked] footer { color: #f4f6ff; font-variant-numeric: tabular-nums }
 body[data-hold=locked] footer::before { content: ""; display: inline-block; width: 9px; height: 9px; margin-right: 8px; border-radius: 50%; background: #ff8585 }
-body.in-chat.unsent footer { margin-top: 44px }
+body.in-chat:is(.unsent, .offline) footer { margin-top: 44px }
 body.in-chat #retry { position: fixed; bottom: 36px; left: 50%; transform: translateX(-50%) }

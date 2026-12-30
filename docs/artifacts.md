@@ -17,6 +17,11 @@ listens to OpenCode's events, answers with the changed conversations only, or
 with none after 50 seconds, and the client asks again. Proxies must allow a
 response to take a minute.
 
+An answer with an empty text stands for a failed request, with OpenCode's
+reason in `error`. `voice_retry` takes the `id` of such an entry, or of an
+answer that the client could not display, and continues the conversation without
+another recording. Repeating the call does not ask twice.
+
 On a cache miss the native client streams the object from the same authenticated
 OpenCode server via `GET /api/fs/read/{prefix}/{hash}` with the object
 directory as `location[directory]`. Proxies must allow this route and query.

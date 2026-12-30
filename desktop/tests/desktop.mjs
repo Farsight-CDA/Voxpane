@@ -31,9 +31,9 @@ try {
         if (cmd === "snapshot") return {
           windows: true, session: "ses_demo", model: "test/fast", title: "Test", connected: !window.interrupted,
           pinned: !!window.pinned, manualPin: !!window.manualPin,
-          busy: false, interrupted: !!window.interrupted, progress: window.progress ?? [], failedTurn: window.failedTurn ?? null,
+          busy: false, interrupted: !!window.interrupted, progress: window.progress ?? [], failedTurn: window.failedTurn ? { unreadable: false, reason: null, ...window.failedTurn } : null, outage: window.outage ?? null,
           models: [{ id: "test/fast", audio: true, variants: [], name: "Fast" }],
-          question: window.pendingQuestion, upload: window.pendingUpload, elapsed: window.working || window.pendingQuestion || window.pendingUpload ? 42000 : null, count: window.noPage ? 0 : window.pages ?? 1, scroll: { 0: 260 }, index: window.noPage ? 0 : (window.pages ?? 1) - 1, listeningModel: "", status: "",
+          question: window.pendingQuestion, upload: window.pendingUpload, elapsed: window.working || window.pendingQuestion || window.pendingUpload ? 42000 : null, count: window.noPage ? 0 : window.pages ?? 1, scroll: { 0: 260 }, index: window.noPage ? 0 : (window.pages ?? 1) - 1, listeningModel: "", status: window.problem ?? "",
           page: window.noPage ? null : { html: window.answer ?? (shown === (window.pages ?? 1) - 1 ? null : "<p>Example</p>"), title: "Current answer", model: "test/fast", seconds: 3782.6 },
         }
         if (op === "escape" && window.canceling) return true
@@ -163,7 +163,7 @@ try {
   assert.ok(await scrolled() < 60)
   await progress("Checking files")
   const failure = id => page.evaluate(id => {
-    window.failedTurn = id
+    window.failedTurn = id && { id, reason: window.reason }
     window.working = !id
     return refresh()
   }, id)
@@ -175,8 +175,35 @@ try {
   assert.ok(await page.isHidden("#stop"))
   assert.equal(await sweep(), "none")
   assert.equal(await page.textContent("#waitingProgress"), "")
-  assert.equal(await page.textContent("#status"), "")
+  assert.equal(await page.textContent("#note"), "")
+  assert.equal(await failed.innerText().then(t => t.split("\n")[0]), "OpenCode didn’t finish this request")
+  await failed.getByRole("button", { name: "Try again" }).click()
+  await page.waitForFunction(() => window.calls.at(-1).op === "tryAgain")
   await failure(null)
+  // Without any content, the window itself says why it is empty.
+  const center = page.locator("#center")
+  await page.evaluate(() => {
+    window.interrupted = true
+    window.working = false
+    window.outage = { text: "Can’t reach Devbox", fix: "retry", retry: 3900 }
+    return refresh()
+  })
+  await center.getByText("Retrying in 4 s").waitFor()
+  assert.ok(await page.isHidden("#waiting"))
+  assert.ok(await page.isHidden("#note"))
+  assert.equal(await page.evaluate(() => layout.height), 190 + 46 + 48)
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/desktop-outage-empty.png` })
+  await center.getByRole("button", { name: "Retry" }).click()
+  assert.deepEqual(await page.evaluate(() => window.calls.at(-1)), { op: "reconnect", value: "retry" })
+  await page.evaluate(() => {
+    window.interrupted = window.outage = undefined
+    window.problem = "Session not found."
+    return refresh()
+  })
+  await center.getByText("Session not found.").waitFor()
+  assert.equal(await center.getByRole("button").count(), 0)
+  await page.evaluate(() => { window.problem = undefined; window.working = true; return refresh() })
+  assert.ok(await center.isHidden())
   assert.ok(await failed.isHidden())
   assert.ok(await page.isVisible("#elapsed"))
   await page.evaluate(() => { window.noPage = false; window.progress = []; return refresh() })
@@ -254,6 +281,43 @@ try {
   await turned("2 / 2", true)
   await connection(false, true)
   await turned("2 / 2", true)
+  // Every window names the outage below its content, which does not move.
+  const hint = page.locator("#note")
+  const outage = value => page.evaluate(value => { window.outage = value; return refresh() }, value)
+  await connection(true, false)
+  const steady = await page.evaluate(() => layout)
+  await outage({ text: "Can’t reach Devbox", fix: "retry", retry: 3900 })
+  await hint.getByText("Can’t reach Devbox · retrying in 4 s").waitFor()
+  await hint.getByText("Can’t reach Devbox · retrying in 3 s").waitFor()
+  assert.deepEqual(await page.evaluate(() => layout), steady)
+  assert.ok(await page.isHidden("#sessionModel"))
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/desktop-outage.png` })
+  await page.click("#noteFix")
+  assert.deepEqual(await page.evaluate(() => window.calls.at(-1)), { op: "reconnect", value: "retry" })
+  await outage({ text: "Reconnecting to Devbox…", fix: null, retry: null })
+  await hint.getByText("Reconnecting to Devbox…").waitFor()
+  assert.ok(await page.isHidden("#noteFix"))
+  await outage({ text: "Devbox needs a new link", fix: "pair", retry: null })
+  await page.getByRole("button", { name: "Pair again" }).click()
+  assert.deepEqual(await page.evaluate(() => window.calls.at(-1)), { op: "reconnect", value: "pair" })
+  // Brief problems take the same place and leave on their own.
+  await page.clock.install()
+  await page.evaluate(() => { window.dispatchEvent(new CustomEvent("notice", { detail: "Stop timed out. Try again." })) })
+  await hint.getByText("Stop timed out. Try again.").waitFor()
+  assert.ok(await page.isHidden("#noteFix"))
+  await page.clock.runFor(6100)
+  await hint.getByText("Devbox needs a new link").waitFor()
+  await page.clock.resume()
+  // An unsent recording already says that there is no connection.
+  await page.evaluate(() => { window.pendingUpload = { progress: 0, waiting: 0, error: "No connection" }; return refresh() })
+  await page.locator("#uploadNote").getByText("Not sent · No connection").waitFor()
+  assert.ok(await hint.isHidden())
+  await page.evaluate(() => { window.pendingUpload = undefined; return refresh() })
+  await outage(undefined)
+  await connection(false, true)
+  await turned("2 / 2", true)
+  assert.ok(await hint.isHidden())
+  assert.ok(await page.isVisible("#sessionModel"))
   // Whoever reads the answer meanwhile stays there.
   await connection(true, false)
   await page.keyboard.press("ArrowLeft")
@@ -268,8 +332,10 @@ try {
   await page.locator("#waiting").waitFor({ state: "hidden" })
   assert.ok(await page.isHidden("nav"))
   // An execution failure is a revisitable last page, even across idle refreshes.
+  await page.evaluate(() => { window.reason = "Usage limit reached" })
   await failure("msg_failed")
   await turned("2 / 2", true)
+  await failed.getByText("Usage limit reached").waitFor()
   await failed.waitFor()
   assert.ok(await page.isHidden("#time"))
   assert.ok(await page.isVisible("#talk"))
@@ -283,6 +349,9 @@ try {
   await page.keyboard.press("ArrowRight")
   await turned("2 / 2", true)
   await failed.waitFor()
+  await page.evaluate(() => { window.failedTurn = { id: "msg_bad", unreadable: true }; return refresh() })
+  await failed.getByText("This answer can’t be shown").waitFor()
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/desktop-unreadable.png` })
   await page.keyboard.press("ArrowLeft")
   await turned("1 / 2", false)
   // The first recording after an answer opens its progress.

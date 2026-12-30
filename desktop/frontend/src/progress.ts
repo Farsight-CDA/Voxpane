@@ -1,4 +1,11 @@
 export type Progress = { text: string; at: number }
+// A request that ended without an answer to show
+export interface TurnFailure {
+  id: string
+  // OpenCode finished, but its answer can't be displayed.
+  unreadable: boolean
+  reason: string | null
+}
 
 const element = (id: string) => document.getElementById(id)!
 // The scroll position that shows the latest message, and whether the page is still there.
@@ -7,13 +14,17 @@ let resting = true
 
 // Messages are only ever added until the answer arrives. Keep the existing ones,
 // so that repeated snapshots neither announce them again nor move the page.
-export function showProgress(messages: Progress[], failed: boolean) {
+export function showProgress(messages: Progress[], failure: TurnFailure | null) {
   const waiting = element("waiting")
   const trail = element("trail")
   const log = element("waitingProgress")
-  waiting.classList.toggle("failed", failed)
-  element("turnError").hidden = !failed
-  if (failed) messages = []
+  waiting.classList.toggle("failed", !!failure)
+  element("turnError").hidden = !failure
+  if (failure) {
+    messages = []
+    trouble(element("turnError"), failure.unreadable ? "This answer can’t be shown" : "OpenCode didn’t finish this request",
+      failure.unreadable ? "OpenCode finished, but the format was invalid." : failure.reason ?? "")
+  }
   if (messages.length < log.children.length) log.replaceChildren()
   const previous = log.lastElementChild
   const added = messages.length > log.children.length
@@ -45,6 +56,30 @@ export function showProgress(messages: Progress[], failed: boolean) {
     const moved = before - previous.getBoundingClientRect().top
     trail.firstElementChild!.animate([{ transform: `translateY(${moved}px)` }, { transform: "none" }], { duration: 250, easing: "ease-out" })
   }
+}
+
+// Repeated snapshots must not announce the same text again.
+export function trouble(view: HTMLElement, title: string, detail: string) {
+  const [heading, text] = view.children as unknown as HTMLElement[]
+  if (heading.textContent !== title) heading.textContent = title
+  if (text.textContent !== detail) text.textContent = text.title = detail
+}
+
+export function onTryAgain(run: () => Promise<unknown>, error: (e: unknown) => void) {
+  const button = element("turnError").querySelector("button")!
+  button.onclick = async () => {
+    button.disabled = true
+    try {
+      await run()
+    } catch (e) {
+      error(e)
+    } finally { button.disabled = false }
+  }
+}
+
+/** Until the next attempt, "retrying in 4 s". */
+export function countdown(until: number) {
+  return `retrying in ${Math.max(1, Math.ceil((until - performance.now()) / 1000))} s`
 }
 
 // Show the beginning of the latest message, even if it doesn't fit.

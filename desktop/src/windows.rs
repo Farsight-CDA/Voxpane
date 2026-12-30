@@ -560,6 +560,13 @@ pub fn notify(app: &AppHandle, label: &str) {
     }
 }
 
+pub fn notify_cards(app: &AppHandle) {
+    let labels: Vec<_> = state(app).cards.keys().cloned().collect();
+    for label in labels {
+        notify(app, &label);
+    }
+}
+
 pub fn emit(app: &AppHandle, label: &str, event: &str, detail: &Value) {
     if let Some(view) = app.get_webview(label) {
         let _ = view.eval(format!(
@@ -1032,17 +1039,12 @@ pub fn snapshot(
         json!({"title":p.title,"model":p.model,"seconds":p.seconds,
             "html":(shown != Some(index)).then_some(&p.html)})
     });
-    let status = if card.status.is_empty() {
-        card.stop_notice.unwrap_or_default()
-    } else {
-        &card.status
-    };
     Ok(
-        json!({"title":card.title,"status":status,"busy":card.busy,"model":card.model,"windows":cfg!(windows),
+        json!({"title":card.title,"status":card.status,"outage":crate::tray::outage(&s),"busy":card.busy,"model":card.model,"windows":cfg!(windows),
         "pinned":card.view.pinned,"manualPin":card.view.manual_pin.is_some(),"listeningModel":s.listener(),
         "composing":card.composing(),
-        "progress":card.voice.progress,"failedTurn":card.failed_turn,
-        "elapsed":card.elapsed(),"stopping":card.stopping,"interrupted":card.interrupted(),
+        "progress":card.voice.progress,"failedTurn":card.failed_turn.as_ref().filter(|_| !card.busy),
+        "elapsed":card.elapsed(),"stopping":card.stopping,"interrupted":card.interrupted,
         "session":card.session,"question":card.voice.question,"upload":card.outbox.status(),"connected":s.client.is_some(),"models":s.catalog.models,"count":card.pages.len(),"index":index,"scroll":card.view.scroll,"page":page}),
     )
 }
@@ -1272,6 +1274,18 @@ async fn run(window: &Popup, op: &str, value: Value) -> Result<Value> {
             card.refresh();
         }
         notify(app, label);
+        return Ok(Value::Null);
+    }
+    if op == "tryAgain" {
+        crate::try_again(app, label).await?;
+        return Ok(Value::Null);
+    }
+    if op == "reconnect" {
+        match value.as_str().context("Missing action")? {
+            "retry" => crate::RECONNECT.notify_waiters(),
+            page @ ("pair" | "connections") => crate::tray::dispatch(app, page, ""),
+            _ => bail!("Unknown action"),
+        }
         return Ok(Value::Null);
     }
     if matches!(op, "draft" | "discardTake") {
@@ -1539,30 +1553,65 @@ mod registration_tests {
     }
 
     #[test]
+    fn an_unreadable_answer_stays_reported_until_something_replaces_it() {
+        let changes = |after: &str, busy: bool, text: Option<&str>| {
+            let answers =
+                text.map(|text| json!({"id":after,"model":"voice","seconds":1,"text":text}));
+            crate::conversation::Changes::read(json!({
+                "id":"ses_a","state":after,"title":"","model":"voice","after":after,"busy":busy,
+                "lastAnswerId":"","answers":answers.into_iter().collect::<Vec<_>>()
+            }))
+            .unwrap()
+        };
+        let mut card = Card::default();
+        let failure = |card: &Card| card.failed_turn.as_ref().map(|f| f.unreadable);
+        card.update(changes("msg_a", true, Some("No view")), vec![]);
+        card.update(changes("msg_idle", false, None), vec![]);
+        assert_eq!(failure(&card), Some(true));
+        card.update(
+            changes("msg_b", true, Some("<view title='A'>B</view>")),
+            vec![],
+        );
+        assert_eq!(failure(&card), None);
+        // A failed request ends with the next one.
+        card.update(changes("msg_c", false, Some("")), vec![]);
+        assert_eq!(failure(&card), Some(false));
+        card.interrupted = true;
+        card.update(changes("msg_c", false, None), vec![]);
+        assert_eq!((failure(&card), card.interrupted), (Some(false), false));
+        card.update(changes("msg_c", true, None), vec![]);
+        assert_eq!(failure(&card), None);
+    }
+
+    #[test]
     fn a_manual_pin_lasts_until_the_mode_catches_up() {
         let mut card = Card::new_conversation("model".into(), true);
         card.session = Some("ses_test".into());
-        card.failed_turn = Some("turn".into());
-        let mut step = |busy, manual: Option<bool>, status: &str| {
+        card.failed_turn = Some(crate::conversation::Failure {
+            id: "turn".into(),
+            unreadable: false,
+            reason: None,
+        });
+        let mut step = |busy, manual: Option<bool>, interrupted| {
             card.busy = busy;
-            card.status = status.into();
+            card.interrupted = interrupted;
             card.view.manual_pin = manual.or(card.view.manual_pin);
             card.settle_pin();
             (card.desired_pin(), card.view.manual_pin.is_some())
         };
         // Pinned while working, it stays on top when ready and then follows the mode.
-        assert_eq!(step(true, Some(true), ""), (true, true));
-        assert_eq!(step(false, None, "Disconnected"), (true, true));
-        assert_eq!(step(true, None, ""), (true, true));
-        assert_eq!(step(false, None, ""), (true, false));
-        assert_eq!(step(true, None, ""), (false, false));
+        assert_eq!(step(true, Some(true), false), (true, true));
+        assert_eq!(step(false, None, true), (true, true));
+        assert_eq!(step(true, None, false), (true, true));
+        assert_eq!(step(false, None, false), (true, false));
+        assert_eq!(step(true, None, false), (false, false));
         // Unpinned when ready, the next answer is on top again.
-        assert_eq!(step(false, Some(false), ""), (false, true));
-        assert_eq!(step(true, None, ""), (false, false));
-        assert_eq!(step(false, None, ""), (true, false));
+        assert_eq!(step(false, Some(false), false), (false, true));
+        assert_eq!(step(true, None, false), (false, false));
+        assert_eq!(step(false, None, false), (true, false));
         // A second click returns to the mode immediately.
-        assert_eq!(step(false, Some(false), ""), (false, true));
-        assert_eq!(step(false, Some(true), ""), (true, false));
+        assert_eq!(step(false, Some(false), false), (false, true));
+        assert_eq!(step(false, Some(true), false), (true, false));
         // Fixed modes never change on their own, so the choice remains.
         card.view.fixed_pin = Some(true);
         card.view.manual_pin = Some(false);

@@ -131,6 +131,7 @@
         </button>
         <div class="progress"></div>
       </header>
+      <div id="linkBar"><span id="linkNote" role="status"></span><button id="linkFix"></button></div>
       <div id="uploadBar"><span id="uploadNote" role="status"></span><div id="upload" hidden></div></div>
       <div id="stage">
       <iframe hidden title="Answer" sandbox="allow-same-origin" referrerpolicy="no-referrer"></iframe>
@@ -142,7 +143,7 @@
           </div>
           <div id="waitingProgress" role="log"></div>
         </div></div>
-        <div id="turnError" role="alert" hidden>OpenCode didn’t finish this request.</div>
+        <div id="turnError" class="trouble" role="alert" hidden><b></b><span></span><button>Try again</button></div>
       </div>
       <span id="position" aria-live="polite" hidden></span>
       <div id="start" role="radiogroup" aria-label="Model for this conversation" hidden></div>

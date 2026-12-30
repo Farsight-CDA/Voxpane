@@ -370,6 +370,7 @@ impl Drop for Switch {
             s.progress.pending = None;
         }
         tray::refresh(&self.0);
+        windows::notify_cards(&self.0);
     }
 }
 
@@ -534,6 +535,7 @@ pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<bool> {
             s.notice = None;
             drop(s);
             tray::refresh(app);
+            windows::notify_cards(app);
         }
         let prepare = async {
             let mut registration = local_target.then(registration).transpose()?;
@@ -698,20 +700,17 @@ pub async fn connect(app: &AppHandle, op: &str, value: &Value) -> Result<bool> {
 }
 
 pub fn offline(app: &AppHandle) {
-    let labels = {
+    {
         let mut s = state(app);
         s.client = None;
         // A live subscription cannot clear the clock once the stream is gone.
         // Reconnecting reloads the durable conversation and its activity.
         for card in s.cards.values_mut().filter(|c| c.started.is_some()) {
             card.activity(false);
-            card.status = "Disconnected".into();
+            card.interrupted = true;
         }
-        s.cards.keys().cloned().collect::<Vec<_>>()
-    };
-    for label in labels {
-        crate::notify(app, &label);
     }
+    windows::notify_cards(app);
 }
 
 pub fn disconnected(app: &AppHandle, error: &anyhow::Error) {
@@ -735,6 +734,7 @@ pub fn disconnected(app: &AppHandle, error: &anyhow::Error) {
     };
     crate::cache::forget(app, &profile);
     tray::refresh(app);
+    windows::notify_cards(app);
 }
 
 #[cfg(test)]

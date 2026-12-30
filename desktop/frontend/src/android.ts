@@ -5,7 +5,7 @@ import { swipe } from "./swipe"
 import { attachments, type Upload as Attachment } from "./attachments"
 import { questions, type Draft, type Question } from "./question"
 import { uploads, type Upload } from "./upload"
-import { duration, showProgress, type Progress } from "./progress"
+import { countdown, duration, onTryAgain, showProgress, type Progress, type TurnFailure } from "./progress"
 import { modelPicker, modelSummary } from "./modelPicker"
 import { startModels } from "./start"
 import { PAIR, bridge, pairingLink, problem, showProblem, showWaiting as showTarget, terminal, buttons, type ModelFailure, type Step } from "./connect"
@@ -229,7 +229,7 @@ el("quality").onchange = async e => {
   }
 }
 
-type Update = Snapshot & { since?: number; pages: Page[]; resume: string[]; failedTurn: string | null; errors: string[]; upload?: Upload | null }
+type Update = Snapshot & { since?: number; pages: Page[]; resume: string[]; failedTurn: TurnFailure | null; upload?: Upload | null }
 type News = { current: Update | { error: string } | null; others: Summary[] }
 type Failure = { error: string; retry: boolean; delay: number }
 
@@ -258,13 +258,15 @@ function waitForAnswer(visible: boolean) {
 const stopButton = button("stop")
 let working = false
 // Progress and execution failures share one temporary page after the answers.
-let failed = false
+let failed: TurnFailure | null = null
+// Kept until a new request or answer, also while background work goes on.
+let unanswered: TurnFailure | null = null
 let pending = false
 let watching = false
 let followed = 0
 let sentAfter = 0
 let progress: Progress[] = []
-function workingState(active: boolean, messages: Progress[] = [], failure = false, since?: number) {
+function workingState(active: boolean, messages: Progress[] = [], failure: TurnFailure | null = null, since?: number) {
   if (active) workingSince = since ?? (working ? workingSince : Date.now())
   working = active
   failed = failure
@@ -279,13 +281,13 @@ function workingState(active: boolean, messages: Progress[] = [], failure = fals
   workingControls()
 }
 function showWaiting() {
-  const visible = (working || failed) && !sessions.get(current)?.question
+  const visible = (working || !!failed) && !sessions.get(current)?.question
   pending = visible && pages.length > 0
   const followup = pending && watching
   waiting.classList.toggle("followup", followup)
   frame.inert = followup
   waitForAnswer(visible && (!pages.length || watching))
-  showProgress(waiting.hidden ? [] : progress, !waiting.hidden && failed)
+  showProgress(waiting.hidden ? [] : progress, waiting.hidden ? null : failed)
   showPosition()
 }
 function showPosition() {
@@ -499,6 +501,7 @@ function changeProfile(id: string, open: string[] = []) {
   profile = id
   current = ""
   clearPages()
+  showOutage(null)
   elsewhere.clear()
   const previous = conversations.get(id)
   sessions = previous?.sessions ?? new Map()
@@ -1039,6 +1042,7 @@ function clearPages() {
   asked.render(null)
   upload.clear()
   stale = pendingSend = false
+  unanswered = null
   deferred = undefined
   if (reading) interrupt()
   workingState(false)
@@ -1093,6 +1097,7 @@ window.addEventListener("voice-upload", e => {
     // Its microphone is gone, and with it the way to send.
     if (mic === answerMic) void finish("keep")
   }
+  unanswered = null
   pendingSend = true
   sentAt = Date.now()
   // An answer to a question continues the same request. Also never leave an
@@ -1252,7 +1257,7 @@ async function resume(id: string) {
     showUploads(history)
     if (pages.length) await show(pages.length - 1)
     status(ready ? "" : "Tap to enable the microphone")
-    workingState(history.busy, history.progress, false, since(history))
+    workingState(history.busy, history.progress, null, since(history))
     asked.render(history.question, pages.length > 0)
     return true
   } catch (e) {
@@ -1352,12 +1357,14 @@ async function updates() {
       }
       if ("error" in news) {
         // A single lost request is not worth a message.
-        if (epoch === version && !busy && current && (failures++ || !news.retry)) offerRefresh(news.retry ? "Reconnecting…" : news.error)
+        if (failures++ || !news.retry) showOutage(news)
         if (!news.retry) return
         await pause(news.delay)
+        if (document.body.classList.contains("offline")) showOutage({ ...news, delay: 0 })
         continue
       }
       failures = 0
+      showOutage(null)
       const unchanged = (id: string) => choices.get(id) === before.get(id)
       cacheSummaries(news.others.filter(item => unchanged(item.id)))
       const update = news.current
@@ -1394,18 +1401,20 @@ async function apply(update: Update, delayed: boolean, staleModel = delayed) {
     // An older command in the same batch must not switch away from the failure.
     for (const id of update.resume) remember(id)
   }
-  if (update.busy || update.pages.length || update.failedTurn || update.errors.length || Date.now() - sentAt > 5000) pendingSend = false
+  if (update.busy || update.pages.length || update.failedTurn || Date.now() - sentAt > 5000) pendingSend = false
   if (!delayed) upload.render(update.upload)
-  if (update.failedTurn) {
+  // Updates contain only new answers. Polling an idle session keeps its failure page.
+  const active = update.busy || pendingSend
+  if (update.failedTurn || update.pages.length) unanswered = update.failedTurn
+  else if (active && !unanswered?.unreadable) unanswered = null
+  const failure = active ? null : unanswered
+  if (failure && failure.id !== failed?.id) {
     watching = true
     if (index < pages.length - 1) void show(pages.length - 1)
   }
-  // Updates contain only new answers. Polling an idle session keeps its failure page.
-  const active = update.busy || pendingSend
-  const idle = !active && !update.pages.length && !update.errors.length
-  workingState(active, update.progress, !!update.failedTurn || (failed && idle), update.since)
+  workingState(active, update.progress, failure, update.since)
   asked.render(update.question, pages.length > 0)
-  status(update.errors.join(" · ") || blocked?.reason || (working || ready ? "" : "Tap to enable the microphone"))
+  status(blocked?.reason || (working || ready ? "" : "Tap to enable the microphone"))
   if (staleModel) stale = true
   // OpenCode may not have started yet.
   else if (pendingSend) schedule(5000)
@@ -1422,6 +1431,35 @@ stopButton.onclick = async () => {
   } catch (e) { offerRefresh(e) }
   finally { lock(false) }
 }
+
+// The connection affects every conversation, so its row stays until it is back.
+let ticking: number | undefined
+function showOutage(down: Failure | null) {
+  clearInterval(ticking)
+  document.body.classList.toggle("offline", !!down)
+  if (!down) return
+  const name = profiles.find(p => p.id === profile)?.name ?? "OpenCode"
+  const until = performance.now() + down.delay
+  const show = () => {
+    const text = !down.retry ? `${name} needs a new link` : down.delay ? `Can’t reach ${name} · ${countdown(until)}` : `Reconnecting to ${name}…`
+    if (el("linkNote").textContent !== text) el("linkNote").textContent = text
+  }
+  show()
+  if (down.retry && down.delay) ticking = setInterval(show, 250)
+  el("linkFix").textContent = !down.retry ? "Pair again" : down.delay ? "Retry" : ""
+  el("linkFix").onclick = () => down.retry ? interrupt() : askForLink(profile)
+}
+onTryAgain(async () => {
+  if (busy || !failed) return
+  const { id } = failed
+  await invoke("tryAgain", { id })
+  if (failed?.id !== id) return
+  unanswered = null
+  pendingSend = watching = true
+  sentAt = Date.now()
+  workingState(true)
+  schedule()
+}, e => status(String(e)))
 
 function offerRefresh(e: unknown) {
   status(String(e))

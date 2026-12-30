@@ -487,6 +487,9 @@ pub struct Completed {
     pub model: String,
     pub seconds: f64,
     manifest: Option<Manifest>,
+    // Why the request failed
+    #[serde(default)]
+    pub error: Option<String>,
 }
 
 impl Completed {
@@ -574,6 +577,7 @@ fn loading_offers_commands_that_may_have_been_missed() {
             model: String::new(),
             seconds: 1.0,
             manifest: None,
+            error: None,
         });
         history_pages(answers.collect())
     };
@@ -729,6 +733,12 @@ impl Client {
             .send()
             .await?
             .error_for_status()?;
+        Ok(())
+    }
+    // Continues after a failed request, or asks for an unreadable answer again.
+    pub async fn retry(&self, session: &str, message: &str) -> Result<()> {
+        let input = json!({"sessionId":session,"id":message});
+        self.rpc("voice_retry", input).await?;
         Ok(())
     }
     pub async fn interrupt(&self, session: &str) -> Result<bool> {

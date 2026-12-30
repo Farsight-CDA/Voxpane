@@ -187,7 +187,6 @@ impl Connection {
             pages,
             failed_turn,
             resume,
-            errors,
         } = match conversation::Changes::read(item) {
             Ok(changes) => changes,
             Err(e) => {
@@ -203,7 +202,7 @@ impl Connection {
             "title":self.voice.title,"busy":self.voice.busy,"question":self.voice.question,
             "progress":self.voice.progress,"elapsed":self.voice.elapsed,"failedTurn":failed_turn,
             "lastAnswerId":self.voice.last_answer_id,"model":self.voice.model,
-            "errors":errors,"upload":self.outbox.status()})
+            "upload":self.outbox.status()})
     }
 
     // Recordings of other conversations. The new one has no ID yet.
@@ -579,6 +578,14 @@ impl Connection {
                     }
                 } else {
                     self.outbox.discard(self.host(app)?);
+                }
+                Ok(Value::Null)
+            }
+            "tryAgain" => {
+                let id = input["id"].as_str().context("Missing request")?;
+                let session = self.outbox.session().context("No conversation")?;
+                if let Err(e) = api.retry(&session, id).await {
+                    anyhow::bail!("Could not try again · {}", outbox::describe(&e));
                 }
                 Ok(Value::Null)
             }

@@ -6,7 +6,7 @@ import { lstat, mkdir, readdir } from "node:fs/promises"
 import { homedir } from "node:os"
 import { basename, join } from "node:path"
 import { answerManifest, createSnapshot, receive, validPath } from "./artifacts.ts"
-import type { Catalog, CreateSession, ModelInfo, VoiceSend } from "./rpc.ts"
+import type { Catalog, CreateSession, ModelInfo, VoiceRetry, VoiceSend } from "./rpc.ts"
 import { viewTitle } from "./response.ts"
 import { collect } from "./uploads.ts"
 
@@ -93,6 +93,26 @@ export async function sendVoice(ctx: Plugin.Context, signal: AbortSignal, input:
     }, { signal })
     return { messageId: queued.id, attachments }
   })
+}
+
+export async function retryVoice(ctx: Plugin.Context, signal: AbortSignal, { sessionId: sessionID, id }: VoiceRetry) {
+  if (!isVoice(await ctx.session.get({ sessionID }, { signal }))) throw Error("Expected a Voxpane conversation.")
+  const failed = await (await serviceClient()).session.message.get({ sessionID, messageID: id }, { signal })
+  const unfinished = failed.type === "idle" && failed.outcome === "failed"
+  if (!unfinished && !stopped(failed)) throw Error("Nothing to try again.")
+  // Continue the conversation instead of repeating the recording. Work that is already done counts.
+  // The fixed ID keeps a repeated call from asking twice.
+  await ctx.session.synthetic({
+    sessionID, id: `${id}_retry`, delivery: "steer", metadata: { voxpaneRetry: true },
+    text: unfinished
+      ? `${marker} Your previous attempt failed. Continue with the last request and answer it.`
+      : `${marker} Your last answer could not be displayed because it did not follow the response format. Send it again in the correct format.`,
+  }, { signal })
+  return {}
+}
+
+function retried(message: { type: string, metadata?: Record<string, unknown> }) {
+  return message.type === "synthetic" && message.metadata?.voxpaneRetry === true
 }
 
 type FinishedAnswer = Extract<SessionMessageInfo, { type: "assistant" }> & { time: { completed: number } }
@@ -275,16 +295,16 @@ export async function registerVoice(ctx: Plugin.Context) {
     if (event.effect !== "ask" || event.action === "question") return
     if (!await voice(event.sessionID)) return
     const messages = await ctx.session.context({ sessionID: event.sessionID })
-    let current = messages.findLast(message => message.type === "user" || message.type === "idle")
+    let current = messages.findLast(message => message.type === "user" || message.type === "idle" || retried(message))
     if (!current && messages.some(message => message.type === "compaction")) {
       // Unlike publication, permission restrictions end at the first idle boundary.
       for await (const message of history(await serviceClient(), event.sessionID, 12)) {
-        if (message.type !== "user" && message.type !== "idle") continue
+        if (message.type !== "user" && message.type !== "idle" && !retried(message)) continue
         current = message
         break
       }
     }
-    if (current?.type !== "user" || current.metadata?.voxpane !== true) return
+    if (!current || (!retried(current) && (current.type !== "user" || current.metadata?.voxpane !== true))) return
     event.effect = "deny"
     event.message = "Approval is unavailable during voice requests."
   })
@@ -441,7 +461,7 @@ export async function readUpdate(client: OpenCodeClient, sessionID: string, afte
       // Keep a newly sent recording's popup open while OpenCode starts the turn.
       const inbox = await client.session.inbox.list({ sessionID }, { ...mediaRefs, signal })
       const recent = Math.max(info.time.idle ?? 0, Date.now() - startTimeout)
-      const sent = inbox.filter(item => item.type === "user" && item.delivery === "steer" && item.time.created > recent)
+      const sent = inbox.filter(item => (item.type === "user" || retried({ type: item.type, ...item.payload })) && item.delivery === "steer" && item.time.created > recent)
       if (sent.length) {
         busy = true
         since = Math.min(...sent.map(item => item.time.created))
@@ -492,7 +512,7 @@ function commentary(message: Extract<SessionMessageInfo, { type: "assistant" }>)
 // A request begins with the first message after the previous turn. Messages sent before
 // its answer don't restart the clock, and neither do the results of its background jobs.
 function begins(message: SessionMessageInfo) {
-  return message.type === "user" || (message.type === "synthetic" && message.metadata?.source === "automation")
+  return message.type === "user" || retried(message) || (message.type === "synthetic" && message.metadata?.source === "automation")
 }
 
 function ends(message: SessionMessageInfo) {
@@ -541,7 +561,7 @@ async function completed(client: OpenCodeClient, sessionID: string, after: strin
   if (after && collecting) throw new Error("Conversation checkpoint missing.")
   if (after === undefined) return { publishing, request: undefined, lastAnswerId }
 
-  const answers = []
+  const answers: { id: string, text: string, model: string, seconds: number, error?: string }[] = []
   let voice = false
   let start: number | undefined
   let answered = true
@@ -571,7 +591,10 @@ async function completed(client: OpenCodeClient, sessionID: string, after: strin
       progress = []
       after = m.id
       answered = true
-      if (voice && i >= known && m.outcome === "failed") answers.push({ id: m.id, text: "", model: "", seconds: 0 })
+      if (voice && i >= known && m.outcome === "failed") {
+        const error = m.error?.message.trim().slice(0, 500)
+        answers.push({ id: m.id, text: "", model: "", seconds: 0, ...(error && { error }) })
+      }
     }
   }
   // Only returned answers need manifests. Bound file reads when opening a long history.

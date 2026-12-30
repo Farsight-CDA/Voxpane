@@ -138,6 +138,52 @@ pub fn status(s: &State) -> Status<'_> {
     }
 }
 
+// What the open windows say while the connection is down, and what helps.
+#[derive(Serialize)]
+pub struct Outage {
+    pub text: String,
+    pub fix: Option<&'static str>,
+    // Milliseconds until the next attempt
+    pub retry: Option<u64>,
+}
+
+pub fn outage(s: &State) -> Option<Outage> {
+    if s.client.is_some() {
+        return None;
+    }
+    let p = &s.progress;
+    let profile = s.profiles.get(&s.connection.id).ok();
+    let name = if s.connection.local {
+        "OpenCode"
+    } else if let Some(profile) = profile {
+        &profile.name
+    } else {
+        let server = s.connection.server.as_deref().unwrap_or("OpenCode");
+        server.trim_start_matches("https://")
+    };
+    let (text, fix) = if s.connection.active && p.retry.is_none()
+        || p.pending.as_ref().is_some_and(|a| a.id == s.connection.id)
+    {
+        (format!("Reconnecting to {name}…"), None)
+    } else if s.connection.active {
+        (format!("Can’t reach {name}"), Some("retry"))
+    } else if !s.connection.local && p.failure.as_ref().is_some_and(|f| f.kind == "denied") {
+        (format!("{name} needs a new link"), Some("pair"))
+    } else {
+        (format!("Not connected to {name}"), Some("connections"))
+    };
+    let left = |until: std::time::Instant| {
+        until
+            .saturating_duration_since(std::time::Instant::now())
+            .as_millis() as u64
+    };
+    Some(Outage {
+        text,
+        fix,
+        retry: p.retry.filter(|_| fix == Some("retry")).map(left),
+    })
+}
+
 // Keep the tooltip and an open menu in sync without starting a permanent timer.
 pub fn countdown(app: &AppHandle, until: std::time::Instant) {
     refresh(app);
@@ -423,6 +469,40 @@ mod tests {
             .unwrap();
         s.profiles.select(Some("one")).unwrap();
         s
+    }
+
+    #[test]
+    fn an_outage_names_the_connection_and_what_helps() {
+        let mut s = State::default();
+        s.connection.server = Some("https://example.test".into());
+        s.connection.active = true;
+        let shown = |s: &State| outage(s).map(|o| (o.text, o.fix)).unwrap();
+        assert_eq!(shown(&s), ("Reconnecting to example.test…".into(), None));
+        s.progress.retry = Some(std::time::Instant::now() + std::time::Duration::from_secs(4));
+        assert_eq!(
+            shown(&s),
+            ("Can’t reach example.test".into(), Some("retry"))
+        );
+        assert!((3000..=4000).contains(&outage(&s).unwrap().retry.unwrap()));
+        s.connection.active = false;
+        s.progress.retry = None;
+        assert_eq!(shown(&s).1, Some("connections"));
+        s.progress.failure = Some(connection::Failure {
+            id: String::new(),
+            kind: "denied",
+            detail: "401".into(),
+            server: None,
+            models: None,
+        });
+        assert_eq!(
+            shown(&s),
+            ("example.test needs a new link".into(), Some("pair"))
+        );
+        s.connection.local = true;
+        assert_eq!(
+            shown(&s),
+            ("Not connected to OpenCode".into(), Some("connections"))
+        );
     }
 
     #[test]

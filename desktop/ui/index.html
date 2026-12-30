@@ -161,8 +161,9 @@
     </div>
     <div id="waitingProgress" role="log"></div>
   </div></div>
-  <div id="turnError" role="alert" hidden>OpenCode didn’t finish this request.</div>
+  <div id="turnError" class="trouble" role="alert" hidden><b></b><span></span><button>Try again</button></div>
 </div>
+<div id="center" class="trouble" role="status" hidden><b></b><span></span><button></button></div>
 <section id="question" hidden></section>
 <footer hidden>
   <nav hidden>
@@ -170,6 +171,7 @@
     ><button id="next" title="Next answer">›</button>
   </nav>
   <button id="sessionModel" aria-expanded="false" aria-haspopup="dialog"></button>
+  <span id="note" role="status"></span><button id="noteFix" hidden></button>
   <span id="uploadNote" role="status"></span><span id="upload" hidden></span>
   <span id="time"></span><button id="stop">■ Stop</button>
 </footer>

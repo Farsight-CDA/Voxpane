@@ -235,6 +235,8 @@ body:not(.running) #time {
 /* Animate only transforms and opacity, so that the page isn't painted again for every frame. */
 @media (prefers-reduced-motion: no-preference) {
   #waiting { transition: opacity .18s, display .18s allow-discrete }
+  /* It would share the window with what takes its place. */
+  #waiting[hidden]:has(~ #center:not([hidden])) { transition: none }
   .mark { animation: breathe 3s ease-in-out infinite }
   .mark img { animation: glow 3s ease-in-out infinite }
 }
@@ -253,6 +255,32 @@ body:not(.running) #time {
 #uploadNote {
   flex: 1;
   padding-left: 6px;
+}
+#note {
+  flex: 1;
+  min-width: 0;
+  padding-left: 6px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: #ffc870;
+}
+body:not(.noted) #note,
+.noted :is(#time, #uploadNote, #sessionModel[aria-expanded="false"]) {
+  display: none;
+}
+#noteFix {
+  flex: none;
+  padding: 0 10px;
+  border: 1px solid #4a5468;
+  color: var(--ink);
+  font-weight: 600;
+}
+#center {
+  flex: 1;
+  align-content: center;
+  justify-self: center;
+  margin: 0 auto;
 }
 #stop {
   color: light-dark(firebrick, lightsalmon);

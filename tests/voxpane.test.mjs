@@ -396,7 +396,8 @@ test("voice updates pair completed pages with job activity across idle boundarie
   expect((await update(final.after)).answers).toEqual([])
   add("user", { metadata: { voxpane: true } })
   answer("failed")
-  add("idle", { outcome: "failed" })
+  add("idle", { outcome: "failed", error: { type: "provider", message: " Usage limit reached\n" } })
+  expect((await update(final.after)).answers.at(-1)).toMatchObject({ id: messages.at(-1).id, text: "", error: "Usage limit reached" })
   expect((await readUpdate(client, sessionID, undefined, context.signal)).lastAnswerId).toBe(final.answers[1].id)
   await expect(update("missing")).rejects.toThrow("checkpoint")
 
@@ -498,6 +499,46 @@ test("the clock runs from the first message of a request to its answer", async (
   expect(withElapsed({ since: begin }).elapsed).toBeGreaterThanOrEqual(200_000)
   expect(withElapsed({ since: null })).toEqual({ elapsed: null })
   expect(withElapsed({})).toEqual({})
+})
+
+test("trying again continues the voice request once, with its own clock and without approval prompts", async () => {
+  const id = "ses_again", model = { providerID: "test", id: "audio" }
+  const failed = { type: "idle", id: "msg_failed", outcome: "failed", time: { created: 2000 } }
+  const messages = [{ type: "user", id: "msg_a", metadata: { voxpane: true }, time: { created: 1000 } }, failed]
+  const inbox = []
+  const synthetic = mock(async ({ id, text, metadata, delivery }) => {
+    inbox.push({ type: "synthetic", id, delivery, payload: { text, metadata }, time: { created: Date.now() } })
+  })
+  const { handlers, hooks, dispose } = await location({}, { synthetic, context: async () => messages })
+  service.session = { message: { get: async ({ messageID }) => messages.find(m => m.id === messageID) } }
+  const client = {
+    session: { get: async () => ({ ...voiceInfo(id), time: {} }), active: async () => ({}), inbox: { list: async () => inbox }, form: { list: async () => [] } },
+    message: { list: async () => ({ data: messages.toReversed(), cursor: {} }) },
+    experimental: { job: { list: async () => [] } },
+  }
+  const read = after => readUpdate(client, id, after, context.signal)
+  try {
+    expect((await read("msg_failed")).busy).toBe(false)
+    await handlers.voice_retry({ sessionId: id, id: "msg_failed" }, context)
+    expect(synthetic.mock.calls[0][0]).toMatchObject({ sessionID: id, id: "msg_failed_retry", delivery: "steer", text: expect.stringContaining("previous attempt failed") })
+    // The window stays busy until the turn starts.
+    expect((await read("msg_failed")).busy).toBe(true)
+    const [{ payload }] = inbox.splice(0)
+    messages.push({ type: "synthetic", id: "msg_failed_retry", ...payload, time: { created: 60_000 } })
+    const event = { effect: "ask", action: "shell", sessionID: id }
+    await hooks.evaluate(event)
+    expect(event.effect).toBe("deny")
+    messages.push({ type: "assistant", id: "msg_text", model, finish: "stop", content: [{ type: "text", text: "No view" }], time: { created: 61_000, completed: 63_000 } })
+    const { answers } = await read("msg_failed")
+    expect(answers).toMatchObject([{ id: "msg_text", text: "No view", seconds: 3 }])
+    await handlers.voice_retry({ sessionId: id, id: "msg_text" }, context)
+    expect(synthetic.mock.lastCall[0]).toMatchObject({ id: "msg_text_retry", text: expect.stringContaining("response format") })
+    await expect(handlers.voice_retry({ sessionId: id, id: "msg_a" }, context)).rejects.toThrow("Nothing to try again")
+    expect(synthetic).toHaveBeenCalledTimes(2)
+  } finally {
+    dispose()
+    delete service.session
+  }
 })
 
 test("only public commentary from the active voice turn appears as progress", async () => {

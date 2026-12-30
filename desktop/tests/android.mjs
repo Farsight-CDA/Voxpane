@@ -183,6 +183,7 @@ try {
           window.resumed = undefined
           return { upload: null, elsewhere: window.elsewhere ?? [] }
         }
+        if (op === "tryAgain") window.again = input
         if (op === "retryUpload") window.emit("changed", { ...window.recording, progress: .1 })
         if (op === "discardTake") window.discardedTake = input
         if (op === "discardUpload") {
@@ -218,7 +219,7 @@ try {
                   return next
                 }
                 return { others, current: next ?? {
-                  busy: window.busy, pages: [], resume: [], errors: [], progress: window.progress, elapsed: window.workedFor,
+                  busy: window.busy, pages: [], resume: [], progress: window.progress, elapsed: window.workedFor,
                   title: "Voxpane voice question", lastAnswerId: "msg_old", question: window.asked, upload: window.outbox,
                 } }
               }
@@ -461,7 +462,7 @@ try {
   const failTurn = (id, resume = []) => page.evaluate(({ id, resume }) => {
     window.busy = false
     window.responses.push({ model: "voice/a", busy: false, title: "Voxpane voice question",
-      pages: [], resume, errors: [], failedTurn: id, lastAnswerId: "msg_old" })
+      pages: [], resume, failedTurn: { id, unreadable: false, reason: "Usage limit reached" }, lastAnswerId: "msg_old" })
     window.dispatchEvent(new Event("voice-refresh"))
   }, { id, resume })
   const failed = page.locator("#turnError")
@@ -472,6 +473,25 @@ try {
   assert.ok(await page.isHidden("#elapsed"))
   assert.equal(await page.textContent("#waitingProgress"), "")
   assert.equal(await page.textContent("footer"), "")
+  await failed.getByText("Usage limit reached").waitFor()
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/android-failed.png` })
+  await page.evaluate(() => { window.busy = true })
+  await failed.getByRole("button", { name: "Try again" }).tap()
+  await failed.waitFor({ state: "hidden" })
+  await page.locator("#stop").waitFor()
+  assert.deepEqual(await page.evaluate(() => window.again), { id: "msg_first" })
+  // An unreadable answer is reported once the background work has ended.
+  const unreadable = busy => page.evaluate(busy => {
+    window.busy = busy
+    window.responses.push({ model: "voice/a", busy, title: "Voxpane voice question", pages: [], resume: [], lastAnswerId: "msg_old",
+      failedTurn: busy ? { id: "msg_bad", unreadable: true, reason: null } : null })
+    window.dispatchEvent(new Event("voice-refresh"))
+  }, busy)
+  await unreadable(true)
+  await page.waitForFunction(() => !window.responses.length)
+  assert.ok(await failed.isHidden())
+  await unreadable(false)
+  await failed.getByText("This answer can’t be shown").waitFor()
   await progress("Checking files")
   await waiting.getByText("Checking files").waitFor()
   assert.ok(await failed.isHidden())
@@ -483,7 +503,7 @@ try {
   await page.evaluate(() => {
     window.responses.push(new Promise(resolve => {
       window.finishRead = () => resolve({ model: "voice/a", busy: true,
-        title: "Voxpane voice question", pages: [], resume: [], errors: [], lastAnswerId: "" })
+        title: "Voxpane voice question", pages: [], resume: [], lastAnswerId: "" })
     }))
     window.dispatchEvent(new Event("voice-refresh"))
   })
@@ -511,7 +531,7 @@ try {
   await page.evaluate(() => {
     window.responses.push(
       { error: "Offline", retry: true, delay: 10 },
-      { error: "Offline", retry: true, delay: 200 },
+      { error: "Offline", retry: true, delay: 1500 },
       { busy: false, title: "Voice dashboard", lastAnswerId: "msg_old", pages: [{
         title: "First view", html: '<b>First answer</b><img src="inline.svg"><a href="sub/details.html#Gr%C3%B6%C3%9Fe">Details</a>',
       }, {
@@ -519,12 +539,16 @@ try {
         html: `<link rel="stylesheet" href="sub/css/theme.css"><b>Background result</b>
           <img src="sub/preview.svg"><img hidden src="https://answer.localhost/doc0/other.svg">
           <input type="range" style="width:90%"><a href="file.apk">Download</a>`,
-      }], resume: [], errors: [] },
+      }], resume: [] },
     )
     window.dispatchEvent(new Event("voice-refresh"))
   })
-  await page.getByText("Reconnecting…").waitFor()
+  const outage = page.locator("#linkBar")
+  await outage.getByText(/^Can’t reach .+ · retrying in [12] s$/).waitFor()
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/android-outage.png` })
+  await outage.getByRole("button", { name: "Retry" }).tap()
   await page.frameLocator("iframe").getByText("Background result").waitFor()
+  assert.ok(await outage.isHidden())
   await page.waitForFunction(() => {
     const doc = document.querySelector("iframe").contentDocument
     return doc.readyState === "complete" && doc.querySelector("img")?.naturalWidth === 7
@@ -1060,7 +1084,7 @@ try {
   await later(() => {
     window.responses.push(new Promise(resolve => {
       window.finishRead = () => resolve({ busy: false, lastAnswerId: "msg_old",
-        pages: [], resume: [], errors: [], upload: null })
+        pages: [], resume: [], upload: null })
     }))
     window.dispatchEvent(new Event("voice-refresh"))
   })
@@ -1246,7 +1270,7 @@ try {
   assert.equal(await splash.evaluate(e => getComputedStyle(e).opacity), "0")
   await page.evaluate(() => {
     window.resumeDelay = new Promise(resolve => { window.finishResume = resolve })
-    window.responses.push({ busy: false, lastAnswerId: "msg_old", pages: [], resume: ["ses_b", "ses_c", "ses_d", "ses_e"], errors: [] })
+    window.responses.push({ busy: false, lastAnswerId: "msg_old", pages: [], resume: ["ses_b", "ses_c", "ses_d", "ses_e"] })
     window.dispatchEvent(new Event("voice-refresh"))
   })
   await page.locator("#conversation[inert]").waitFor()
@@ -1424,7 +1448,7 @@ try {
     await opened("ses_helper")
   }
   const command = (resume, extra = {}) => page.evaluate(update => {
-    window.responses.push({ busy: false, lastAnswerId: "msg_new", pages: [], errors: [], ...update })
+    window.responses.push({ busy: false, lastAnswerId: "msg_new", pages: [], ...update })
     window.dispatchEvent(new Event("voice-refresh"))
   }, { resume, ...extra })
   const opened = id => page.waitForFunction(id => window.resumed?.id === id, id)

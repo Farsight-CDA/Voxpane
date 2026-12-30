@@ -1,4 +1,4 @@
-import { action, asset, snapshot, type Page, type Preferences, type Settings } from "./ipc"
+import { action, asset, snapshot, type Outage, type Page, type Preferences, type Settings } from "./ipc"
 import { PAIR, bridge, pairingLink, problem, showProblem, showWaiting, terminal, type Failure, type Problem, type Step, type Target } from "./connect"
 import { modelPicker, modelSummary } from "./modelPicker"
 import { startModels } from "./start"
@@ -9,7 +9,7 @@ import { icon } from "./statusIcon"
 import { attachments } from "./attachments"
 import { questions, type Draft } from "./question"
 import { uploads, type Upload } from "./upload"
-import { duration, showProgress } from "./progress"
+import { countdown, duration, onTryAgain, showProgress, trouble, type TurnFailure } from "./progress"
 import { keyStep } from "./zoom"
 
 function $(id: "modifierDelay" | "feedbackDelay" | "feedbackRange" | "escapeDelay" | "escapeRange" | "link" | "launch" | "newName" | "profileName"): HTMLInputElement
@@ -22,7 +22,49 @@ function $(id: string) {
   return element
 }
 function error(e: unknown) {
-  $("status").textContent = String(e)
+  if (initialized) $("status").textContent = String(e)
+  else flash(String(e))
+}
+// The footer has room for one note. It covers neither the answer nor moves it.
+let flashed = "", standing = ""
+let flashing: number | undefined
+let outage: Outage | null = null, attempt = 0, ticking: number | undefined
+// Whether the window has nothing else to show
+let vacant = false
+function flash(text: string) {
+  flashed = text.replace(/^Error: /, "")
+  clearTimeout(flashing)
+  flashing = setTimeout(() => {
+    flashed = ""
+    showNote()
+  }, 6000)
+  showNote()
+}
+window.addEventListener("notice", e => flash((e as CustomEvent<string>).detail))
+const fixes = { retry: "Retry", pair: "Pair again", connections: "Connections" }
+function showNote() {
+  const next = outage && outage.retry !== null ? countdown(attempt) : ""
+  // An unsent recording already says that there is no connection.
+  const down = outage && !vacant && !upload.failed ? [outage.text, next].filter(Boolean).join(" · ") : ""
+  const main = vacant ? "" : standing
+  const text = flashed || main || down
+  const note = $("note")
+  if (note.textContent !== text) note.textContent = note.title = text
+  document.body.classList.toggle("noted", !!text)
+  const fix = $("noteFix")
+  fix.hidden = !text || text !== down || !outage?.fix
+  $("center").hidden = !vacant
+  const large = $("center").querySelector("button")!
+  if (vacant) trouble($("center"), outage?.text ?? standing, next && next[0].toUpperCase() + next.slice(1))
+  fix.textContent = large.textContent = outage?.fix ? fixes[outage.fix] : ""
+}
+function showOutage(next: Outage | null) {
+  outage = next
+  clearInterval(ticking)
+  document.body.classList.toggle("offline", !!next)
+  if (next?.retry == null) return
+  attempt = performance.now() + next.retry
+  ticking = setInterval(showNote, 250)
 }
 window.addEventListener("unhandledrejection", (e) => error(e.reason))
 // The connection chosen in the tray
@@ -33,7 +75,7 @@ let current = 0,
   initialized = false
 // Progress and execution failures share one temporary page after the answers.
 let pending = false, watching = false
-let failedTurn: string | null = null
+let failedTurn: TurnFailure | null = null
 let followed = 0, sending = false, sent = false
 const following = () => watching && pending
 
@@ -638,8 +680,12 @@ const asked = questions(question, answerMic, {
 const upload = uploads({
   retry: () => action("retryUpload"),
   discard: () => action("discardUpload"),
-  change: () => { layout()?.catch(error) },
+  change: () => {
+    showNote()
+    layout()?.catch(error)
+  },
 })
+onTryAgain(() => action("tryAgain"), error)
 // A short recording can be delivered before the next snapshot. An answer to a
 // question continues the same request and is not a new message.
 function track(item: Upload | null | undefined, question: boolean) {
@@ -767,8 +813,8 @@ function resizeWindow() {
   const { top, bottom, modal } = insets()
   question.style.inset = asked.covers ? `${top}px 0 ${footerHeight()}px` : ""
   // Leave room for the progress page, so that opening it does not move the buttons.
-  const page = pending ? Math.max(190, displayed?.height ?? 0)
-    : $("waiting").hidden ? displayed?.height || compose.scrollHeight : 190
+  const page = pending ? Math.max(failedTurn ? 215 : 190, displayed?.height ?? 0)
+    : $("waiting").hidden && !vacant ? displayed?.height || compose.scrollHeight : 190
   const content = asked.covers ? Math.max(page, asked.height + 32) : page + asked.height
   const height = Math.max(sheet.dialog.open ? 320 : 0, top + Math.max(bottom, content + footerHeight()))
   const value = { index: current, height, top, bottom, modal, page: newPage }
@@ -887,8 +933,10 @@ async function refresh(index: number | null = null, opened = false): Promise<voi
   const s = await snapshot(index, displayed?.index ?? null)
   if ("settings" in s && s.switchTo) wanted = s.switchTo
   if (request !== revision) return
-  $("status").textContent = s.status
-  if ("settings" in s) return configure(s, opened)
+  if ("settings" in s) {
+    $("status").textContent = s.status
+    return configure(s, opened)
+  }
   isWindows = s.windows
   if (!document.querySelector(".resize-edge")) installResizeEdges()
   if (!count) for (const [i, y] of Object.entries(s.scroll)) scroll.set(i, y)
@@ -926,7 +974,7 @@ async function refresh(index: number | null = null, opened = false): Promise<voi
     watching = true
   }
   sent = false
-  const newFailure = !!s.failedTurn && s.failedTurn !== failedTurn
+  const newFailure = !!s.failedTurn && s.failedTurn.id !== failedTurn?.id
   failedTurn = s.failedTurn
   if (newFailure) watching = true
   // A lost connection only looks like the end of a request. Keep its progress open.
@@ -941,11 +989,18 @@ async function refresh(index: number | null = null, opened = false): Promise<voi
   }
   // Upload completion can arrive without another snapshot. Keep the first
   // answer area visible throughout the upload and the subsequent work.
-  const temporary = (running || !!failedTurn || (s.interrupted && watching)) && !s.question && !s.stopping && !upload.failed
+  const temporary = (running || !!failedTurn || (s.interrupted && watching && s.count > 0)) && !s.question && !s.stopping && !upload.failed
   pending = temporary && s.count > 0
   const waiting = temporary && (!s.count || watching)
   $("waiting").hidden = !waiting
-  showProgress(waiting && s.connected ? s.progress : [], waiting && !!failedTurn)
+  showProgress(waiting && (s.connected || s.interrupted) ? s.progress : [], waiting ? failedTurn : null)
+  $("turnError").querySelector("button")!.hidden = !s.connected
+  // The clock stops with the connection.
+  if (waiting && !running) $("elapsed").textContent = ""
+  standing = s.status
+  vacant = !s.count && !waiting && !s.composing && !s.question && !!(s.outage || standing)
+  showOutage(s.outage)
+  showNote()
   $("time").hidden = waiting || s.composing
   document.body.classList.toggle("running", running)
   document.querySelector("footer")!.hidden = !conversation && !running && !upload.failed
@@ -1025,6 +1080,9 @@ document.querySelector("header")!.onmousedown = (e) => {
 $("prev").onclick = () => browse(-1)
 $("next").onclick = () => browse(1)
 $("stop").onclick = () => action("stop")
+$("noteFix").onclick = $("center").querySelector("button")!.onclick = () => {
+  if (outage?.fix) action("reconnect", outage.fix).catch(error)
+}
 $("modifierDelay").onchange = () => {
   const field = $("modifierDelay")
   if (!field.reportValidity()) {

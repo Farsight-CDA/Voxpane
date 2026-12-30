@@ -67,7 +67,15 @@ export interface TrayStatus {
   failure?: (Failure & { id: string }) | null
 }
 
+export interface Outage {
+  text: string
+  fix: "retry" | "pair" | "connections" | null
+  // Milliseconds until the next attempt
+  retry: number | null
+}
+
 interface Card extends Snapshot {
+  outage: Outage | null
   composing: boolean
   windows: boolean
   pinned: boolean
@@ -81,7 +89,7 @@ interface Card extends Snapshot {
   // The connection was lost during a request.
   interrupted: boolean
   progress: import("./progress").Progress[]
-  failedTurn: string | null
+  failedTurn: import("./progress").TurnFailure | null
   question?: import("./question").Question | null
   upload?: import("./upload").Upload | null
   session: string | null
@@ -118,6 +126,8 @@ type Actions = {
   press: [draft: import("./question").Draft | null]
   release: [end: "send" | "keep" | "cancel"]
   retryUpload: []
+  tryAgain: []
+  reconnect: [fix: "retry" | "pair" | "connections"]
   discardUpload: []
   attachments: [files: import("./attachments").Upload[]]
   clipboard: []
