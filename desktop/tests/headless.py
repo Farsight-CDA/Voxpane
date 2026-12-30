@@ -152,6 +152,8 @@ class API(BaseHTTPRequestHandler):
             assert self.path == f"/api/session/{session}/model"
             model_choices.put(data["model"])
             self.reply()
+        elif op == "scratch":
+            self.reply(directory="/test")
         elif op == "create_session":
             assert data["input"]["model"] == model
             self.reply(output={"sessionId": session})
@@ -320,12 +322,12 @@ def geometry(window):
 def toggle_pin(window):
     geo = geometry(window)
     x = int(geo["X"]) + int(geo["WIDTH"]) - 62
+    activate(x, int(geo["Y"]) + 23)
+
 def close(window):
     geo = geometry(window)
     run("xdotool", "mousemove", str(int(geo["X"]) + int(geo["WIDTH"]) - 24), str(int(geo["Y"]) + 23), "click", "1")
     time.sleep(.35)
-
-    activate(x, int(geo["Y"]) + 23)
 
 def navigate(window,forward):
     geo = geometry(window)
@@ -363,12 +365,12 @@ try:
     # No window is active for a moment while this one opens, which xdotool reports as an error.
     eventually(lambda: subprocess.run(["xdotool", "getactivewindow", "getwindowname"],
                                       capture_output=True, text=True).stdout.strip() == "Voxpane")
-    window = run("xdotool", "getactivewindow")
     # Escape leaves the window open.
+    color_region("compose", (39, 68, 76))
+    window = run("xdotool", "getactivewindow")
+    keys("Escape")
     assert run("xdotool", "getactivewindow") == window
     close(window)
-    color_region("compose", (39, 68, 76))
-    keys("Escape")
     # Silence is not sent.
     run("pactl","set-source-mute","mic","1")
     record()
@@ -396,11 +398,11 @@ try:
     run("xdotool", "keydown", "Escape", "keyup", "ctrl+shift+k", "keyup", "Escape")
     eventually(lambda: not recording())
     time.sleep(.5)
+    assert run("xdotool", "getactivewindow") == window
+    assert calls.count("voice_send") == 1, calls
     # Without a recording it does nothing.
     keys("Escape")
     assert run("xdotool", "getactivewindow") == window
-    assert run("xdotool", "getactivewindow") == window
-    assert calls.count("voice_send") == 1, calls
     # Change the reasoning level while the first turn is still busy.
     geo = geometry(window)
     activate(int(geo["X"]) + 165, int(geo["Y"]) + int(geo["HEIGHT"]) - 24)
