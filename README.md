@@ -4,6 +4,9 @@
 <h1 align="center">Voxpane</h1>
 <p align="center"><strong>Talk to OpenCode. See the answer take shape.</strong></p>
 
+> [!IMPORTANT]
+> Voxpane has moved to [AI-Setup](https://github.com/Farsight-CDA/AI-Setup/tree/main/voxpane). This repository is archived.
+
 Voxpane lets you talk to [OpenCode](https://opencode.ai/) from any desktop app.
 Hold a shortcut, speak, and release. A window appears on the monitor under
 your pointer while you keep working.
