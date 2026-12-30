@@ -505,14 +505,21 @@ try:
     activate(int(geo["X"]) + 200, int(geo["Y"]) + 23)
     keys("ctrl+plus", "ctrl+plus")
     eventually(lambda: stripe() > 1.25 * normal)
+    # Zooming leaves the size of the window alone.
+    time.sleep(1)
+    assert geometry(window) == geo
     # The color is a link, so click next to it.
     activate(int(geo["X"]) + 12, color_region("zoomed", (255,113,52))[1])
     keys("ctrl+minus")
     eventually(lambda: normal < stripe() < 1.25 * normal)
     keys("ctrl+0")
     eventually(lambda: stripe() == normal)
+    time.sleep(1)
+    assert geometry(window) == geo
     activate(*color_region("pdf-link", (34,204,102)))
+    height = int(geometry(window)["HEIGHT"])
     color_region("pdf", (255,0,0))
+    assert int(geometry(window)["HEIGHT"]) >= height, "The window shrank while the PDF was loading"
     keys("ctrl+plus", "ctrl+plus", "ctrl+0")
     color_region("pdf-reset", (255,0,0))
     navigate(window,False)

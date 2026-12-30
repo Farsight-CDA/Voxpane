@@ -6,7 +6,9 @@ import { keyStep, wheelStep, zoomed } from "./zoom"
 const send = (event: ContentEvent) => action("content", { path: location.pathname, ...event })
 const pdf = document.body.hasAttribute("data-pdf-viewer")
 let zoom = window.answerZoom ?? 1
-const measure = () => Math.ceil(window.pdfView?.height() ?? document.body.getBoundingClientRect().height * zoom)
+// Keep the height of the window until the PDF is open.
+const measure = () => Math.ceil(pdf ? window.pdfView?.height() ?? innerHeight
+  : document.body.getBoundingClientRect().height * zoom)
 // The height depends on the width, and a new one takes a moment to arrive here.
 const atWidth = new Promise<void>(resolve => {
   const check = () => { if (!(Math.abs(innerWidth - (window.answerWidth ?? innerWidth * zoom) / zoom) > 1.5)) resolve() }
@@ -18,6 +20,8 @@ let zooming = false
 window.zoomAnswer = async (step, x, y) => {
   if (pdf) return window.pdfView?.zoom(step, x, y)
   zoom = zoomed(zoom, step)
+  zoomedJustNow = true
+  report()
   if (zooming) return
   zooming = true
   try {
@@ -90,14 +94,23 @@ window.addEventListener("scroll", () => {
   clearTimeout(settled)
   settled = setTimeout(() => send({ type: "scroll", y: window.pdfView?.position() ?? Math.max(0, Math.round(scrollY)) }), 100)
 })
+// The window follows the content, but zooming must not resize it. After a zoom,
+// only what the content gains or loses changes the height.
 let timer: number
+let zoomedJustNow = false
+let content = 0, height = 0
 function report() {
   clearTimeout(timer)
-  timer = setTimeout(() => send({ type: "size", height: measure() }), 120)
+  timer = setTimeout(() => {
+    const next = measure()
+    if (!zoomedJustNow) send({ type: "size", height: height += next - content })
+    zoomedJustNow = false
+    content = next
+  }, zoomedJustNow ? 300 : 120)
 }
 atWidth.then(() => {
   new ResizeObserver(report).observe(document.body)
-  return send({ type: "ready", height: measure() })
+  return send({ type: "ready", height: height = content = measure() })
 }).then(position => {
   if (!position) return
   if (pdf) {

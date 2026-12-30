@@ -659,7 +659,10 @@ try {
     <div style="height:1200px"></div><p id="50%">Percent</p>`)
   await child.evaluate(() => {
     window.__TAURI_INTERNALS__ = {
-      invoke: async (_, { value }) => value.type === "ready" ? { y: 0, hash: "#Gr%C3%B6%C3%9Fe" } : null,
+      invoke: async (_, { value }) => {
+        if ("height" in value) window.opened = value.height
+        return value.type === "ready" ? { y: 0, hash: "#Gr%C3%B6%C3%9Fe" } : null
+      },
     }
   })
   await child.addScriptTag({ path: new URL("../ui/dist/content.js", import.meta.url).pathname })
@@ -674,17 +677,16 @@ try {
   assert.equal(await child.locator("#panel").isVisible(), false)
   await child.getByText("Show").click()
   await child.locator("#panel:target").waitFor()
-  // Ctrl zooms the native view, and the window learns the height at the new size.
+  // Ctrl zooms the native view, and the window keeps its size.
   await child.evaluate(() => {
     window.sent = []
     window.__TAURI_INTERNALS__.invoke = async (_, { value }) => { sent.push(value) }
   })
   const zooms = () => child.evaluate(() => sent.splice(0).filter(e => e.type === "zoom").map(e => e.zoom))
   await child.keyboard.press("Control++")
+  const opened = await child.evaluate(() => opened)
   const [larger] = await zooms()
   assert.ok(larger > 1.1 && larger < 1.2)
-  await child.waitForFunction(zoom => sent.some(e => e.type === "size" &&
-    Math.abs(e.height - document.body.getBoundingClientRect().height * zoom) <= 1), larger)
   await child.keyboard.down("Control")
   await child.mouse.wheel(0, 100)
   await child.keyboard.up("Control")
@@ -694,6 +696,20 @@ try {
   assert.deepEqual(await zooms(), [1])
   assert.equal(await child.evaluate(() => history.length), historyLength)
   await checkPdf(page, child)
+  await child.keyboard.press("Control++")
+  // The bridge is simulated, so change the layout like the native zoom does.
+  const normal = child.viewportSize()
+  await child.setViewportSize({ width: 300, height: normal.height })
+  await child.waitForTimeout(500)
+  assert.ok(await child.evaluate(() => !sent.some(e => e.type === "size")))
+  // Content that grows afterwards still makes room for itself.
+  const grown = await child.evaluate(async () => {
+    document.querySelector('[style="height:1200px"]').style.height = "1300px"
+    while (!sent.some(e => e.type === "size")) await new Promise(resolve => setTimeout(resolve, 20))
+    return sent.find(e => e.type === "size").height
+  })
+  await child.setViewportSize(normal)
+  assert.ok(Math.abs(grown - opened - 100 * larger) <= 2, `${opened} ${grown}`)
   console.log("Passed: Windows mouse hold, focus changes, file selection, outside dismissal, questions, uploads, anchors and PDFs")
 } finally {
   await browser.close()
