@@ -16,6 +16,7 @@ try {
     window.calls = []
     window.__TAURI_INTERNALS__ = {
       async invoke(cmd, { op, value, shown }) {
+        if (cmd === "asset") return btoa(window.asset)
         if (cmd === "snapshot" && window.composing) return {
           windows: true, session: null, composing: true, model: window.choice || "test/fast", title: "Voxpane", connected: true,
           models: [
@@ -35,6 +36,7 @@ try {
           question: window.pendingQuestion, upload: window.pendingUpload, elapsed: window.working || window.pendingQuestion || window.pendingUpload ? 42000 : null, count: window.noPage ? 0 : window.pages ?? 1, scroll: { 0: 260 }, index: window.noPage ? 0 : (window.pages ?? 1) - 1, listeningModel: "", status: "",
           page: window.noPage ? null : { html: window.answer ?? (shown === (window.pages ?? 1) - 1 ? null : "<p>Example</p>"), title: "Current answer", model: "test/fast", seconds: 3782.6 },
         }
+        if (op === "escape" && window.canceling) return true
         if (op === "display") { window.displayed = value; return }
         if (op === "answerPreview") {
           window.dispatchEvent(new Event("blur"))
@@ -682,9 +684,9 @@ try {
     window.sent = []
     window.__TAURI_INTERNALS__.invoke = async (_, { value }) => { sent.push(value) }
   })
+  const opened = await child.evaluate(() => opened)
   const zooms = () => child.evaluate(() => sent.splice(0).filter(e => e.type === "zoom").map(e => e.zoom))
   await child.keyboard.press("Control++")
-  const opened = await child.evaluate(() => opened)
   const [larger] = await zooms()
   assert.ok(larger > 1.1 && larger < 1.2)
   await child.keyboard.down("Control")
@@ -694,8 +696,6 @@ try {
   assert.ok((await zooms()).at(-1) < larger)
   await child.keyboard.press("Control+0")
   assert.deepEqual(await zooms(), [1])
-  assert.equal(await child.evaluate(() => history.length), historyLength)
-  await checkPdf(page, child)
   await child.keyboard.press("Control++")
   // The bridge is simulated, so change the layout like the native zoom does.
   const normal = child.viewportSize()
@@ -710,6 +710,8 @@ try {
   })
   await child.setViewportSize(normal)
   assert.ok(Math.abs(grown - opened - 100 * larger) <= 2, `${opened} ${grown}`)
+  assert.equal(await child.evaluate(() => history.length), historyLength)
+  await checkPdf(page, child)
   console.log("Passed: Windows mouse hold, focus changes, file selection, outside dismissal, questions, uploads, anchors and PDFs")
 } finally {
   await browser.close()
@@ -729,6 +731,40 @@ async function checkPdf(page, child) {
   await page.click("#prev")
   await page.waitForFunction(() => !displayed.source)
   assert.equal(await page.locator("#title").textContent(), "Current answer")
+  // Escape leaves one page after the other, from the title bar or from the content.
+  const open = (href, title) => page.evaluate(async ({ href, title }) => {
+    window.asset = `<title>${title}</title><p>Page</p>`
+    await contentEvent(displayed.revision, { type: "scroll", y: 40 })
+    await contentEvent(displayed.revision, { type: "follow", href, download: false })
+  }, { href, title })
+  const source = () => page.evaluate(() => displayed.source)
+  await open("sub/costs.html", "Costs")
+  assert.equal(await page.textContent("#title"), "Costs")
+  await open("long.pdf", "")
+  assert.equal(await source(), "sub/long.pdf")
+  await page.keyboard.press("Escape")
+  await page.waitForFunction(() => displayed.source === "sub/costs.html" && displayed.y === 40)
+  assert.equal(await page.textContent("#title"), "Costs")
+  // A link back to an earlier page does not make the way to the answer longer.
+  await open("other.html", "Other")
+  await open("costs.html", "Costs")
+  await page.evaluate(() => contentEvent(displayed.revision, { type: "key", key: "Escape" }))
+  await page.waitForFunction(() => !displayed.source)
+  assert.equal(await page.textContent("#title"), "Current answer")
+  // On the answer itself, Escape does nothing. Canceling a recording keeps the page, too.
+  const revision = () => page.evaluate(() => displayed.revision)
+  const shown = await revision()
+  await page.keyboard.press("Escape")
+  await page.waitForTimeout(100)
+  assert.equal(await revision(), shown)
+  await open("costs.html", "Costs")
+  await page.evaluate(() => { window.canceling = true })
+  await page.keyboard.press("Escape")
+  await page.waitForTimeout(100)
+  assert.equal(await source(), "costs.html")
+  await page.evaluate(() => { window.canceling = false })
+  await page.keyboard.press("ArrowLeft")
+  await page.waitForFunction(() => !displayed.source)
   const show = html => page.evaluate(async html => {
     window.answer = html
     await refresh()

@@ -417,7 +417,11 @@ function configure(s: Settings, opened = false) {
 const scroll = new Map<string, number>()
 let clock: number, resize: number
 let displayed: { index: number; request: number; page: Page; height: number; y: number; ready: boolean } | null = null
-let beforePdf: { page: Page; y: number; title: string } | null = null
+// The pages to return to from one that was opened in the answer.
+type Visit = { page: Page; y: number }
+let trail: Visit[] = []
+// The title of the answer itself
+let heading = ""
 // Start native window drags on movement only. On Windows, one that arrives after
 // a click has already ended blocks all later ones (tauri-apps/tao#1470).
 function dragOnMove(down: MouseEvent, start: () => Promise<unknown>) {
@@ -682,22 +686,17 @@ function insets() {
     modal: modal() || following(),
   }
 }
-async function display(page: Page, index: number, request: number, hash: string | null = null, restore?: number) {
+async function display(page: Page, index: number, request: number, hash: string | null = null, history: Visit[] = [], restore?: number) {
   const direct = page.source ? undefined : directPdf(page.html)
   if (direct) page = { source: direct.path, html: "" }
   const pdf = isPdf(page.source)
   const html = pdf ? "" : await answerDocument(page.html)
   if (request !== revision) return
   const y = restore ?? (hash === null ? scroll.get(String(index)) || 0 : 0)
-  // Only a link followed inside HTML has a page to return to within this answer.
-  beforePdf = pdf && !direct && displayed ? { page: displayed.page, y: displayed.y, title: document.title } : null
+  trail = history
   // Keep the height of the window until the page reports its own.
   const { top, bottom } = insets()
   displayed = { index, request, page, height: Math.max(64, innerHeight - top - bottom), y, ready: false }
-  if (pdf) {
-    documentTitle($("title"), page.source!, "")
-    document.title = $("title").textContent!
-  }
   updateNavigation()
   // A still of the previous page must not stay behind the question.
   if (covering && !sheet.dialog.open) {
@@ -719,19 +718,19 @@ window.contentEvent = async (request, event) => {
       if (event.type === "size") return scheduleLayout()
       await layout(true)
       if (displayed?.request !== request) break
-      if (!beforePdf) await action("view", { index, y: displayed.y })
+      if (!trail.length) await action("view", { index, y: displayed.y })
       displayed.ready = true
       if (asked.covers) await cover()
       break
     case "scroll":
       displayed.y = event.y
-      if (beforePdf) break
+      if (trail.length) break
       scroll.set(String(index), event.y)
       await action("view", { index, y: event.y })
       break
     case "key":
       if (pickerOpen()) await closePicker()
-      else if (event.key === "Escape") await action("escape")
+      else if (event.key === "Escape") await escape()
       else if (event.key === "ArrowLeft") browse(-1)
       else if (event.key === "ArrowRight") browse(1)
       break
@@ -742,8 +741,7 @@ window.contentEvent = async (request, event) => {
       const url = new URL(event.href, "https://snapshot.invalid/" + (displayed.page.source ?? ""))
       if (url.origin !== "https://snapshot.invalid") return
       const path = url.pathname.slice(1)
-      if (!event.download && isPdf(path)) return display({ html: "", source: path }, index, ++revision, url.hash)
-      if (!event.download && path.endsWith(".html")) return openPage({ index, path, hash: url.hash })
+      if (!event.download && (path.endsWith(".html") || isPdf(path))) return openPage({ index, path, hash: url.hash })
       return action("download", { index, path })
     }
   }
@@ -781,16 +779,32 @@ function scheduleLayout() {
   clearTimeout(resize)
   resize = setTimeout(() => layout(), 180)
 }
+function showTitle() {
+  const page = following() ? undefined : displayed?.page
+  documentTitle($("title"), isPdf(page?.source) ? page!.source! : null, trail.length && page?.title || heading)
+  if (displayed) document.title = $("title").textContent!
+}
 function updateNavigation() {
+  showTitle()
   const total = count + Number(pending)
   const open = following()
   const upcoming = pending && !open && current + 1 === count
-  document.querySelector("nav")!.hidden = total < 2 && !beforePdf
+  document.querySelector("nav")!.hidden = total < 2 && !trail.length
   $("position").textContent = total ? `${open ? total : current + 1} / ${total}` : ""
-  $("prev").disabled = current === 0 && !beforePdf && !open
+  $("prev").disabled = current === 0 && !trail.length && !open
   $("next").disabled = open || current + 1 >= total
   $("next").title = upcoming ? failedTurn ? "Show error" : "Show progress" : "Next answer"
   $("next").classList.toggle("working", pending && !open && !failedTurn)
+}
+function leave() {
+  const visit = trail[trail.length - 1]
+  if (visit) return display(visit.page, current, ++revision, null, trail.slice(0, -1), visit.y)
+}
+async function escape() {
+  const from = displayed
+  // Only cancel a recording if there is one.
+  if (await action("escape") || displayed !== from || modal() || following()) return
+  return leave()
 }
 function browse(delta: number) {
   if (following()) {
@@ -802,12 +816,7 @@ function browse(delta: number) {
     watching = true
     return refresh(current)
   }
-  if (delta < 0 && beforePdf) {
-    const { page, y, title } = beforePdf
-    documentTitle($("title"), null, title)
-    document.title = title
-    return display(page, current, ++revision, null, y)
-  }
+  if (delta < 0 && trail.length) return leave()
   if (current + delta >= 0 && current + delta < count) refresh(current + delta)
 }
 function mouse(e: MouseEvent) {
@@ -840,7 +849,7 @@ function keys(e: KeyboardEvent) {
       if (menu.matches(":popover-open")) return menu.hidePopover()
       if (initialized && (defaults.back() || back())) return
       if (initialized) closeWindow()
-      else action("escape").catch(error)
+      else escape().catch(error)
     }
     return
   }
@@ -860,10 +869,16 @@ function keys(e: KeyboardEvent) {
 }
 async function openPage({ index, path, hash }: { index: number; path: string; hash: string }) {
   const request = ++revision
+  // A link back to an earlier page shortens the way to the answer.
+  const all = displayed ? [...trail, { page: displayed.page, y: displayed.y }] : trail
+  const known = all.findIndex(visit => visit.page.source === path)
+  const history = known < 0 ? all : all.slice(0, known)
+  if (!path.endsWith(".html")) return display({ html: "", source: path }, index, request, hash, history)
   const bytes = await asset(index, path)
   if (request !== revision) return
-  const text = new TextDecoder().decode(Uint8Array.from(atob(bytes), (c) => c.charCodeAt(0)))
-  return display({ html: text, source: path }, index, request, hash)
+  const html = new TextDecoder().decode(Uint8Array.from(atob(bytes), (c) => c.charCodeAt(0)))
+  const title = new DOMParser().parseFromString(html, "text/html").title || path.slice(path.lastIndexOf("/") + 1, -5)
+  return display({ html, source: path, title }, index, request, hash, history)
 }
 async function refresh(index: number | null = null, opened = false): Promise<void> {
   const request = ++revision
@@ -875,14 +890,11 @@ async function refresh(index: number | null = null, opened = false): Promise<voi
   isWindows = s.windows
   if (!document.querySelector(".resize-edge")) installResizeEdges()
   if (!count) for (const [i, y] of Object.entries(s.scroll)) scroll.set(i, y)
-  if (!isPdf(displayed?.page.source) || s.page?.html != null) {
-    document.title = s.page?.title ?? s.title
-    documentTitle($("title"), null, document.title)
-  }
+  heading = s.composing ? "New conversation" : s.page?.title ?? s.title
+  if (!displayed) document.title = s.page?.title ?? s.title
   const conversation = s.session || s.composing
   attach.hidden = talk.hidden = !conversation
   if (s.composing) {
-    $("title").textContent = "New conversation"
     compose.inert = !s.connected
     if (!standard && s.connected) {
       // Show the default immediately, even when the server has no history.

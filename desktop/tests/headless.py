@@ -522,8 +522,13 @@ try:
     assert int(geometry(window)["HEIGHT"]) >= height, "The window shrank while the PDF was loading"
     keys("ctrl+plus", "ctrl+plus", "ctrl+0")
     color_region("pdf-reset", (255,0,0))
-    navigate(window,False)
+    # Escape leaves the PDF and then the linked page, but never the conversation.
+    keys("Escape")
     color_region("pdf-back", (255,113,52))
+    keys("Escape")
+    color_region("answer", (33,133,239))
+    keys("Escape")
+    assert run("xdotool", "getactivewindow") == window
     # Open an earlier conversation by voice, then close only that one.
     record()
     history = activate(*color_region("history", (174,64,153)))

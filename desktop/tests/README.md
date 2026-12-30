@@ -70,6 +70,8 @@ it, and check the attached PNG against the preview.
    Zoom an answer with Ctrl and the wheel, a pinch on the touchpad and Ctrl with
    +, - and 0. Repeat with the focus on the title bar and in a PDF, where the spot
    under the pointer must stay in place. A PDF must first show a whole page.
+   Open a linked page and a PDF. The title must name them, and Escape must lead
+   back to the answer. Escape during a recording must only cancel that.
 7. Open an artifact containing a relative file link. Cancel the save dialog,
    then accept it and compare the saved file with the original.
 8. Select an earlier answer and scroll down. Launch a newer build from
