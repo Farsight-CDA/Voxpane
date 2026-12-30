@@ -712,16 +712,7 @@ impl Client {
         Ok(json!(recent))
     }
     pub async fn create(&self, model: &str) -> Result<String> {
-        let location = self
-            .post("/api/experimental/location/scratch")
-            .send()
-            .await?
-            .error_for_status()?
-            .json::<Value>()
-            .await?;
-        let out = self
-            .rpc("create_session", json!({"location":location,"model":model}))
-            .await?;
+        let out = self.rpc("create_session", json!({"model":model})).await?;
         let session = field(&out, "sessionId")?;
         ensure!(response::id(session, "ses_"), "Invalid session ID");
         Ok(session.into())

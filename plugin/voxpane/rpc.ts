@@ -60,7 +60,11 @@ const update = S.Struct({
   })),
 })
 const failure = S.Struct({ id: text, state: text, error: text, deleted: S.optionalKey(S.Boolean) })
-const createSession = S.Struct({ location: S.Struct({ directory: text }), model: text.check(S.isMaxLength(512)) })
+const createSession = S.Struct({
+  // Only for Voxpane 0.15.0, which lets OpenCode create the folder.
+  location: S.optionalKey(S.Struct({ directory: text })),
+  model: text.check(S.isMaxLength(512)),
+})
 
 export type Snapshot = typeof snapshot.Type
 export type FileInfo = typeof file.Type

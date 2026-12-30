@@ -70,6 +70,7 @@ test("RPC schemas enforce upload, batch and model limits and reject unknown fiel
   await expect(validate(voice_update.input, { sessions: [...sessions, sessions[0]] })).rejects.toThrow()
   const create = { location: { directory: "/workspace" }, model: "a".repeat(512) }
   expect(await validate(create_session.input, create)).toEqual(create)
+  expect(await validate(create_session.input, { model: create.model })).toEqual({ model: create.model })
   await expect(validate(create_session.input, { ...create, model: create.model + "a" })).rejects.toThrow()
 })
 
@@ -1077,6 +1078,7 @@ test("create_session inherits OpenCode permissions and scopes popup instructions
     }),
     instructions: { entry: { put } },
     prompt: mock(async () => {}),
+    update: mock(async () => {}),
   }
   const model = "test/fast#low"
   const { handlers, dispose } = await location({}, session, { list: async () => ({ data: [audio] }) })
@@ -1096,10 +1098,21 @@ test("create_session inherits OpenCode permissions and scopes popup instructions
     expect(put.mock.calls[0][0].value).not.toContain("<view src=")
     expect(put.mock.calls[0][0].value).toContain('<view title="..." size="large">HTML</view>')
     expect(put.mock.calls[0][0].value).not.toContain("<rename")
+    expect(session.update.mock.calls).toEqual([[{ sessionID: sessionId, archived: true }, context]])
+    const folders = []
+    for (let i = 0; i < 2; i++) {
+      await handlers.create_session({ model }, context)
+      const { directory } = session.create.mock.lastCall[0].location
+      expect(directory).toStartWith(join(data, "opencode/scratch/"))
+      expect((await stat(directory)).mode & 0o777).toBe(0o700)
+      folders.push(directory)
+    }
+    expect(folders[0]).not.toBe(folders[1])
+    session.create.mockClear()
     const secondLocation = await scratch()
     const { sessionId: second } = await handlers.create_session({ location: secondLocation, model }, context)
     expect(second).not.toBe(sessionId)
-    expect(session.create.mock.calls[1][0].location).toEqual(secondLocation)
+    expect(session.create.mock.calls[0][0].location).toEqual(secondLocation)
     await writeFile(join(first.directory, "index.html"), "existing")
     for (const invalid of [first, { directory: data }, { directory: `${secondLocation.directory}/../${crypto.randomUUID()}` }]) {
       await expect(handlers.create_session({ location: invalid, model }, context)).rejects.toThrow("scratch directory")
@@ -1192,6 +1205,7 @@ test("models name their audio support and are validated at session creation", as
     create: mock(async ({ id }) => ({ id })),
     instructions: { entry: { put: mock(async () => {}) } },
     list: async () => ({ data: [], cursor: {} }),
+    update: mock(async () => {}),
   }
   const list = mock(async () => ({ data: [
     audio, { ...audio, id: "disabled", enabled: false }, { ...audio, id: "image", type: "image" },
@@ -1219,6 +1233,8 @@ test("models name their audio support and are validated at session creation", as
     expect(session.create.mock.calls[0][0].model).toEqual({ providerID: "test", id: "fast", variant: "low" })
     await handlers.create_session({ location: workspace, model: "test/default" }, context)
     expect(session.create.mock.calls[1][0].model.id).toBe("default")
+    // OpenCode 2.7 returns an empty list for a location it has only just loaded.
+    for (const [input] of list.mock.calls) expect(input.location.directory).toBe("/workspace")
   } finally {
     dispose()
   }

@@ -152,8 +152,6 @@ class API(BaseHTTPRequestHandler):
             assert self.path == f"/api/session/{session}/model"
             model_choices.put(data["model"])
             self.reply()
-        elif op == "scratch":
-            self.reply(directory="/test")
         elif op == "create_session":
             assert data["input"]["model"] == model
             self.reply(output={"sessionId": session})

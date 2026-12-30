@@ -2,7 +2,7 @@ import type { MediaPart, MediaPartInput, TextPart } from "@opencode/ai/effect"
 import type { Plugin } from "@opencode/plugin"
 import type { SessionContext } from "@opencode/plugin/promise/session"
 import type { OpenCodeClient, SessionMessageInfo } from "@opencode/client"
-import { lstat, readdir } from "node:fs/promises"
+import { lstat, mkdir, readdir } from "node:fs/promises"
 import { homedir } from "node:os"
 import { basename, join } from "node:path"
 import { answerManifest, createSnapshot, receive, validPath } from "./artifacts.ts"
@@ -65,7 +65,7 @@ export async function sendVoice(ctx: Plugin.Context, signal: AbortSignal, input:
   const workspace = session.location.directory
   if (!isVoice(session) || !isScratch(workspace)) throw Error("Expected a Voxpane conversation.")
   const { model } = session
-  const models = await listModels(ctx, signal, session.location)
+  const models = await listModels(ctx, signal)
   // Only a verified audio target can serve as its own listener. The catalog may be incomplete.
   const target = model && modelChoice(model)
   const native = audioChoice(models, target)
@@ -620,8 +620,9 @@ function audioChoice(models: ModelInfo[], choice: unknown) {
   try { return selection(models.filter(m => m.audio), choice) } catch { return }
 }
 
-async function listModels(ctx: Plugin.Context, signal?: AbortSignal, location: { directory: string } = ctx.location) {
-  const { data } = await ctx.model.list({ location, types: ["chat"] }, { signal })
+// Ask for our own location. OpenCode 2.7 returns an empty list for one it has only just loaded.
+async function listModels(ctx: Plugin.Context, signal?: AbortSignal) {
+  const { data } = await ctx.model.list({ location: ctx.location, types: ["chat"] }, { signal })
   const models: ModelInfo[] = []
   for (const m of data) {
     const { input, output, tools } = m.capabilities
@@ -667,23 +668,27 @@ function isScratch(directory: string) {
 
 export async function createSession(ctx: Plugin.Context, signal: AbortSignal, { location, model }: CreateSession) {
   const { session } = ctx
-  const { directory } = location
-  if (!isScratch(directory)
-      || !(await lstat(directory)).isDirectory() || (await readdir(directory)).length) {
+  // OpenCode keeps sessions in its scratch folders out of the project list.
+  const directory = location?.directory ?? join(scratch, crypto.randomUUID())
+  if (location && (!isScratch(directory)
+      || !(await lstat(directory)).isDirectory() || (await readdir(directory)).length)) {
     throw new Error("Expected an empty OpenCode scratch directory.")
   }
-  const models = await listModels(ctx, signal, location)
+  const models = await listModels(ctx, signal)
   const selected = selection(models.some(m => m.audio) ? models : [], model)
   const sessionID = `ses_${crypto.randomUUID()}`
   signal.throwIfAborted()
+  if (!location) await mkdir(directory, { recursive: true, mode: 0o700 })
   await session.create({
     id: sessionID,
     // OpenCode's automatic title sees only the marker.
     title: defaultTitle,
-    location,
+    location: { directory },
     metadata: { voxpane: { voiceSessionID: sessionID } },
     model: selected,
   }, { signal })
   await session.instructions.entry.put({ sessionID, key: "voxpane", value: instructions }, { signal })
+  // Archived sessions keep working, but stay out of OpenCode's session lists.
+  await session.update({ sessionID, archived: true }, { signal })
   return { sessionId: sessionID }
 }
